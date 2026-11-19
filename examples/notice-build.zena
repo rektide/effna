@@ -1,0 +1,49 @@
+import {Result} from 'zena:core';
+import {Problem, sendNotice} from './notice-app.zena';
+
+class Mailer {
+  var outbox = '';
+  async deliver(address: String): Future<Result<i32, Problem>> {
+    this.outbox += address + ';';
+    return (true, 1);
+  }
+}
+
+// One synchronous recipe, so each build needs just one lazy slot.
+function build(make: () => Mailer): () => Mailer {
+  var cached: Mailer | null = null;
+  return () => cached ??= make();
+}
+
+// Each consumer asks for the mailer itself and uses it for a real notice run.
+async function notify(address: String, resolve: () => Mailer): Future<Mailer> {
+  let mailer = resolve();
+  let send = sendNotice();
+  let result = await send({
+    lookup: async (): Future<Result<String, Problem>> => (true, address),
+    deliver: (to: String) => mailer.deliver(to),
+  });
+  if (let (true, 1) = result) { return mailer; }
+  throw new Error('expected one delivery');
+}
+
+export async function main(): Future<void> {
+  var made = 0;
+  let make = (): Mailer => { made += 1; return new Mailer(); };
+  let first = build(make);
+  let ada = await notify('ada', first);
+  let ben = await notify('ben', first);
+  if (made != 1 || ada != ben || ada.outbox != 'ada;ben;') { throw new Error('build did not share'); }
+
+  let fresh = await notify('cy', build(make));
+  if (made != 2 || fresh == ada || fresh.outbox != 'cy;' || ada.outbox != 'ada;ben;') {
+    throw new Error('fresh build reused the first outbox');
+  }
+
+  let directA = await notify('ada', make);
+  let directB = await notify('ben', make);
+  if (made != 4 || directA == directB || directA.outbox != 'ada;' || directB.outbox != 'ben;') {
+    throw new Error('direct construction should give each sender its own mailer');
+  }
+  console.log('one build: Ada and Ben shared one mailer; fresh build: Cy got a new one; direct: two mailers for two senders');
+}

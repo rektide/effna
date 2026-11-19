@@ -1,0 +1,145 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, retryOnce} from 'rektide:effna/effect';
+import {expectSuccess, expectFailure} from './support/result.zena';
+
+type Answer = Result<i32, String>;
+
+function scripted(outcomes: Array<Answer>, trace: GrowableArray<i32>): Effect<i32, String, i32> {
+  return async (env: i32): Future<Answer> => {
+    let attempt = trace.length;
+    trace.push(env);
+    if (attempt >= outcomes.length) { throw new Error('unexpected attempt'); }
+    return outcomes[attempt];
+  };
+}
+
+function expectAttempts(trace: GrowableArray<i32>, count: i32): void {
+  equal(trace.length, count, 'attempt count');
+  for (let env in trace) { equal(env, 7, 'attempt environment'); }
+}
+
+async function gatedRetry(interrupt: boolean): Future<void> {
+  let entered = new Completer<void>();
+  let gate = new Completer<void>();
+  let trace = new GrowableArray<i32>();
+  var firstExited = false;
+  var passedGate = false;
+  let source = async (env: i32): Future<Answer> => {
+    trace.push(env);
+    if (trace.length == 1) {
+      try {
+        entered.complete();
+        await gate.future;
+        passedGate = true;
+        return (false, 'busy');
+      } finally { firstExited = true; }
+    }
+    return (true, 72);
+  };
+  let run = retryOnce<i32, String, i32>(source);
+  expectAttempts(trace, 0);
+
+  let owner = new TaskGroup();
+  // Return the API future itself, not a waiter that could cancel independently.
+  let result = owner.spawn(() => run(7));
+  drainMicrotasks();
+  let parkedAttempts = trace.length;
+  let parked = entered.future.isCompleted && !result.isCompleted && !firstExited;
+
+  if (!interrupt) {
+    gate.complete();
+    let answer = await result;
+    await owner.join();
+    equal(parkedAttempts, 1, 'attempts while the first attempt was parked');
+    equal(parked, true, 'first attempt entered and was still waiting for release');
+    equal(expectSuccess<i32, String>(answer), 72);
+    equal(passedGate, true);
+    equal(firstExited, true);
+    expectAttempts(trace, 2);
+    return;
+  }
+
+  let observer = new TaskGroup();
+  var channel = 'pending';
+  observer.spawn(async (): Future<void> => {
+    try {
+      await result;
+      channel = 'returned';
+    } cancel { channel = 'cancelled'; }
+    catch (e) { channel = 'threw: ' + e.message; }
+  });
+  owner.cancel();
+  try { await owner.join(); } finally { await observer.join(); }
+  drainMicrotasks();
+
+  let beforeRelease = channel;
+  let attemptsBeforeRelease = trace.length;
+  let exitedBeforeRelease = firstExited;
+  let gateWasClosed = !gate.future.isCompleted;
+  gate.complete();
+  drainMicrotasks();
+
+  equal(parkedAttempts, 1, 'attempts while the first attempt was parked');
+  equal(parked, true, 'first attempt entered and was still waiting for release');
+  equal(beforeRelease, 'cancelled');
+  equal(attemptsBeforeRelease, 1);
+  equal(exitedBeforeRelease, true, 'first attempt unwound before release');
+  equal(gateWasClosed, true);
+  equal(channel, 'cancelled');
+  equal(passedGate, false, 'late release did not resume the cancelled source');
+  expectAttempts(trace, 1);
+}
+
+export let tests = suite('retryOnce', () => {
+  test('stays lazy and does not retry a success', async (): Future<void> => {
+    let trace = new GrowableArray<i32>();
+    let run = retryOnce<i32, String, i32>(scripted([(true, 70)], trace));
+    expectAttempts(trace, 0);
+    let answer = await run(7);
+    equal(expectSuccess<i32, String>(answer), 70);
+    expectAttempts(trace, 1);
+  });
+
+  test('starts a fresh attempt with the same environment after a typed failure', async (): Future<void> => {
+    let trace = new GrowableArray<i32>();
+    let run = retryOnce<i32, String, i32>(scripted([(false, 'busy'), (true, 72)], trace));
+    expectAttempts(trace, 0);
+    let answer = await run(7);
+    equal(expectSuccess<i32, String>(answer), 72);
+    expectAttempts(trace, 2);
+  });
+
+  test('returns the second typed failure without a third attempt', async (): Future<void> => {
+    let trace = new GrowableArray<i32>();
+    let run = retryOnce<i32, String, i32>(scripted([(false, 'first'), (false, 'second'), (true, 999)], trace));
+    expectAttempts(trace, 0);
+    let answer = await run(7);
+    equal(expectFailure<i32, String>(answer), 'second');
+    expectAttempts(trace, 2);
+  });
+
+  test('propagates a native throw without retrying', async (): Future<void> => {
+    let trace = new GrowableArray<i32>();
+    let source = async (env: i32): Future<Answer> => {
+      trace.push(env);
+      if (trace.length == 1) { throw new Error('retry-boom'); }
+      return (true, 72);
+    };
+    let run = retryOnce<i32, String, i32>(source);
+    expectAttempts(trace, 0);
+    var channel = 'pending';
+    try {
+      await run(7);
+      channel = 'returned';
+    } catch (e) { channel = 'threw: ' + e.message; }
+    equal(channel, 'threw: retry-boom');
+    expectAttempts(trace, 1);
+  });
+
+  test('retries when the first attempt is released and returns a typed failure', () => gatedRetry(false));
+
+  test('exposes native cancellation and does not retry after late release', () => gatedRetry(true));
+});

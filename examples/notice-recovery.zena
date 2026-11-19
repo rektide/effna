@@ -1,0 +1,20 @@
+import {Result} from 'zena:core';
+import {Problem, optionalNotice} from './notice-app.zena';
+
+export async function main(): Future<void> {
+  let send = optionalNotice();
+  let missing = async (): Future<Result<String, Problem>> => (false, Problem.MissingAccount);
+  let ada = async (): Future<Result<String, Problem>> => (true, 'ada@example.org');
+  let full = async (address: String): Future<Result<i32, Problem>> => (false, Problem.MailboxFull);
+  let broken = async (address: String): Future<Result<i32, Problem>> => { throw new Error('broken mailer'); };
+  let skipped = await send({lookup: missing, deliver: broken});
+  if (let (true, 0) = skipped) {} else { throw new Error('missing account should be an accepted skip'); }
+  let rejected = await send({lookup: ada, deliver: full});
+  if (let (false, reason) = rejected) {
+    if (reason != Problem.MailboxFull) { throw new Error('wrong rejection'); }
+  } else { throw new Error('hid delivery rejection'); }
+  var defect = '';
+  try { await send({lookup: ada, deliver: broken}); } catch (e) { defect = e.message; }
+  if (defect != 'broken mailer') { throw new Error('lost mailer exception'); }
+  console.log('optional notice: missing account accepted (0 sent); full mailbox still rejected; broken mailer still threw');
+}

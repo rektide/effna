@@ -1,0 +1,40 @@
+import {Result} from 'zena:core';
+
+type Program<A, E, R> = (env: R) => Future<Result<A, E>>;
+
+// Both steps agree on E and R here. Upstream flatMap can combine different ones.
+function flatMap<A, B, E, R>(first: Program<A, E, R>, then: (a: A) => Program<B, E, R>): Program<B, E, R> {
+  return async (env: R): Future<Result<B, E>> => {
+    let result = await first(env);
+    if (let (true, value) = result) { return await then(value)(env); }
+    if (let (false, error) = result) { return (false, error); }
+    throw new Error('unreachable result');
+  };
+}
+
+export enum Problem { MissingAccount, MailboxFull }
+export type Services = {
+  lookup: () => Future<Result<String, Problem>>,
+  deliver: (address: String) => Future<Result<i32, Problem>>,
+};
+
+function recipient(env: Services): Future<Result<String, Problem>> { return env.lookup(); }
+function notice(address: String): Program<i32, Problem, Services> {
+  return (env: Services) => env.deliver(address);
+}
+
+export function sendNotice(): Program<i32, Problem, Services> {
+  return flatMap<String, i32, Problem, Services>(recipient, notice);
+}
+
+// An absent account is an acceptable no-op for an optional notice.
+export function optionalNotice(): Program<i32, Problem, Services> {
+  let send = sendNotice();
+  return async (env: Services): Future<Result<i32, Problem>> => {
+    let result = await send(env);
+    if (let (false, reason) = result) {
+      if (reason == Problem.MissingAccount) { return (true, 0); }
+    }
+    return result;
+  };
+}

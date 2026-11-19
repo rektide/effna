@@ -1,0 +1,121 @@
+import {TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {TestClock} from 'rektide:effna/clock';
+import {max, recurs, spaced} from 'rektide:effna/schedule';
+import {Problem, Receipt, RetryServices, sendWithRetry} from './notice-app.zena';
+
+enum Mode { Recover, Exhaust, Full, Ambiguous, Broken }
+
+class Run {
+  time = new TestClock();
+  trace = new GrowableArray<i64>();
+  var lookups = 0;
+  var outbox = '';
+
+  services(mode: Mode): RetryServices {
+    return {clock: this.time.clock(), notices: {
+      lookup: async (): Future<Result<String, Problem>> => {
+        this.lookups += 1;
+        return (true, 'ada');
+      },
+      deliver: async (address: String): Future<Result<Receipt, Problem>> => {
+        this.trace.push(this.time.now());
+        if (mode == Mode.Full) { return (false, Problem.MailboxFull); }
+        if (mode == Mode.Broken) { throw new Error('broken mailer'); }
+        if (mode == Mode.Exhaust || (mode == Mode.Recover && this.trace.length < 3)) {
+          // The server declines before any external acceptance.
+          return (false, Problem.TransportBusy);
+        }
+        this.outbox += address + ';';
+        if (mode == Mode.Ambiguous) { return (false, Problem.UnknownReceipt); }
+        return (true, {accepted: [address]});
+      },
+    }};
+  }
+
+  driveTwoRetries(): void {
+    drainMicrotasks();
+    equal(this.trace.length, 1);
+    equal(this.time.pending(), 1);
+    equal(this.time.advanceTo(9), 0);
+    drainMicrotasks();
+    equal(this.trace.length, 1);
+    equal(this.time.advanceTo(10), 1);
+    drainMicrotasks();
+    equal(this.trace.length, 2);
+    equal(this.time.advanceTo(19), 0);
+    equal(this.time.advanceTo(20), 1);
+  }
+
+  checkTrace(count: i32): void {
+    equal(this.lookups, 1);
+    equal(this.trace.length, count);
+    equal(this.time.pending(), 0);
+    var expected = 0 as i64;
+    for (let time in this.trace) {
+      equal(time == expected, true);
+      expected += 10;
+    }
+  }
+}
+
+export async function main(): Future<void> {
+  let send = sendWithRetry(max(recurs(2), spaced(10)));
+
+  let a = new Run();
+  let b = new Run();
+  let recover = send(a.services(Mode.Recover));
+  let exhaust = send(b.services(Mode.Exhaust));
+  a.driveTwoRetries();
+  b.driveTwoRetries();
+  if (let (true, count) = await recover) { equal(count, 1); }
+  else { throw new Error('expected delivery after transient refusal'); }
+  if (let (false, failure) = await exhaust) { equal(failure, Problem.TransportBusy); }
+  else { throw new Error('expected exhausted refusal'); }
+  a.checkTrace(3);
+  b.checkTrace(3);
+  equal(a.outbox, 'ada;');
+  equal(b.outbox, '');
+
+  let full = new Run();
+  let rejected = send(full.services(Mode.Full));
+  drainMicrotasks();
+  equal(rejected.isCompleted, true, 'permanent failure must not schedule a retry');
+  if (let (false, failure) = await rejected) { equal(failure, Problem.MailboxFull); }
+  else { throw new Error('expected permanent rejection'); }
+  full.checkTrace(1);
+  equal(full.outbox, '');
+
+  let ambiguous = new Run();
+  let unconfirmed = send(ambiguous.services(Mode.Ambiguous));
+  drainMicrotasks();
+  equal(unconfirmed.isCompleted, true, 'unknown receipt must not schedule a retry');
+  if (let (false, failure) = await unconfirmed) { equal(failure, Problem.UnknownReceipt); }
+  else { throw new Error('expected an unknown receipt after possible delivery'); }
+  ambiguous.checkTrace(1);
+  equal(ambiguous.outbox, 'ada;');
+  let broken = new Run();
+  var error = '';
+  try { await send(broken.services(Mode.Broken)); } catch (e) { error = e.message; }
+  equal(error, 'broken mailer');
+  broken.checkTrace(1);
+
+  let interrupted = new Run();
+  let owner = new TaskGroup();
+  let running = owner.spawn(() => send(interrupted.services(Mode.Exhaust)));
+  drainMicrotasks();
+  equal(interrupted.time.pending(), 1);
+  owner.cancel();
+  await owner.join();
+  let observer = new TaskGroup();
+  var cancelled = false;
+  observer.spawn(async (): Future<void> => {
+    try { await running; } cancel { cancelled = true; }
+  });
+  await observer.join();
+  equal(cancelled, true);
+  equal(interrupted.time.advanceTo(10), 0);
+  interrupted.checkTrace(1);
+  console.log('notices: refusals retried at 0/10/20ms with independent budgets; permanent rejection, unknown receipt, throw and cancellation did not retry');
+}

@@ -1,7 +1,10 @@
 import {Result} from 'zena:core';
+import {checkCancellation} from 'zena:async';
+import {Clock, liveClock, sleep} from 'rektide:effna/clock';
+import {Schedule} from 'rektide:effna/schedule';
+import {Effect} from './internal/effect-type.zena';
 
-// Calling the effect starts a run. Only returned errors inhabit E.
-export type Effect<A, E, R> = (env: R) => Future<Result<A, E>>;
+export {Effect} from './internal/effect-type.zena';
 
 export function succeed<A, E, R>(value: A): Effect<A, E, R> {
   return async (_: R): Future<Result<A, E>> => (true, value);
@@ -56,4 +59,34 @@ export function catchIf<A, E, R>(program: Effect<A, E, R>, predicate: (e: E) => 
 
 export function retryOnce<A, E, R>(program: Effect<A, E, R>): Effect<A, E, R> {
   return catchIf<A, E, R>(program, (_: E) => true, (_: E) => program);
+}
+
+/** Retry only returned, eligible failures; the budget belongs to this run. */
+export function retry<A, E, R>(program: Effect<A, E, R>, policy: Schedule,
+    whileError: ((e: E) => boolean)? = null,
+    clockFor: ((env: R) => Clock)? = null): Effect<A, E, R> {
+  let wait = sleep<E>(policy.delayMs);
+  return async (env: R): Future<Result<A, E>> => {
+    var remaining = policy.limit;
+    while (true) {
+      checkCancellation();
+      let attempt = program(env);
+      var result: Result<A, E>? = null;
+      // Keep ownership of the actual attempt through its teardown. Do not
+      // call the program under the shield: it must still be cancellable.
+      shielded { result = await attempt; }
+      checkCancellation();
+      if (let (false, error) = result) {
+        if (remaining == 0 || (whileError != null && !whileError(error))) { return (false, error); }
+        if (remaining > 0) { remaining -= 1; }
+        if (policy.delayMs > 0) {
+          let clock = if (clockFor == null) liveClock else clockFor(env);
+          let waiting = wait(clock);
+          shielded { await waiting; }
+        }
+      } else if (let (true, value) = result) { return (true, value); }
+      else { throw new Error('unreachable attempt result'); }
+    }
+    throw new Error('unreachable retry loop');
+  };
 }

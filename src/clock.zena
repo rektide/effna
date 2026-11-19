@@ -1,7 +1,7 @@
 import {Completer, checkCancellation} from 'zena:async';
 import {Result} from 'zena:core';
 import {milliseconds, sleep as nativeSleep} from 'zena:time';
-import {Effect} from './effect.zena';
+import {Effect} from './internal/effect-type.zena';
 
 /** Start a cancellable sleep in the caller's task, in whole milliseconds. */
 export type Clock = { sleep: (delayMs: i32) => Future<void> };

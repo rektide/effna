@@ -1,8 +1,10 @@
 import {Result} from 'zena:core';
 
-import {Effect, flatMap, map, catchIf, succeed} from 'rektide:effna/effect';
+import {Effect, flatMap, map, catchIf, succeed, retry} from 'rektide:effna/effect';
+import {Clock} from 'rektide:effna/clock';
+import {Schedule} from 'rektide:effna/schedule';
 
-export enum Problem { MissingAccount, MailboxFull }
+export enum Problem { MissingAccount, MailboxFull, TransportBusy, UnknownReceipt }
 export type Receipt = { accepted: Array<String> };
 export type Services = {
   lookup: () => Future<Result<String, Problem>>,
@@ -24,4 +26,18 @@ export function optionalNotice(): Effect<i32, Problem, Services> {
   return catchIf<i32, Problem, Services>(sendNotice(),
     (reason: Problem) => reason == Problem.MissingAccount,
     (_: Problem) => succeed<i32, Problem, Services>(0));
+}
+
+export type RetryServices = { notices: Services, clock: Clock };
+
+/** Retry only delivery that was explicitly refused before acceptance. */
+export function sendWithRetry(policy: Schedule): Effect<i32, Problem, RetryServices> {
+  return flatMap<String, i32, Problem, RetryServices>(
+    (env: RetryServices) => recipient(env.notices), (address: String) => {
+      let delivery = retry<Receipt, Problem, RetryServices>(
+        (env: RetryServices) => env.notices.deliver(address), policy,
+        (reason: Problem) => reason == Problem.TransportBusy,
+        (env: RetryServices) => env.clock);
+      return map<Receipt, i32, Problem, RetryServices>(delivery, (receipt: Receipt) => receipt.accepted.length);
+    });
 }

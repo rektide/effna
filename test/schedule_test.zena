@@ -1,0 +1,83 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, retry} from 'rektide:effna/effect';
+import {Clock, TestClock} from 'rektide:effna/clock';
+import {recurs, spaced, max} from 'rektide:effna/schedule';
+import {expectFailure, expectSuccess} from './support/result.zena';
+
+type Answer = Result<i32, String>;
+
+export let tests = suite('Scheduled retry', () => {
+  test('combines the tighter count and longer delay, measured from failure', async (): Future<void> => {
+    let time = new TestClock();
+    let gate = new Completer<void>();
+    var attempts = 0;
+    let source: Effect<i32, String, Clock> = async (_: Clock): Future<Answer> => {
+      attempts += 1;
+      if (attempts == 1) { await gate.future; return (false, 'first'); }
+      return (false, 'last');
+    };
+    let policy = max(max(recurs(3), spaced(2)), max(recurs(1), spaced(5)));
+    let program = retry<i32, String, Clock>(source, policy, (_: String) => true, (clock: Clock) => clock);
+    equal(attempts, 0);
+    let running = program(time.clock());
+    equal(time.advanceTo(100), 0);
+    gate.complete();
+    drainMicrotasks();
+    equal(attempts, 1);
+    equal(time.advanceTo(104), 0);
+    equal(time.advanceTo(105), 1);
+    drainMicrotasks();
+    equal(running.isCompleted, true);
+    equal(expectFailure<i32, String>(await running), 'last');
+    equal(attempts, 2);
+    equal(time.pending(), 0);
+  });
+
+  test('zero recurrence stops immediately; spacing alone can recur until success', async (): Future<void> => {
+    var attempts = 0;
+    let source = async (_: Clock): Future<Answer> => {
+      attempts += 1;
+      if (attempts < 3) { return (false, 'busy'); }
+      return (true, 42);
+    };
+    let time = new TestClock();
+    let once = retry<i32, String, Clock>(source, max(recurs(0), spaced(5)));
+    equal(expectFailure<i32, String>(await once(time.clock())), 'busy');
+    equal(attempts, 1);
+    let again = retry<i32, String, Clock>(source, spaced(5), (_: String) => true, (clock: Clock) => clock);
+    let running = again(time.clock());
+    drainMicrotasks();
+    equal(time.advanceTo(5), 1);
+    equal(expectSuccess<i32, String>(await running), 42);
+    equal(attempts, 3);
+    equal(time.pending(), 0);
+  });
+
+  test('cancel the actual retry run after waking its sleep but before it starts a new attempt', async (): Future<void> => {
+    let time = new TestClock();
+    var attempts = 0;
+    let source: Effect<i32, String, Clock> = async (_: Clock): Future<Answer> => {
+      attempts += 1;
+      return (false, 'busy');
+    };
+    let program = retry<i32, String, Clock>(source, max(recurs(1), spaced(5)), (_: String) => true, (clock: Clock) => clock);
+    let owner = new TaskGroup();
+    let running = owner.spawn(() => program(time.clock()));
+    drainMicrotasks();
+    equal(time.advanceTo(5), 1);
+    owner.cancel();
+    await owner.join();
+    let observer = new TaskGroup();
+    var cancelled = false;
+    observer.spawn(async (): Future<void> => {
+      try { await running; } cancel { cancelled = true; }
+    });
+    await observer.join();
+    equal(cancelled, true);
+    equal(attempts, 1);
+    equal(time.pending(), 0);
+  });
+});

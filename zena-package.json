@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Composable, lazy Zena programs with typed failures and explicit services",
   "main": "effect",
-  "exports": {"effect": {}, "collection": {}, "queue": {}, "scope": {}, "clock": {}},
+  "exports": {"effect": {}, "collection": {}, "queue": {}, "scope": {}, "clock": {}, "schedule": {}},
   "workspace": {"packages": ["examples"]},
   "files": ["src"],
   "scripts": {

@@ -20,6 +20,20 @@ export function sync<A, E, R>(thunk: () => A): Effect<A, E, R> {
   return async (_: R): Future<Result<A, E>> => (true, thunk());
 }
 
+/**
+ * Runs the source with the caller's environment and applies f once on success.
+ * Construction runs neither the source nor f. Returned failures pass through
+ * unchanged, and exceptions from f remain native errors.
+ */
+export function map<A, B, E, R>(effect: Effect<A, E, R>, f: (a: A) => B): Effect<B, E, R> {
+  return async (env: R): Future<Result<B, E>> => {
+    let result = await effect(env);
+    if (let (true, value) = result) { return (true, f(value)); }
+    if (let (false, error) = result) { return (false, error); }
+    throw new Error('unreachable result');
+  };
+}
+
 export function flatMap<A, B, E, R>(first: Effect<A, E, R>, then: (a: A) => Effect<B, E, R>): Effect<B, E, R> {
   return async (env: R): Future<Result<B, E>> => {
     let result = await first(env);

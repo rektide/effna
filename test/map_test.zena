@@ -1,0 +1,119 @@
+import {suite, test} from 'zena:test';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {Effect, catchIf, fail, flatMap, map, succeed, sync} from 'rektide:effna/effect';
+import {expectFailure, expectSuccess} from './support/result.zena';
+
+export let tests = suite('Effect.map and sequencing', () => {
+  test('map transforms a fresh sync success once per run', async (): Future<void> => {
+    var trace = '';
+    var n = 0;
+    let source = sync<i32, String, i32>((): i32 => {
+      trace += 'thunk,';
+      n += 1;
+      return n;
+    });
+    let run = map<i32, String, String, i32>(source, (value: i32): String => {
+      trace += `map:${value},`;
+      return `v${value}`;
+    });
+    equal(trace, '');
+
+    let first = await run(4);
+    equal(expectSuccess<String, String>(first), 'v1');
+    equal(trace, 'thunk,map:1,');
+
+    let second = await run(7);
+    equal(expectSuccess<String, String>(second), 'v2');
+    equal(trace, 'thunk,map:1,thunk,map:2,');
+  });
+
+  test('map preserves upstream failure without calling the mapper', async (): Future<void> => {
+    var calls = 0;
+    let run = map<i32, String, String, i32>(fail<i32, String, i32>('upstream'), (_: i32): String => {
+      calls += 1;
+      return 'unexpected success';
+    });
+    let result = await run(4);
+    equal(expectFailure<String, String>(result), 'upstream');
+    equal(calls, 0);
+  });
+
+  test('flatMap preserves upstream failure without calling the continuation', async (): Future<void> => {
+    var calls = 0;
+    let run = flatMap<i32, String, String, i32>(fail<i32, String, i32>('upstream'),
+      (_: i32): Effect<String, String, i32> => {
+        calls += 1;
+        return succeed<String, String, i32>('unexpected success');
+      });
+    let result = await run(4);
+    equal(expectFailure<String, String>(result), 'upstream');
+    equal(calls, 0);
+  });
+
+  test('flatMap calls the continuation once with the success and returns its failure', async (): Future<void> => {
+    var calls = 0;
+    var input = 0;
+    let run = flatMap<i32, String, String, i32>(succeed<i32, String, i32>(5),
+      (value: i32): Effect<String, String, i32> => {
+        calls += 1;
+        input = value;
+        return fail<String, String, i32>('downstream');
+      });
+    equal(calls, 0);
+    let result = await run(4);
+    equal(expectFailure<String, String>(result), 'downstream');
+    equal(calls, 1);
+    equal(input, 5);
+  });
+
+  test('flatMap runs both actions in order with the environment of each run', async (): Future<void> => {
+    var trace = '';
+    let source = async (env: i32): Future<Result<i32, String>> => {
+      trace += `first:${env},`;
+      return (true, env + 1);
+    };
+    let run = flatMap<i32, i32, String, i32>(source, (value: i32): Effect<i32, String, i32> => {
+      trace += `then:${value},`;
+      return async (env: i32): Future<Result<i32, String>> => {
+        trace += `second:${env},`;
+        return (true, 10 * value + env);
+      };
+    });
+    equal(trace, '');
+
+    let first = await run(4);
+    equal(expectSuccess<i32, String>(first), 54);
+    equal(trace, 'first:4,then:5,second:4,');
+
+    let second = await run(7);
+    equal(expectSuccess<i32, String>(second), 87);
+    equal(trace, 'first:4,then:5,second:4,first:7,then:8,second:7,');
+  });
+
+  test('a mapper throw remains the original native error and bypasses catchIf', async (): Future<void> => {
+    let boom = new Error('map-boom');
+    var calls = 0;
+    var predicates = 0;
+    var handlers = 0;
+    let source = map<i32, String, Error, i32>(succeed<i32, Error, i32>(5), (_: i32): String => {
+      calls += 1;
+      throw boom;
+    });
+    let run = catchIf<String, Error, i32>(source, (_: Error) => {
+      predicates += 1;
+      return true;
+    }, (_: Error) => {
+      handlers += 1;
+      return succeed<String, Error, i32>('recovered');
+    });
+    equal(calls, 0);
+
+    var originalError = false;
+    try { await run(4); } catch (e) { originalError = e == boom; }
+    equal(originalError, true);
+    equal(calls, 1);
+    equal(predicates, 0);
+    equal(handlers, 0);
+  });
+});

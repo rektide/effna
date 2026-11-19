@@ -1,0 +1,16 @@
+{
+  "name": "rektide:effna",
+  "version": "0.1.0",
+  "description": "Composable, lazy Zena programs with typed failures and explicit services",
+  "main": "effect",
+  "exports": {"effect": {}, "collection": {}},
+  "workspace": {"packages": ["examples"]},
+  "files": ["src"],
+  "scripts": {
+    "test": {
+      "type": "zena:test",
+      "tests": "test/*_test.zena",
+      "files": ["src/**/*.zena", "test/**/*.zena"]
+    }
+  }
+}

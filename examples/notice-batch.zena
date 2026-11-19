@@ -1,21 +1,9 @@
 import {Result} from 'zena:core';
+import {Effect} from 'rektide:effna/effect';
+import {partition} from 'rektide:effna/collection';
 import {Problem, Services, optionalNotice} from './notice-app.zena';
 
-class Report {
-  passes = new GrowableArray<i32>();
-  fails = new GrowableArray<Problem>();
-}
-
-async function batch(accounts: Array<String>, servicesFor: (account: String) => Services): Future<Report> {
-  let report = new Report();
-  let send = optionalNotice();
-  for (let account in accounts) {
-    let outcome = await send(servicesFor(account));
-    if (let (true, receipt) = outcome) { report.passes.push(receipt); }
-    if (let (false, problem) = outcome) { report.fails.push(problem); }
-  }
-  return report;
-}
+type Directory = (account: String) => Services;
 
 export async function main(): Future<void> {
   var attempts = '';
@@ -32,14 +20,19 @@ export async function main(): Future<void> {
     };
     return {lookup, deliver};
   };
-  let report = await batch(['full', 'absent', 'ada'], servicesFor);
+  let send = optionalNotice();
+  let forAccount = (account: String): Effect<i32, Problem, Directory> =>
+    (directory: Directory) => send(directory(account));
+  let batch = partition<String, i32, Problem, Directory>(['full', 'absent', 'ada'], forAccount);
+  let report = await batch(servicesFor);
   if (report.passes.length != 2 || report.passes[0] != 0 || report.passes[1] != 1 ||
     report.fails.length != 1 || report.fails[0] != Problem.MailboxFull || attempts != 'full;ada;') {
     throw new Error('incomplete or misclassified batch');
   }
   attempts = '';
   var defect = '';
-  try { await batch(['broken', 'ada'], servicesFor); } catch (e) { defect = e.message; }
+  try { await partition<String, i32, Problem, Directory>(['broken', 'ada'], forAccount)(servicesFor); }
+  catch (e) { defect = e.message; }
   if (defect != 'broken mailer' || attempts != 'broken;') { throw new Error('batch swallowed a defect'); }
   console.log('batch: full mailbox recorded, missing account skipped, Ada still received one; a broken mailer stopped the batch');
 }

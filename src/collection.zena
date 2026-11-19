@@ -1,0 +1,19 @@
+import {Effect} from './effect.zena';
+
+export class Report<A, E> {
+  passes = new GrowableArray<A>();
+  fails = new GrowableArray<E>();
+}
+
+/** Run in input order and collect typed outcomes. A native error stops the batch. */
+export function partition<T, A, E, R>(items: Array<T>, each: (item: T) => Effect<A, E, R>): (env: R) => Future<Report<A, E>> {
+  return async (env: R): Future<Report<A, E>> => {
+    let report = new Report<A, E>();
+    for (let item in items) {
+      let outcome = await each(item)(env);
+      if (let (true, value) = outcome) { report.passes.push(value); }
+      if (let (false, reason) = outcome) { report.fails.push(reason); }
+    }
+    return report;
+  };
+}

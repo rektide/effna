@@ -1,0 +1,33 @@
+import {suite, test} from 'zena:test';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {Effect, succeed, fail, flatMap, catchIf} from 'rektide:effna/effect';
+
+export let tests = suite('effna public API', () => {
+  test('the same description runs afresh against the caller’s services', async () => {
+    var reads = 0;
+    let read = async (env: i32): Future<Result<i32, String>> => {
+      reads += 1;
+      return (true, env);
+    };
+    let twice = flatMap<i32, i32, String, i32>(read,
+      (n: i32) => succeed<i32, String, i32>(2 * n));
+    equal(reads, 0);
+    let first = await twice(4);
+    let second = await twice(7);
+    if (let (true, n) = first) { equal(n, 8); } else { throw new Error('first run failed'); }
+    if (let (true, n) = second) { equal(n, 14); } else { throw new Error('second run failed'); }
+    equal(reads, 2);
+  });
+
+  test('a recovery action uses the same environment and can return its own failure', async () => {
+    let fallback = (reason: String): Effect<i32, String, String> => {
+      return (env: String) => fail<i32, String, String>(reason + ':' + env)(env);
+    };
+    let run = catchIf<i32, String, String>(fail<i32, String, String>('stale'),
+      (reason: String) => reason == 'stale', fallback);
+    let result = await run('cache unavailable');
+    if (let (false, error) = result) { equal(error, 'stale:cache unavailable'); }
+    else { throw new Error('fallback failure disappeared'); }
+  });
+});

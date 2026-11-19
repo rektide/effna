@@ -1,0 +1,92 @@
+// Zena 0.0.2-preview.1: zena run examples/retry-clock.zena
+import {Completer, TaskGroup} from 'zena:async';
+import {Result} from 'zena:core';
+import {Op} from 'zena:task';
+
+// The retry only needs one operation from its clock: wait for the next tick.
+type Clock = () => Future<void>;
+type Answer = Result<i32, String>;
+
+function retryOnce(op: Op<Answer>, waitForTick: Clock): Op<Answer> {
+  return async (): Future<Answer> => {
+    let first = await op();
+    if (let (false, _) = first) {
+      await waitForTick();
+      return await op();
+    }
+    return first;
+  };
+}
+
+function check(ok: boolean, message: String): void {
+  if (!ok) { throw new Error(message); }
+}
+
+async function observe(f: Future<Answer>, onCancel: () => void): Future<void> {
+  try {
+    await f;
+  } cancel {
+    onCancel();
+  }
+}
+
+async function scenario(interrupt: boolean): Future<void> {
+  let waiting = new Completer<void>();
+  let tick = new Completer<void>();
+  var attempts = 0;
+  let lookup = async (): Future<Answer> => {
+    attempts += 1;
+    if (attempts == 1) { return (false, 'busy'); }
+    return (true, 42);
+  };
+  let program = retryOnce(lookup, () => {
+    waiting.complete();
+    return tick.future;
+  });
+
+  let worker = new TaskGroup();
+  let result = worker.spawn(program);
+  // Waking the driver is asynchronous, so retry is parked by the time we resume.
+  await waiting.future;
+  check(attempts == 1 && !result.isCompleted, 'retry did not wait for the tick');
+
+  if (!interrupt) {
+    tick.complete();
+    let answer = await result;
+    if (let (true, value) = answer) {
+      check(value == 42 && attempts == 2, 'expected 42 on attempt two');
+    } else {
+      throw new Error('expected a successful retry');
+    }
+    await worker.join();
+    console.log('tick: returned 42 on attempt 2');
+    return;
+  }
+
+  // A sibling scope sees cancellation from awaiting result, not from its own
+  // scope. Its join lets the driver keep going without swallowing cancellation.
+  let observer = new TaskGroup();
+  var cancelled = false;
+  observer.spawn(() => observe(result, () => { cancelled = true; }));
+  worker.cancel();
+  await worker.join();
+  await observer.join();
+  check(cancelled && attempts == 1 && !tick.future.isCompleted,
+    'expected cancellation, without a value, error, or retry before the tick');
+
+  tick.complete();
+  // Await queues behind any waiters the late tick just woke.
+  await tick.future;
+  check(attempts == 1, 'late tick started a retry after cancellation');
+  console.log('interrupt: await took the cancel channel; late tick left 1 attempt');
+}
+
+export async function main(): Future<void> {
+  await scenario(false);
+  await scenario(true);
+}
+
+// An explicit clock argument suffices for this single wait. This does not test
+// sleeper removal (as in luffect's spec/clock_spec.lua) or general virtual time.
+// Next: race the retry against a deadline on the same injected clock; check both
+// winner orders, native loser cancellation, and removal of the loser's sleeper.

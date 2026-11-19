@@ -1,0 +1,418 @@
+import {Completer, TaskGroup, checkCancellation, scheduleMicrotask} from 'zena:async';
+import {equal, equalText} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, sync} from 'rektide:effna/effect';
+import {ReleaseCancelled, Scope, ScopeCleanupError, acquireRelease, scoped} from 'rektide:effna/scope';
+import {expectCancelledAt} from './support/cancellation.zena';
+import {expectFailure, expectSuccess} from './support/result.zena';
+
+type Answer = Result<String, String>;
+type Program = Effect<String, String, null>;
+
+function nextTurn(): Future<void> {
+  let turn = new Completer<void>();
+  scheduleMicrotask(() => turn.complete());
+  return turn.future;
+}
+
+// Wait for a phase, not a fixed number of continuations. Bound the number of
+// executor turns so a broken finalizer path fails instead of stranding a test.
+async function advanceTo(ready: () => boolean): Future<void> {
+  for (var i = 0; i < 16 && !ready(); i += 1) { await nextTurn(); }
+}
+
+class Observation {
+  var kind = 'pending';
+  var result: Answer? = null;
+  var error: Error? = null;
+
+  async watch(run: Future<Answer>): Future<void> {
+    try {
+      this.result = await run;
+      this.kind = 'returned';
+    } cancel {
+      this.kind = 'cancelled';
+    } catch (e) {
+      this.error = e;
+      this.kind = 'threw';
+    }
+  }
+}
+
+class Trial {
+  var trace = '';
+
+  hold(scope: Scope, name: String, gate: Future<void>): Program {
+    return acquireRelease<String, String, null>(scope, sync<String, String, null>(() => {
+      this.trace += `open:${name};`;
+      return name;
+    }), async (resource: String, _: null): Future<void> => {
+      this.trace += `close:${resource};`;
+      await gate;
+      this.trace += `closed:${resource};`;
+    });
+  }
+}
+
+export let tests = suite('Effna resource scope', () => {
+  test('defers acquisition, passes its environment to release, and opens fresh scopes', async (): Future<void> => {
+    var trace = '';
+    let acquire = (env: String): Future<Result<String, String>> => sync<String, String, String>(() => {
+      trace += `acquire:${env};`;
+      return `resource:${env}`;
+    })(env);
+    let release = async (resource: String, env: String): Future<void> => {
+      trace += `release:${resource}:${env};`;
+    };
+    let faults = new GrowableArray<Error>();
+    let use = scoped<String, String, String>((scope: Scope): Effect<String, String, String> => {
+      trace += 'body;';
+      return acquireRelease<String, String, String>(scope, acquire, release);
+    }, faults);
+    equal(trace, '');
+    equal(expectSuccess<String, String>(await use('one')), 'resource:one');
+    equal(expectSuccess<String, String>(await use('two')), 'resource:two');
+    equal(trace, 'body;acquire:one;release:resource:one:one;body;acquire:two;release:resource:two:two;');
+    equal(faults.length, 0);
+  });
+
+  for (let mode in ['success', 'failure', 'throw', 'cancel', 'cancel during release']) {
+    test(`awaits reverse-order releases: ${mode}`, async (): Future<void> => {
+      let trial = new Trial();
+      let faults = new GrowableArray<Error>();
+      let ending = new Completer<void>();
+      let inner = new Completer<void>();
+      let outer = new Completer<void>();
+      let boom = new Error('body threw');
+      let use = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+        await trial.hold(scope, 'socket', outer.future)(null);
+        await trial.hold(scope, 'session', inner.future)(null);
+        trial.trace += 'body;';
+        await ending.future;
+        if (mode == 'failure') { return (false, 'body failure'); }
+        if (mode == 'throw') { throw boom; }
+        return (true, 'body value');
+      }, faults);
+
+      let owner = new TaskGroup();
+      let run = owner.spawn(() => use(null));
+      let observed = new Observation();
+      let observer = new TaskGroup();
+      observer.spawn(() => observed.watch(run));
+      await advanceTo(() => trial.trace == 'open:socket;open:session;body;' || run.isCompleted);
+      equalText(trial.trace, 'open:socket;open:session;body;');
+      if (mode == 'cancel') { owner.cancel(); } else { ending.complete(); }
+      await advanceTo(() => trial.trace == 'open:socket;open:session;body;close:session;' || run.isCompleted);
+      equalText(trial.trace, 'open:socket;open:session;body;close:session;');
+      equal(run.isCompleted, false);
+      equal(observed.kind, 'pending');
+      if (mode == 'cancel during release') {
+        owner.cancel();
+        await nextTurn();
+        equal(trial.trace, 'open:socket;open:session;body;close:session;');
+        equal(run.isCompleted, false);
+      }
+      inner.complete();
+      await advanceTo(() => trial.trace == 'open:socket;open:session;body;close:session;closed:session;close:socket;' || run.isCompleted);
+      equalText(trial.trace, 'open:socket;open:session;body;close:session;closed:session;close:socket;');
+      equal(run.isCompleted, false);
+      equal(observed.kind, 'pending');
+      outer.complete();
+      await observer.join();
+      equal(trial.trace, 'open:socket;open:session;body;close:session;closed:session;close:socket;closed:socket;');
+      equal(faults.length, 0);
+      if (mode == 'throw') {
+        equal(observed.kind, 'threw');
+        equal(observed.error == boom, true);
+      } else {
+        await owner.join();
+        if (mode == 'cancel') { equal(observed.kind, 'cancelled'); }
+        else {
+          equal(observed.kind, 'returned');
+          let result = observed.result;
+          if (result == null) { throw new Error('missing Result'); }
+          if (mode == 'failure') { equal(expectFailure<String, String>(result), 'body failure'); }
+          else { equal(expectSuccess<String, String>(result), 'body value'); }
+        }
+      }
+    });
+  }
+
+  for (let thrown in [false, true]) {
+    test(if (thrown) 'throwing acquisition registers no release' else 'typed acquisition failure registers no release',
+      async (): Future<void> => {
+        let trial = new Trial();
+        let opened = new Completer<void>();
+        opened.complete();
+        let boom = new Error('acquisition defect');
+        let faults = new GrowableArray<Error>();
+        let run = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+          await trial.hold(scope, 'first', opened.future)(null);
+          let acquire = async (_: null): Future<Answer> => {
+            trial.trace += 'attempt;';
+            if (thrown) { throw boom; }
+            return (false, 'not acquired');
+          };
+          return await acquireRelease<String, String, null>(scope, acquire,
+            async (_: String, _: null): Future<void> => { trial.trace += 'wrong release;'; })(null);
+        }, faults);
+        let observed = new Observation();
+        let observer = new TaskGroup();
+        observer.spawn(() => observed.watch(run(null)));
+        await observer.join();
+        equal(trial.trace, 'open:first;attempt;close:first;closed:first;');
+        equal(faults.length, 0);
+        if (thrown) {
+          equal(observed.kind, 'threw');
+          equal(observed.error == boom, true);
+        } else {
+          equal(observed.kind, 'returned');
+          let result = observed.result;
+          if (result == null) { throw new Error('missing Result'); }
+          equal(expectFailure<String, String>(result), 'not acquired');
+        }
+      });
+  }
+
+  for (let cut in ['pending', 'acquired', 'registered']) {
+    test(`cancellation at acquisition cut: ${cut}`, async (): Future<void> => {
+      let finishAcquire = new Completer<void>();
+      let finishRelease = new Completer<void>();
+      let faults = new GrowableArray<Error>();
+      let owner = new TaskGroup();
+      var trace = '';
+      var raw: Future<Answer>? = null;
+      var paired: Future<Answer>? = null;
+      let open = async (_: null): Future<Answer> => {
+        trace += 'opening;';
+        await finishAcquire.future;
+        trace += 'acquired;';
+        return (true, 'connection');
+      };
+      let acquire = (_: null): Future<Answer> => {
+        let op = open(null);
+        raw = op;
+        return op;
+      };
+      let run = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+        let started = acquireRelease<String, String, null>(scope, acquire,
+          async (resource: String, _: null): Future<void> => {
+            trace += `closing:${resource};`;
+            await finishRelease.future;
+            trace += 'closed;';
+          })(null);
+        paired = started;
+        await started;
+        trace += 'used;';
+        return (true, 'used');
+      }, faults);
+      let future = owner.spawn(() => run(null));
+      let observed = new Observation();
+      let observer = new TaskGroup();
+      observer.spawn(() => observed.watch(future));
+      let acquisition = raw as Future<Answer>;
+      let registration = paired as Future<Answer>;
+      equal(trace, 'opening;');
+      equal(acquisition.isCompleted, false);
+      equal(registration.isCompleted, false);
+
+      var atCut = false;
+      if (cut == 'pending') {
+        atCut = true;
+        owner.cancel();
+        await nextTurn();
+        equal(trace, 'opening;');
+        equal(future.isCompleted, false);
+        finishAcquire.complete();
+      } else {
+        finishAcquire.complete();
+        scheduleMicrotask(() => {
+          if (cut == 'acquired') {
+            atCut = acquisition.isCompleted && !registration.isCompleted && trace == 'opening;acquired;';
+            owner.cancel();
+          } else {
+            // Let the pair finish, but enqueue cancellation before the body
+            // continuation that would consume that successful future.
+            scheduleMicrotask(() => {
+              atCut = acquisition.isCompleted && registration.isCompleted && trace == 'opening;acquired;';
+              owner.cancel();
+            });
+          }
+        });
+      }
+      await advanceTo(() => trace == 'opening;acquired;closing:connection;' || future.isCompleted);
+      equal(atCut, true, 'cancellation did not land at the stated acquisition cut');
+      equalText(trace, 'opening;acquired;closing:connection;');
+      equal(observed.kind, 'pending');
+      equal(future.isCompleted, false);
+      finishRelease.complete();
+      await observer.join();
+      await owner.join();
+      equal(observed.kind, 'cancelled');
+      equal(trace, 'opening;acquired;closing:connection;closed;');
+      equal(faults.length, 0);
+    });
+  }
+
+  test('waits for the body itself to stop using its resource before release', async (): Future<void> => {
+    let trial = new Trial();
+    let exitBody = new Completer<void>();
+    let release = new Completer<void>();
+    release.complete();
+    let faults = new GrowableArray<Error>();
+    let use = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+      await trial.hold(scope, 'socket', release.future)(null);
+      trial.trace += 'using;';
+      shielded { await exitBody.future; }
+      trial.trace += 'unused;';
+      checkCancellation();
+      return (true, 'done');
+    }, faults);
+    let owner = new TaskGroup();
+    let run = owner.spawn(() => use(null));
+    let observed = new Observation();
+    let observer = new TaskGroup();
+    observer.spawn(() => observed.watch(run));
+    await nextTurn();
+    equal(trial.trace, 'open:socket;using;');
+    owner.cancel();
+    await nextTurn();
+    equal(trial.trace, 'open:socket;using;');
+    equal(run.isCompleted, false);
+    exitBody.complete();
+    await observer.join();
+    await owner.join();
+    equal(observed.kind, 'cancelled');
+    equal(trial.trace, 'open:socket;using;unused;close:socket;closed:socket;');
+  });
+
+  test('rejects overlapping and late acquisitions without starting them', async (): Future<void> => {
+    let finish = new Completer<void>();
+    let faults = new GrowableArray<Error>();
+    var trace = '';
+    var late: Program? = null;
+    let run = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+      let pending = acquireRelease<String, String, null>(scope,
+        async (_: null): Future<Answer> => {
+          await finish.future;
+          trace += 'opened;';
+          return (true, 'first');
+        }, async (_: String, _: null): Future<void> => { trace += 'closed;'; })(null);
+      let second = acquireRelease<String, String, null>(scope,
+        sync<String, String, null>(() => { trace += 'unexpected;'; return 'second'; }),
+        async (_: String, _: null): Future<void> => {});
+      late = second;
+      var rejection = '';
+      try { await second(null); } catch (e) { rejection = e.message; }
+      equal(rejection, 'resource scope already has an acquisition in progress');
+      finish.complete();
+      return await pending;
+    }, faults);
+    equal(expectSuccess<String, String>(await run(null)), 'first');
+    let after = late as Program;
+    var rejection = '';
+    try { await after(null); } catch (e) { rejection = e.message; }
+    equal(rejection, 'resource scope is closing or closed');
+    equal(trace, 'opened;closed;');
+    equal(faults.length, 0);
+  });
+
+  for (let mode in ['success', 'failure', 'throw']) {
+    test(`release defects preserve the body outcome: ${mode}`, async (): Future<void> => {
+      let bodyBoom = new Error('body error');
+      let firstBoom = new Error('older release errors asynchronously');
+      let secondBoom = new Error('newer release throws synchronously');
+      let faults = new GrowableArray<Error>();
+      let trial = new Trial();
+      let gate = new Completer<void>();
+      let run = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+        let value = sync<String, String, null>(() => 'resource');
+        await acquireRelease<String, String, null>(scope, value,
+          async (_: String, _: null): Future<void> => {
+            trial.trace += 'older;';
+            await gate.future;
+            throw firstBoom;
+          })(null);
+        await acquireRelease<String, String, null>(scope, value,
+          (_: String, _: null): Future<void> => { trial.trace += 'newer;'; throw secondBoom; })(null);
+        if (mode == 'failure') { return (false, 'failure'); }
+        if (mode == 'throw') { throw bodyBoom; }
+        return (true, 'success');
+      }, faults);
+
+      let future = run(null);
+      let observed = new Observation();
+      let observer = new TaskGroup();
+      observer.spawn(() => observed.watch(future));
+      await advanceTo(() => trial.trace == 'newer;older;' || future.isCompleted);
+      equalText(trial.trace, 'newer;older;');
+      equal(future.isCompleted, false);
+      gate.complete();
+      await observer.join();
+      equal(observed.kind, 'threw');
+      let error = observed.error;
+      if (error is ScopeCleanupError<String, String>) {
+        equal(error.releases.length, 2);
+        equal(error.releases[0] == secondBoom, true);
+        equal(error.releases[1] == firstBoom, true);
+        let result = error.bodyResult;
+        if (mode == 'throw') {
+          equal(result == null, true);
+          equal(error.bodyError == bodyBoom, true);
+        } else {
+          equal(error.bodyError == null, true);
+          if (result == null) { throw new Error('missing body Result in cleanup error'); }
+          if (mode == 'failure') { equal(expectFailure<String, String>(result), 'failure'); }
+          else { equal(expectSuccess<String, String>(result), 'success'); }
+        }
+      } else { throw new Error('missing combined cleanup error'); }
+      equal(faults.length, 0);
+    });
+  }
+
+  test('a release defect is recorded without replacing native body cancellation', async (): Future<void> => {
+    let broken = new Error('release after cancellation failed');
+    let faults = new GrowableArray<Error>();
+    await expectCancelledAt<Answer>((park: () => Future<void>) => {
+      let interrupted = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+        await acquireRelease<String, String, null>(scope, sync<String, String, null>(() => 'resource'),
+          async (_: String, _: null): Future<void> => { throw broken; })(null);
+        await park();
+        return (true, 'missed cancel');
+      }, faults);
+      return interrupted(null);
+    });
+    equal(faults.length, 1);
+    equal(faults[0] == broken, true);
+  });
+
+  test('a release awaiting a cancelled future does not abort earlier finalizers', async (): Future<void> => {
+    let stopped = new TaskGroup();
+    stopped.cancel();
+    let off = stopped.spawn(async (): Future<void> => { checkCancellation(); });
+    let faults = new GrowableArray<Error>();
+    let trial = new Trial();
+    let gate = new Completer<void>();
+    gate.complete();
+    let run = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+      await trial.hold(scope, 'first', gate.future)(null);
+      await acquireRelease<String, String, null>(scope, sync<String, String, null>(() => 'second'),
+        (_: String, _: null): Future<void> => off)(null);
+      return (true, 'body value');
+    }, faults);
+    let observed = new Observation();
+    let observer = new TaskGroup();
+    observer.spawn(() => observed.watch(run(null)));
+    await observer.join();
+    await stopped.join();
+    equal(observed.kind, 'threw');
+    let error = observed.error;
+    if (error is ScopeCleanupError<String, String>) {
+      equal(error.releases.length, 1);
+      equal(error.releases[0] is ReleaseCancelled, true);
+    } else { throw new Error('missing cancelled release evidence'); }
+    equal(trial.trace, 'open:first;close:first;closed:first;');
+    equal(faults.length, 0);
+  });
+});

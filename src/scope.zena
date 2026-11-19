@@ -1,0 +1,140 @@
+import {Completer, TaskGroup, checkCancellation} from 'zena:async';
+import {Result} from 'zena:core';
+import {Effect} from './effect.zena';
+
+/** A finalizer's own cancellation, recorded as a cleanup fault. */
+export final class ReleaseCancelled extends Error {
+  new() : super('resource release was cancelled');
+}
+
+/** The body outcome and every cleanup fault, in release order. */
+export final class ScopeCleanupError<A, E> extends Error {
+  bodyResult: Result<A, E>?;
+  bodyError: Error?;
+  releases: Array<Error>;
+
+  new(this.bodyResult, this.bodyError, this.releases) : super('resource scope cleanup failed');
+}
+
+type Release = () => Future<void>;
+
+class RegisteredRelease {
+  run: Release;
+  next: RegisteredRelease?;
+  new(this.run, this.next);
+}
+
+symbol openScope;
+symbol beginAcquire;
+symbol finishAcquire;
+symbol registerRelease;
+symbol closeScope;
+
+/** A sequential resource lifetime. Only scoped creates and closes it. */
+export final class Scope {
+  var #closing = false;
+  var #acquiring: Completer<void>? = null;
+  var #last: RegisteredRelease? = null;
+
+  new [openScope]();
+
+  [beginAcquire](): void {
+    if (this.#closing) { throw new Error('resource scope is closing or closed'); }
+    if (this.#acquiring != null) { throw new Error('resource scope already has an acquisition in progress'); }
+    this.#acquiring = new Completer<void>();
+  }
+
+  [finishAcquire](): void {
+    let acquiring = this.#acquiring as Completer<void>;
+    this.#acquiring = null;
+    acquiring.complete();
+  }
+
+  [registerRelease](release: Release): void {
+    this.#last = new RegisteredRelease(release, this.#last);
+  }
+
+  async [closeScope](failures: GrowableArray<Error>): Future<void> {
+    this.#closing = true;
+    let acquiring = this.#acquiring;
+    if (acquiring != null) { await acquiring.future; }
+    if (this.#last == null) { return; }
+
+    // A shield still observes cancellation of a future it awaits. Observe
+    // each release inside a group and join that observer, not its future.
+    let releases = new TaskGroup();
+    while (true) {
+      let last = this.#last;
+      if (last == null) { return; }
+      this.#last = last.next;
+      let release = last.run;
+      releases.spawn(() => observeRelease(release, failures));
+      await releases.join();
+    }
+  }
+}
+
+async function observeRelease(release: Release, failures: GrowableArray<Error>): Future<void> {
+  try { await release(); } cancel {
+    failures.push(new ReleaseCancelled());
+  } catch (e) {
+    failures.push(e);
+  }
+}
+
+/** Acquire under a shield and register the release before exposing success. */
+export function acquireRelease<A, E, R>(scope: Scope, acquire: Effect<A, E, R>,
+    release: (resource: A, env: R) => Future<void>): Effect<A, E, R> {
+  return async (env: R): Future<Result<A, E>> => {
+    checkCancellation();
+    scope.[beginAcquire]();
+    try {
+      var outcome: Result<A, E>? = null;
+      // The one-pass loop lets the preview parse a shield inside try.
+      for (var once = true; once; once = false) shielded {
+        let acquired = await acquire(env);
+        if (let (true, resource) = acquired) { scope.[registerRelease](() => release(resource, env)); }
+        outcome = acquired;
+      }
+      checkCancellation();
+      if (outcome != null) { return outcome; }
+      throw new Error('unreachable acquisition result');
+    } finally {
+      scope.[finishAcquire]();
+    }
+  };
+}
+
+/** Run in a fresh scope. Use a run-local sink to retain faults on cancellation. */
+export function scoped<A, E, R>(body: (scope: Scope) => Effect<A, E, R>,
+    cancelledReleases: GrowableArray<Error>): Effect<A, E, R> {
+  return async (env: R): Future<Result<A, E>> => {
+    checkCancellation();
+    let scope = new Scope.[openScope]();
+    var bodyResult: Result<A, E>? = null;
+    var bodyError: Error? = null;
+    var interrupted = false;
+    let failures = new GrowableArray<Error>();
+    try {
+      let running = body(scope)(env);
+      // Run the body in the caller's scope, but wait for its own settlement.
+      // Otherwise cancellation can start releases while the body still uses them.
+      for (var once = true; once; once = false) shielded { bodyResult = await running; }
+    } cancel {
+      interrupted = true;
+    } catch (e) {
+      bodyError = e;
+    } finally {
+      for (var once = true; once; once = false) shielded {
+        await scope.[closeScope](failures);
+        if (interrupted) {
+          for (let fault in failures) { cancelledReleases.push(fault); }
+        }
+      }
+    }
+    if (failures.length > 0) { throw new ScopeCleanupError<A, E>(bodyResult, bodyError, failures); }
+    if (bodyError != null) { throw bodyError; }
+    if (bodyResult != null) { return bodyResult; }
+    throw new Error('unreachable scope result');
+  };
+}

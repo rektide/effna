@@ -1,8 +1,9 @@
 import {Completer, TaskGroup, scheduleMicrotask} from 'zena:async';
 import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
 import {Effect, flatMap} from 'rektide:effna/effect';
-import {Queue, TakeStop, bounded, end, offer, take} from 'rektide:effna/queue';
+import {Queue, TakeStop, bounded, end, offer, shutdown, take} from 'rektide:effna/queue';
 import {expectFailure, expectSuccess} from './support/result.zena';
 
 function nextTurn(): Future<void> {
@@ -13,6 +14,39 @@ function nextTurn(): Future<void> {
 
 async function open(capacity: i32 = 1): Future<Queue<String>> {
   return expectSuccess<Queue<String>, TakeStop>(await bounded<String, TakeStop, null>(capacity)(null));
+}
+
+type Ack = Result<boolean, TakeStop>;
+type Delivery = Result<String, TakeStop>;
+
+function send(queue: Queue<String>, notice: String): Future<Ack> {
+  return offer<String, TakeStop, null>(queue, notice)(null);
+}
+
+function receive(queue: Queue<String>): Future<Delivery> {
+  return take<String, null>(queue)(null);
+}
+
+function close(queue: Queue<String>): Future<Ack> {
+  return end<String, TakeStop, null>(queue)(null);
+}
+
+function abort(queue: Queue<String>): Future<Ack> {
+  return shutdown<String, TakeStop, null>(queue)(null);
+}
+
+// Observe the operation future from outside its owner, not from a cancelled
+// waiter that might report its own cancellation while the operation succeeds.
+async function cancelled<T>(operation: Future<T>): Future<boolean> {
+  let seen = new Completer<boolean>();
+  let observer = new TaskGroup();
+  observer.spawn(async (): Future<void> => {
+    var nativeCancel = false;
+    try { await operation; } cancel { nativeCancel = true; } finally { seen.complete(nativeCancel); }
+  });
+  let result = await seen.future;
+  await observer.join();
+  return result;
 }
 
 export let tests = suite('Effect queue', () => {
@@ -60,5 +94,258 @@ export let tests = suite('Effect queue', () => {
     equal(expectSuccess<boolean, TakeStop>(await end<String, TakeStop, null>(queue)(null)), true);
     equal(expectSuccess<String, TakeStop>(await take<String, null>(queue)(null)), 'Ben');
     equal(expectFailure<String, TakeStop>(await take<String, null>(queue)(null)), TakeStop.Done);
+  });
+
+  test('cancel after receiver wake but before dequeue leaves the final notice for the next receiver', async (): Future<void> => {
+    let queue = await open();
+    let owner = new TaskGroup();
+    let abandoned = owner.spawn(() => receive(queue));
+    var stray = '';
+    let attempt = owner.spawn(async (): Future<void> => {
+      shielded { stray = expectSuccess<String, TakeStop>(await abandoned); }
+    });
+    let next = receive(queue);
+    let extra = receive(queue);
+    await nextTurn();
+    equal(abandoned.isCompleted, false);
+    equal(next.isCompleted, false);
+    equal(extra.isCompleted, false);
+
+    // The offer commits and signals the head. Do not await or drain before
+    // cancelling it. Closing now makes a lost value distinguishable from a hang.
+    let accepted = send(queue, 'Ada');
+    let ended = close(queue);
+    equal(accepted.isCompleted, true);
+    equal(abandoned.isCompleted, false);
+    owner.cancel();
+
+    await nextTurn();
+    equal(expectSuccess<boolean, TakeStop>(await accepted), true);
+    equal(expectSuccess<boolean, TakeStop>(await ended), true);
+    equal(abandoned.isCompleted, true);
+    equal(attempt.isCompleted, true);
+    equal(await cancelled<Delivery>(abandoned), true);
+    equal(await cancelled<void>(attempt), true);
+    await owner.join();
+    equal(stray, '');
+    equal(next.isCompleted, true);
+    equal(extra.isCompleted, true);
+    equal(expectSuccess<String, TakeStop>(await next), 'Ada');
+    equal(expectFailure<String, TakeStop>(await extra), TakeStop.Done);
+    equal(expectFailure<String, TakeStop>(await receive(queue)), TakeStop.Done);
+  });
+
+  test('cancel after capacity wake but before admission withdraws only that producer', async (): Future<void> => {
+    let queue = await open();
+    equal(expectSuccess<boolean, TakeStop>(await send(queue, 'Ada')), true);
+    let owner = new TaskGroup();
+    let abandoned = owner.spawn(() => send(queue, 'Ben'));
+    let next = send(queue, 'Cy');
+    await nextTurn();
+    equal(abandoned.isCompleted, false);
+    equal(next.isCompleted, false);
+
+    let first = receive(queue);
+    let ended = close(queue);
+    equal(first.isCompleted, true);
+    equal(abandoned.isCompleted, false);
+    owner.cancel();
+
+    await nextTurn();
+    equal(expectSuccess<String, TakeStop>(await first), 'Ada');
+    equal(expectSuccess<boolean, TakeStop>(await ended), true);
+    equal(abandoned.isCompleted, true);
+    equal(await cancelled<Ack>(abandoned), true);
+    await owner.join();
+    equal(next.isCompleted, true);
+    equal(expectSuccess<boolean, TakeStop>(await next), true);
+    equal(expectSuccess<String, TakeStop>(await receive(queue)), 'Cy');
+    equal(expectFailure<String, TakeStop>(await receive(queue)), TakeStop.Done);
+  });
+
+  test('withdrawing the last waiting offer after end releases a parked receiver', async (): Future<void> => {
+    let queue = await open();
+    equal(expectSuccess<boolean, TakeStop>(await send(queue, 'Ada')), true);
+    let owner = new TaskGroup();
+    let abandoned = owner.spawn(() => send(queue, 'Ben'));
+    let ended = close(queue);
+    let first = receive(queue);
+    let waiting = receive(queue);
+    equal(abandoned.isCompleted, false);
+    equal(waiting.isCompleted, false);
+    owner.cancel();
+
+    await nextTurn();
+    equal(expectSuccess<boolean, TakeStop>(await ended), true);
+    equal(expectSuccess<String, TakeStop>(await first), 'Ada');
+    equal(abandoned.isCompleted, true);
+    equal(await cancelled<Ack>(abandoned), true);
+    await owner.join();
+    equal(waiting.isCompleted, true);
+    equal(expectFailure<String, TakeStop>(await waiting), TakeStop.Done);
+  });
+
+  test('cancelling a middle offer preserves the line and a newcomer cannot take its released slot', async (): Future<void> => {
+    let queue = await open();
+    equal(expectSuccess<boolean, TakeStop>(await send(queue, 'Ada')), true);
+    let second = send(queue, 'Ben');
+    let owner = new TaskGroup();
+    let abandoned = owner.spawn(() => send(queue, 'drop'));
+    let third = send(queue, 'Cy');
+    equal(second.isCompleted, false);
+    equal(abandoned.isCompleted, false);
+    equal(third.isCompleted, false);
+    owner.cancel();
+    await nextTurn();
+    equal(abandoned.isCompleted, true);
+    equal(await cancelled<Ack>(abandoned), true);
+    await owner.join();
+
+    let first = receive(queue); // releases space but Ben has not resumed
+    let fourth = send(queue, 'Dee');
+    equal(fourth.isCompleted, false);
+    equal(expectSuccess<boolean, TakeStop>(await close(queue)), true);
+    equal(expectSuccess<String, TakeStop>(await first), 'Ada');
+    equal(expectSuccess<String, TakeStop>(await receive(queue)), 'Ben');
+    equal(expectSuccess<String, TakeStop>(await receive(queue)), 'Cy');
+    equal(expectSuccess<String, TakeStop>(await receive(queue)), 'Dee');
+    equal(expectSuccess<boolean, TakeStop>(await second), true);
+    equal(expectSuccess<boolean, TakeStop>(await third), true);
+    equal(expectSuccess<boolean, TakeStop>(await fourth), true);
+    equal(expectFailure<String, TakeStop>(await receive(queue)), TakeStop.Done);
+  });
+
+  test('already cancelled owners cannot touch ready data or capacity', async (): Future<void> => {
+    let queue = await open(2);
+    equal(expectSuccess<boolean, TakeStop>(await send(queue, 'Ada')), true);
+    let owner = new TaskGroup();
+    owner.cancel();
+    let rejectedTake = owner.spawn(() => receive(queue));
+    let rejectedOffer = owner.spawn(() => send(queue, 'Ben'));
+    equal(await cancelled<Delivery>(rejectedTake), true);
+    equal(await cancelled<Ack>(rejectedOffer), true);
+    await owner.join();
+    equal(expectSuccess<boolean, TakeStop>(await close(queue)), true);
+    equal(expectSuccess<String, TakeStop>(await receive(queue)), 'Ada');
+    equal(expectFailure<String, TakeStop>(await receive(queue)), TakeStop.Done);
+  });
+
+  for (let protect in [false, true]) {
+    let name = if (protect) 'shield records a committed take despite cancellation before observation'
+      else 'a plain await can miss the committed take when its caller is cancelled';
+    test(name, async (): Future<void> => {
+      let queue = await open();
+      let owner = new TaskGroup();
+      let received = owner.spawn(() => receive(queue));
+      var inbox = '';
+      let caller = owner.spawn(async (): Future<void> => {
+        if (protect) {
+          // The take started in the cancellable owner, outside this shield.
+          shielded { inbox += expectSuccess<String, TakeStop>(await received); }
+        } else {
+          inbox += expectSuccess<String, TakeStop>(await received);
+        }
+      });
+      equal(received.isCompleted, false);
+      equal(caller.isCompleted, false);
+
+      let accepted = send(queue, 'Ada');
+      let ended = close(queue);
+      var cut = false;
+      // FIFO: wake the take, then cancel, then resume the caller that awaited
+      // it. Prove that cut using the two public futures and the inbox itself.
+      scheduleMicrotask(() => {
+        cut = received.isCompleted && !caller.isCompleted && inbox == '';
+        owner.cancel();
+      });
+      await nextTurn();
+      equal(cut, true);
+      equal(expectSuccess<boolean, TakeStop>(await accepted), true);
+      equal(expectSuccess<boolean, TakeStop>(await ended), true);
+      equal(expectSuccess<String, TakeStop>(await received), 'Ada');
+      equal(caller.isCompleted, true);
+      equal(await cancelled<void>(caller), !protect);
+      await owner.join();
+      equal(inbox, if (protect) 'Ada' else '');
+      equal(expectFailure<String, TakeStop>(await receive(queue)), TakeStop.Done);
+    });
+  }
+
+  test('end drains pending offers in order and rejects a new one', async (): Future<void> => {
+    let queue = await open(2);
+    equal(expectSuccess<boolean, TakeStop>(await send(queue, 'Ada')), true);
+    equal(expectSuccess<boolean, TakeStop>(await send(queue, 'Ben')), true);
+    let third = send(queue, 'Cy');
+    let fourth = send(queue, 'Dee');
+    await nextTurn();
+    equal(third.isCompleted, false);
+    equal(fourth.isCompleted, false);
+    equal(expectSuccess<boolean, TakeStop>(await close(queue)), true);
+    equal(expectSuccess<boolean, TakeStop>(await close(queue)), false);
+    equal(expectSuccess<boolean, TakeStop>(await send(queue, 'Eve')), false);
+    equal(expectSuccess<String, TakeStop>(await receive(queue)), 'Ada');
+    equal(expectSuccess<String, TakeStop>(await receive(queue)), 'Ben');
+    await nextTurn();
+    equal(third.isCompleted, true);
+    equal(fourth.isCompleted, true);
+    equal(expectSuccess<boolean, TakeStop>(await third), true);
+    equal(expectSuccess<boolean, TakeStop>(await fourth), true);
+    equal(expectSuccess<String, TakeStop>(await receive(queue)), 'Cy');
+    equal(expectSuccess<String, TakeStop>(await receive(queue)), 'Dee');
+    equal(expectFailure<String, TakeStop>(await receive(queue)), TakeStop.Done);
+    equal(expectSuccess<boolean, TakeStop>(await abort(queue)), false);
+  });
+
+  test('end on an empty queue settles every parked receiver with Done', async (): Future<void> => {
+    let queue = await open();
+    let first = receive(queue);
+    let second = receive(queue);
+    equal(first.isCompleted, false);
+    equal(second.isCompleted, false);
+    equal(expectSuccess<boolean, TakeStop>(await close(queue)), true);
+    await nextTurn();
+    equal(first.isCompleted, true);
+    equal(second.isCompleted, true);
+    equal(expectFailure<String, TakeStop>(await first), TakeStop.Done);
+    equal(expectFailure<String, TakeStop>(await second), TakeStop.Done);
+  });
+
+  test('shutdown discards an offered notice even if a receiver was already signalled', async (): Future<void> => {
+    let queue = await open();
+    let owner = new TaskGroup();
+    let first = owner.spawn(() => receive(queue));
+    let second = owner.spawn(() => receive(queue));
+    let accepted = send(queue, 'Ada');
+    equal(accepted.isCompleted, true);
+    equal(first.isCompleted, false);
+    equal(second.isCompleted, false);
+    let stopped = abort(queue);
+    await nextTurn();
+    equal(expectSuccess<boolean, TakeStop>(await stopped), true);
+    equal(expectSuccess<boolean, TakeStop>(await accepted), true);
+    equal(first.isCompleted, true);
+    equal(second.isCompleted, true);
+    equal(expectFailure<String, TakeStop>(await first), TakeStop.Shutdown);
+    equal(expectFailure<String, TakeStop>(await second), TakeStop.Shutdown);
+    await owner.join();
+    equal(owner.isCancelled, false);
+    equal(expectSuccess<boolean, TakeStop>(await close(queue)), false);
+    equal(expectSuccess<boolean, TakeStop>(await abort(queue)), false);
+    equal(expectFailure<String, TakeStop>(await receive(queue)), TakeStop.Shutdown);
+  });
+
+  test('shutdown refuses blocked offers, and retains Done if end was already called', async (): Future<void> => {
+    let queue = await open();
+    equal(expectSuccess<boolean, TakeStop>(await send(queue, 'Ada')), true);
+    let waiting = send(queue, 'Ben');
+    equal(expectSuccess<boolean, TakeStop>(await close(queue)), true);
+    equal(waiting.isCompleted, false);
+    equal(expectSuccess<boolean, TakeStop>(await abort(queue)), true);
+    await nextTurn();
+    equal(waiting.isCompleted, true);
+    equal(expectSuccess<boolean, TakeStop>(await waiting), false);
+    equal(expectSuccess<boolean, TakeStop>(await send(queue, 'Cy')), false);
+    equal(expectFailure<String, TakeStop>(await receive(queue)), TakeStop.Done);
+    equal(expectSuccess<boolean, TakeStop>(await abort(queue)), false);
   });
 });

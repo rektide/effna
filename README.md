@@ -1,7 +1,7 @@
 ---
 type: Experiment
 title: effna
-description: A luffect-style typed retry over Zena's native operations.
+description: Runnable probes of typed retry, cancellation, and the ordering of race results and cleanup in Zena.
 resource: /README.md
 status: exploratory
 generated:
@@ -9,7 +9,13 @@ generated:
   at: 2026-11-19
 sources:
   - resource: opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0
-    title: Compared the two runtimes and ran the typed retry example
+    title: Compared the two runtimes, ran the typed retry, and connected the cancellation experiments
+  - resource: opencode://ses_e0d53c92effelIFqG5vmYQwfNm
+    title: Interrupted a retry parked on a test clock
+  - resource: opencode://ses_e0d516499ffecj7galKB4BNdFs
+    title: Observed the race winner and loser in both deadline orders
+  - resource: opencode://ses_e0d4f0a63ffe2AMs6b6QDPIoKk
+    title: Suspended loser cleanup and compared winner delivery with an explicit acknowledgement
   - resource: https://github.com/rektide/luffect/blob/2a44841d0ddc4f6652b87e529ed56b337aca382d/README.md
     title: Expected failures, interruption, and service substitution in Lua
   - resource: https://github.com/elematic/zena/blob/285e71e6e509845634035d55fd5daa2ca3a64524/packages/stdlib/zena/task.zena
@@ -30,4 +36,12 @@ built: 0 attempts
 found 42 after 2 attempts
 ```
 
-**Next experiment:** pass the lookup a clock service, then cancel it during a retry delay. A test clock would let us check two luffect properties together: the caller controls time, and interruption prevents the next attempt. That gives us a concrete way to decide whether an explicit service argument is enough before designing a Context API.
+## From typed retry to resource lifetime
+
+Run each probe with `zena run` followed by its path. They use driver-controlled gates instead of wall-clock sleeps and assert the ordering they report.
+
+1. [Interrupt a parked retry](examples/retry-clock.zena). Pass the retry a wait function. A tick lets attempt two return `42`; cancelling before the tick reaches the observer's `cancel` clause and a subsequent tick leaves the attempt count at one.
+2. [Race the retry against a deadline](examples/retry-deadline.zena). Both candidates register on the same clock. Whichever wins, the race future is already settled in the loser's `cancel` clause. Its synchronous `finally` removes the sleeper before the waiting caller resumes; advancing to the loser's due time releases nothing.
+3. [Pause cleanup itself](examples/race-teardown.zena). Keep the loser's shielded `finally` suspended on a closed gate. The caller awaiting `TaskGroup.race` receives `42` with the gate still closed. A caller that also awaits the finalizer's acknowledgement receives the same value only after cleanup finishes.
+
+**Design consequence:** receiving a winner and being able to reuse the loser's resource are separate events. The acknowledgement demonstrates the distinction for one known action on the success path. The next experiment is to own the competing tasks in a scope and ask whether its close can await nested cleanup when the winner throws or when the parent is cancelled during teardown.

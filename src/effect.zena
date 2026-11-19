@@ -30,3 +30,7 @@ export function catchIf<A, E, R>(program: Effect<A, E, R>, predicate: (e: E) => 
     return result;
   };
 }
+
+export function retryOnce<A, E, R>(program: Effect<A, E, R>): Effect<A, E, R> {
+  return catchIf<A, E, R>(program, (_: E) => true, (_: E) => program);
+}

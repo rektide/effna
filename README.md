@@ -1,7 +1,7 @@
 ---
-type: Experiment
+type: Guide
 title: effna
-description: Exploring how to build Effect programs in Zena, with runnable checks against specific upstream contracts.
+description: A local Zena library for composing programs with typed failures and explicit services, with Effect as its reference.
 resource: /README.md
 status: exploratory
 generated:
@@ -9,7 +9,7 @@ generated:
   at: 2026-11-19
 sources:
   - resource: opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0
-    title: Compared runtimes, connected the cancellation experiments, and established Effect as the reference for future work
+    title: Established the Effect reference, packaged the public API, and adopted it in the batch sender
   - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts
     title: Canonical Effect 4.1.4 value, composition, service provision, and recovery contracts
   - resource: opencode://ses_e0d53c92effelIFqG5vmYQwfNm
@@ -28,6 +28,19 @@ sources:
 
 # effna
 
+`rektide:effna` is a local Zena package. Its [effect library](src/effect.zena) supplies `Effect<A,E,R>`, `succeed`, `fail`, `flatMap`, `catchIf`, and `retryOnce`. Its [collection library](src/collection.zena) supplies `partition`, which runs a batch sequentially and reports successes and expected failures separately. The [notice sender](examples/notice-app.zena) uses the public API to express its delivery policy:
+
+```zena
+import {Effect, flatMap} from 'rektide:effna/effect';
+
+// recipient reads the address from the supplied services; notice delivers to it.
+export function sendNotice(): Effect<i32, Problem, Services> {
+  return flatMap<String, i32, Problem, Services>(recipient, notice);
+}
+```
+
+Call `await sendNotice()(services)` to start a run. With Zena `0.0.2-preview.1`, try `zena test` and `zena run examples/notice-batch.zena` from the repository root. The [examples package manifest](examples/zena-package.json) shows the local path dependency; no registry install is needed in this workspace.
+
 [Effect-TS/effect](https://github.com/Effect-TS/effect) is the reference for effna. [luffect](https://github.com/rektide/luffect) got us interested and gives us a useful second implementation to compare. The question here is which promises of Effect we can give a programmer using ordinary [Zena](https://zena-lang.dev/).
 
 Start with [`Effect<A, E, R>`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L141): a program describes what it produces (`A`), what can predictably go wrong (`E`), and what services it needs (`R`). The payoff comes when *independently written* steps fit together. For example, linking account lookup to notice delivery with [`flatMap`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L2154-L2162) keeps both steps' possible failures and service requirements in the result type. Delivery runs only if lookup succeeds. [`provideService`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L6802-L6816) lets the caller supply one of those requirements without changing either step.
@@ -38,7 +51,7 @@ Start with [`Effect<A, E, R>`](https://github.com/Effect-TS/effect/blob/82904fe2
 
 The first lookup reports `busy` once and succeeds on retry.
 
-[The example](examples/retry.zena) uses `Op<Result<A, E>>`: a function you can call to start a fresh attempt, returning a future whose value is either a success or an expected error. The distinction matters for retry. Zena's `zena:task` retry catches exceptions; to it, a returned `(false, 'busy')` is an ordinary completed value. Our `retryOnce` inspects that value instead. It installs no exception or cancellation handler.
+[The example](examples/retry.zena) calls the library's `retryOnce` on a lazy `Effect`: each attempt receives the caller's environment and returns either a success or an expected error. Zena's `zena:task` retry catches exceptions; to it, a returned `(false, 'busy')` is an ordinary completed value. Our `retryOnce` retries that returned error instead. It installs no exception or cancellation handler.
 
 Run with Zena `0.0.2-preview.1`:
 

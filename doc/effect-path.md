@@ -8,6 +8,8 @@ generated:
   by: model:openai/gpt-6.2-astra#medium
   at: 2026-11-19
 sources:
+  - resource: opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0
+    title: Promoted sequencing, recovery and sequential partition to package APIs consumed by the application
   - resource: opencode://ses_e0ce855b8ffe8W9EPW4UfbQal6
     title: Ran the notice, recovery and batch examples and checked mailer identity across builds
   - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts
@@ -17,6 +19,8 @@ sources:
 ---
 
 # Sending notices
+
+The [application](../examples/notice-app.zena) now imports `flatMap` and `catchIf` from [`rektide:effna/effect`](../src/effect.zena). The batch imports [`partition`](../src/collection.zena): the application selects the notice policy for each account, and the library owns the iteration and report. The mailer construction recipe is still local to its example.
 
 A full mailbox needn't stop Ada's notice. The first three runs build up to a batch sender that distinguishes an accepted skip, a rejected delivery and a broken mailer. The fourth checks whether two senders can share the mailer itself. From the repository root with Zena `0.0.2-preview.1`:
 
@@ -31,7 +35,7 @@ zena run examples/notice-build.zena
 
 2. [Make the notice optional](../examples/notice-recovery.zena). Now that lookup and delivery have distinct failures, `optionalNotice()` turns just `MissingAccount` into success with zero sent. `MailboxFull` remained a typed failure; a mailer that threw `broken mailer` still reached the caller's exception handler. This matches the selection in [`catchTag`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L2908-L2932). Effect can exclude the handled tag from the remaining error type. Our enum test leaves the declared `Problem` type unchanged; the native exception is the probe's analogue of a defect.
 
-3. [Collect a whole batch](../examples/notice-batch.zena). Given a full mailbox, an absent account and Ada, the caller received success counts `[0, 1]` and failures `[MailboxFull]`. Only the full mailbox and Ada reached delivery. The report uses the optional-notice policy unchanged: a skip belongs among successes. In a second batch, a broken mailer threw and Ada's delivery was never attempted. Effect 4.1.4's [`partition`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L555-L592) returns `[passes, fails]` with no typed failure left; the [implementation](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4812-L4833) collects each element's result. Our report is specialized to notice counts and mailbox problems, traverses an array sequentially and offers no concurrency setting.
+3. [Collect a whole batch](../examples/notice-batch.zena). Given a full mailbox, an absent account and Ada, the caller received success counts `[0, 1]` and failures `[MailboxFull]`. Only the full mailbox and Ada reached delivery. The report uses the optional-notice policy unchanged: a skip belongs among successes. In a second batch, a broken mailer threw and Ada's delivery was never attempted. Effect 4.1.4's [`partition`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L555-L592) returns `[passes, fails]` with no typed failure left; the [implementation](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4812-L4833) collects each element's result. The Zena function returns a lazy runner producing a generic `Report<A,E>`; it processes one item at a time.
 
 4. [Share one mailer per application build](../examples/notice-build.zena). Ada's and Ben's senders each asked for a mailer. Within one build they got the same instance, constructed once, and both addresses appeared in its outbox. With the same recipe in a fresh build, Cy got a second instance whose outbox contained only Cy. Calling the recipe directly for Ada and Ben instead constructed two mailers with separate outboxes. The probe checks construction counts, object identity and deliveries. Effect's [memoized Layer constructor](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Layer.ts#L376-L414) uses the layer itself as the key in the supplied memo map. The Zena comparison needs only one synchronous recipe and one cache slot per `build(make)`; it does not handle dependency graphs, concurrent acquisition or scoped release.
 

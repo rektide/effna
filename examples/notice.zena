@@ -1,0 +1,46 @@
+import {Result} from 'zena:core';
+
+type Program<A, E, R> = (env: R) => Future<Result<A, E>>;
+
+// Both steps agree on E and R here. Upstream flatMap can combine different ones.
+function flatMap<A, B, E, R>(first: Program<A, E, R>, then: (a: A) => Program<B, E, R>): Program<B, E, R> {
+  return async (env: R): Future<Result<B, E>> => {
+    let result = await first(env);
+    if (let (true, value) = result) { return await then(value)(env); }
+    if (let (false, error) = result) { return (false, error); }
+    throw new Error('unreachable result');
+  };
+}
+
+enum Problem { MissingAccount, MailboxFull }
+type Services = {
+  lookup: () => Future<Result<String, Problem>>,
+  deliver: (address: String) => Future<Result<i32, Problem>>,
+};
+
+function recipient(env: Services): Future<Result<String, Problem>> { return env.lookup(); }
+function notice(address: String): Program<i32, Problem, Services> {
+  return (env: Services) => env.deliver(address);
+}
+
+export async function main(): Future<void> {
+  let program = flatMap<String, i32, Problem, Services>(recipient, notice);
+  var sent = '';
+  let deliver = async (address: String): Future<Result<i32, Problem>> => {
+    sent += address;
+    return (true, 1);
+  };
+  let absent = async (): Future<Result<String, Problem>> => (false, Problem.MissingAccount);
+  let ada = async (): Future<Result<String, Problem>> => (true, 'ada@example.org');
+  let full = async (address: String): Future<Result<i32, Problem>> => (false, Problem.MailboxFull);
+
+  let missing = await program({lookup: absent, deliver});
+  if (let (false, reason) = missing) { if (reason != Problem.MissingAccount) { throw new Error('wrong lookup error'); } } else { throw new Error('lost lookup error'); }
+  if (sent != '') { throw new Error('sent after failed lookup'); }
+  let rejected = await program({lookup: ada, deliver: full});
+  if (let (false, reason) = rejected) { if (reason != Problem.MailboxFull) { throw new Error('wrong delivery error'); } } else { throw new Error('lost delivery error'); }
+  let ok = await program({lookup: ada, deliver});
+  if (let (true, 1) = ok) {} else { throw new Error('lost delivery receipt'); }
+  if (sent != 'ada@example.org') { throw new Error('wrong deliveries: ' + sent); }
+  console.log('same notice program: missing account skipped delivery; full mailbox reported; Ada received one notice');
+}

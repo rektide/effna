@@ -1,0 +1,27 @@
+import {Completer, TaskGroup} from 'zena:async';
+
+// The worker awaits park() at the interruption point. Observe from a sibling
+// scope: cancellation unwinds the observer too, even after its cancel clause.
+export async function expectCancelledAt<T>(run: (park: () => Future<void>) => Future<T>): Future<void> {
+  let ready = new Completer<void>();
+  let blocked = new Completer<void>();
+  let worker = new TaskGroup();
+  let result = worker.spawn(() => run(() => {
+    ready.complete();
+    return blocked.future;
+  }));
+  var cancelled = false;
+  let observer = new TaskGroup();
+  observer.spawn(async (): Future<void> => {
+    try { await result; } cancel { cancelled = true; } finally {
+      // A worker returning or throwing before park() must not strand the driver.
+      if (!ready.future.isCompleted) { ready.complete(); }
+    }
+  });
+  await ready.future;
+  let pending = !result.isCompleted;
+  worker.cancel();
+  try { await worker.join(); } finally { await observer.join(); }
+  if (!pending) { throw new Error('expected worker to be parked'); }
+  if (!cancelled) { throw new Error('expected native cancellation'); }
+}

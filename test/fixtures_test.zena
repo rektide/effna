@@ -1,0 +1,44 @@
+import {suite, test} from 'zena:test';
+import {equal, throws} from 'zena:assert';
+import {Result} from 'zena:core';
+import {expectSuccess, expectFailure} from './support/result.zena';
+import {expectCancelledAt} from './support/cancellation.zena';
+
+type Answer = Result<i32, String>;
+
+export let tests = suite('effna test fixtures', () => {
+  test('Result assertions extract only the expected branch', () => {
+    let ok: Answer = (true, 42);
+    let err: Answer = (false, 'busy');
+    equal(expectSuccess<i32, String>(ok), 42);
+    equal(expectFailure<i32, String>(err), 'busy');
+    throws(() => { expectSuccess<i32, String>(err); });
+    throws(() => { expectFailure<i32, String>(ok); });
+  });
+
+  test('parked work unwinds before the driver continues', async (): Future<void> => {
+    var exited = false;
+    await expectCancelledAt<Answer>(async (park: () => Future<void>): Future<Answer> => {
+      try { await park(); } finally { exited = true; }
+      return (false, 'unexpected release');
+    });
+    equal(exited, true);
+  });
+
+  test('neither a returned failure nor a thrown error satisfies cancellation', async (): Future<void> => {
+    var message = '';
+    try {
+      await expectCancelledAt<Answer>(async (park: () => Future<void>): Future<Answer> => {
+        return (false, 'busy');
+      });
+    } catch (e) { message = e.message; }
+    equal(message, 'expected worker to be parked');
+    message = '';
+    try {
+      await expectCancelledAt<Answer>(async (park: () => Future<void>): Future<Answer> => {
+        throw new Error('defect');
+      });
+    } catch (e) { message = e.message; }
+    equal(message, 'defect');
+  });
+});

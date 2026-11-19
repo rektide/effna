@@ -1,0 +1,11 @@
+import {Result} from 'zena:core';
+
+export function expectSuccess<A, E>(result: Result<A, E>): A {
+  if (let (true, value) = result) { return value; }
+  throw new Error('expected Result success, got failure');
+}
+
+export function expectFailure<A, E>(result: Result<A, E>): E {
+  if (let (false, error) = result) { return error; }
+  throw new Error('expected Result failure, got success');
+}

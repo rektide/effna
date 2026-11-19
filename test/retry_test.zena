@@ -112,6 +112,26 @@ export let tests = suite('retryOnce', () => {
     expectAttempts(trace, 2);
   });
 
+  test('gives each run of the same description its own retry budget', async (): Future<void> => {
+    let firstTrace = new GrowableArray<i32>();
+    let secondTrace = new GrowableArray<i32>();
+    let first = scripted([(false, 'busy'), (true, 72)], firstTrace);
+    let second = scripted([(false, 'busy'), (true, 92)], secondTrace);
+    let run = retryOnce<i32, String, i32>((env: i32): Future<Answer> => {
+      if (env == 7) { return first(env); }
+      if (env == 9) { return second(env); }
+      throw new Error('unexpected environment');
+    });
+
+    equal(expectSuccess<i32, String>(await run(7)), 72);
+    equal(firstTrace.length, 2, 'first environment attempt count');
+    equal(secondTrace.length, 0, 'second environment not run yet');
+
+    equal(expectSuccess<i32, String>(await run(9)), 92);
+    equal(firstTrace.length, 2, 'first environment attempt count unchanged');
+    equal(secondTrace.length, 2, 'second environment attempt count');
+  });
+
   test('returns the second typed failure without a third attempt', async (): Future<void> => {
     let trace = new GrowableArray<i32>();
     let run = retryOnce<i32, String, i32>(scripted([(false, 'first'), (false, 'second'), (true, 999)], trace));

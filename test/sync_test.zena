@@ -1,0 +1,49 @@
+import {suite, test} from 'zena:test';
+import {equal} from 'zena:assert';
+import {sync, catchIf, succeed} from 'rektide:effna/effect';
+import {expectSuccess} from './support/result.zena';
+
+export let tests = suite('Effect.sync', () => {
+  test('defers evaluation and produces a fresh value exactly once per run', async (): Future<void> => {
+    var calls = 0;
+    let run = sync<i32, String, String>((): i32 => {
+      calls += 1;
+      return calls;
+    });
+    equal(calls, 0);
+
+    let first = await run('first');
+    equal(expectSuccess<i32, String>(first), 1);
+    equal(calls, 1);
+
+    let second = await run('second');
+    equal(expectSuccess<i32, String>(second), 2);
+    equal(calls, 2);
+  });
+
+  test('propagates the original native error without consulting catchIf', async (): Future<void> => {
+    let boom = new Error('sync-boom');
+    var calls = 0;
+    var predicates = 0;
+    var handlers = 0;
+    let source = sync<i32, Error, String>((): i32 => {
+      calls += 1;
+      throw boom;
+    });
+    let run = catchIf<i32, Error, String>(source, (_: Error) => {
+      predicates += 1;
+      return true;
+    }, (_: Error) => {
+      handlers += 1;
+      return succeed<i32, Error, String>(42);
+    });
+    equal(calls, 0);
+
+    var originalError = false;
+    try { await run('unused'); } catch (e) { originalError = e == boom; }
+    equal(originalError, true);
+    equal(calls, 1);
+    equal(predicates, 0);
+    equal(handlers, 0);
+  });
+});

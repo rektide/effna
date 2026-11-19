@@ -11,6 +11,15 @@ export function fail<A, E, R>(error: E): Effect<A, E, R> {
   return async (_: R): Future<Result<A, E>> => (false, error);
 }
 
+/**
+ * Evaluates a synchronous thunk once per run and succeeds with its value.
+ * Construction does not call the thunk. Exceptions propagate as native errors,
+ * not as typed failures recoverable by catchIf.
+ */
+export function sync<A, E, R>(thunk: () => A): Effect<A, E, R> {
+  return async (_: R): Future<Result<A, E>> => (true, thunk());
+}
+
 export function flatMap<A, B, E, R>(first: Effect<A, E, R>, then: (a: A) => Effect<B, E, R>): Effect<B, E, R> {
   return async (env: R): Future<Result<B, E>> => {
     let result = await first(env);

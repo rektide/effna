@@ -138,3 +138,22 @@ export function scoped<A, E, R>(body: (scope: Scope) => Effect<A, E, R>,
     throw new Error('unreachable scope result');
   };
 }
+
+/** Provide one owned service to a whole program. Each run acquires afresh.
+ * The program receives S; only the provider needs the construction inputs R.
+ */
+export function provideScoped<A, E, S, R>(program: Effect<A, E, S>, acquire: Effect<S, E, R>,
+    release: (service: S, env: R) => Future<void>, cancelledReleases: GrowableArray<Error>): Effect<A, E, R> {
+  return scoped<A, E, R>((scope: Scope) => async (env: R): Future<Result<A, E>> => {
+    let built = await acquireRelease<S, E, R>(scope, acquire, release)(env);
+    if (let (false, reason) = built) { return (false, reason); }
+    if (let (true, service) = built) {
+      checkCancellation();
+      let running = program(service);
+      // Cancellation reaches the consumer, but cannot skip waiting for its
+      // own unwind. Releasing earlier could close a service still in use.
+      shielded { return await running; }
+    }
+    throw new Error('unreachable service acquisition result');
+  }, cancelledReleases);
+}

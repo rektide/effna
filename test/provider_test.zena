@@ -1,0 +1,59 @@
+import {Completer, TaskGroup, checkCancellation, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {fail, sync} from 'rektide:effna/effect';
+import {provideScoped} from 'rektide:effna/scope';
+import {expectFailure} from './support/result.zena';
+
+export let tests = suite('scoped provision', () => {
+  test('a refused acquisition neither runs the application nor closes an absent service', async () => {
+    let use = provideScoped<i32, String, String, null>(
+      sync<i32, String, String>(() => { throw new Error('used missing service'); }),
+      fail<String, String, null>('offline'),
+      async (_: String, env: null): Future<void> => { throw new Error('released absent service'); },
+      new GrowableArray<Error>());
+    equal(expectFailure<i32, String>(await use(null)), 'offline');
+  });
+
+  test('cancellation waits for the last use before starting disconnect', async () => {
+    let parked = new Completer<void>();
+    let finishUse = new Completer<void>();
+    let disconnect = new Completer<void>();
+    var trace = '';
+    let use = provideScoped<i32, String, String, null>(async (service: String): Future<Result<i32, String>> => {
+      trace += service;
+      try { await parked.future; } finally {
+        for (var once = true; once; once = false) shielded {
+          await finishUse.future;
+          trace += ':last use';
+        }
+      }
+      checkCancellation();
+      return (true, 1);
+    }, sync<String, String, null>(() => 'connection'), async (_: String, env: null): Future<void> => {
+      trace += ':closing';
+      await disconnect.future;
+      trace += ':closed';
+    }, new GrowableArray<Error>());
+    let group = new TaskGroup();
+    let run = group.spawn(() => use(null));
+    drainMicrotasks();
+    equal(trace, 'connection');
+    group.cancel();
+    drainMicrotasks();
+    equal(trace, 'connection');
+    finishUse.complete();
+    drainMicrotasks();
+    equal(trace, 'connection:last use:closing');
+    equal(run.isCompleted, false);
+    disconnect.complete();
+    let observer = new TaskGroup();
+    var cancelled = false;
+    observer.spawn(async (): Future<void> => { try { await run; } cancel { cancelled = true; } });
+    await observer.join();
+    await group.join();
+    equal(cancelled, true);
+    equal(trace, 'connection:last use:closing:closed');
+  });
+});

@@ -1,49 +1,50 @@
 import {Result} from 'zena:core';
+import {Effect, flatMap, sync} from 'rektide:effna/effect';
+import {provideScoped} from 'rektide:effna/scope';
 import {Problem, Receipt, sendNotice} from './notice-app.zena';
 
 class Mailer {
   var outbox = '';
+  var open = true;
   async deliver(address: String): Future<Result<Receipt, Problem>> {
+    if (!this.open) { throw new Error('delivery after disconnect'); }
     this.outbox += address + ';';
     return (true, {accepted: [address]});
   }
 }
 
-// One synchronous recipe, so each build needs just one lazy slot.
-function build(make: () => Mailer): () => Mailer {
-  var cached: Mailer | null = null;
-  return () => cached ??= make();
-}
-
-// Each consumer asks for the mailer itself and uses it for a real notice run.
-async function notify(address: String, resolve: () => Mailer): Future<Mailer> {
-  let mailer = resolve();
+// A sender depends on an open mailer, not on how it is built or released.
+function notify(address: String): Effect<i32, Problem, Mailer> {
   let send = sendNotice();
-  let result = await send({
+  return (mailer: Mailer) => send({
     lookup: async (): Future<Result<String, Problem>> => (true, address),
     deliver: (to: String) => mailer.deliver(to),
   });
-  if (let (true, 1) = result) { return mailer; }
-  throw new Error('expected one delivery');
 }
 
 export async function main(): Future<void> {
-  var made = 0;
-  let make = (): Mailer => { made += 1; return new Mailer(); };
-  let first = build(make);
-  let ada = await notify('ada', first);
-  let ben = await notify('ben', first);
-  if (made != 1 || ada != ben || ada.outbox != 'ada;ben;') { throw new Error('build did not share'); }
-
-  let fresh = await notify('cy', build(make));
-  if (made != 2 || fresh == ada || fresh.outbox != 'cy;' || ada.outbox != 'ada;ben;') {
-    throw new Error('fresh build reused the first outbox');
+  let sessions = new GrowableArray<Mailer>();
+  var closes = 0;
+  let acquire = sync<Mailer, Problem, null>(() => {
+    let mailer = new Mailer();
+    sessions.push(mailer);
+    return mailer;
+  });
+  let release = async (mailer: Mailer, _: null): Future<void> => {
+    if (!mailer.open) { throw new Error('double disconnect'); }
+    mailer.open = false;
+    closes += 1;
+  };
+  let both = flatMap<i32, i32, Problem, Mailer>(notify('ada'), (_: i32) => notify('ben'));
+  let run = provideScoped<i32, Problem, Mailer, null>(both, acquire, release, new GrowableArray<Error>());
+  if (sessions.length != 0) { throw new Error('acquired while building the program'); }
+  for (let n in 1..3) {
+    let result = await run(null);
+    if (let (false, _) = result) { throw new Error('delivery failed'); }
+    if (sessions.length != n || closes != n || sessions[n - 1].open || sessions[n - 1].outbox != 'ada;ben;') {
+      throw new Error('senders did not share one connection until both deliveries finished');
+    }
   }
-
-  let directA = await notify('ada', make);
-  let directB = await notify('ben', make);
-  if (made != 4 || directA == directB || directA.outbox != 'ada;' || directB.outbox != 'ben;') {
-    throw new Error('direct construction should give each sender its own mailer');
-  }
-  console.log('one build: Ada and Ben shared one mailer; fresh build: Cy got a new one; direct: two mailers for two senders');
+  if (sessions[0] == sessions[1]) { throw new Error('reused connection across runs'); }
+  console.log('two runs: each opened one mailer, delivered Ada and Ben, then disconnected once');
 }

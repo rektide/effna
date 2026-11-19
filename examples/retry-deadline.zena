@@ -1,0 +1,115 @@
+// Zena 0.0.2-preview.1: zena run examples/retry-deadline.zena
+import {Completer, TaskGroup} from 'zena:async';
+import {OrderedHashMap} from 'zena:collections';
+import {Result} from 'zena:core';
+import {Op} from 'zena:task';
+
+type Answer = Result<i32, String>;
+
+function check(ok: boolean, message: String): void {
+  if (!ok) { throw new Error(message); }
+}
+
+// Only the driver advances time. The map holds one sleeper per candidate.
+class Clock {
+  var #now: i32 = 0;
+  #pending = new OrderedHashMap<String, (i32, Completer<void>)>();
+  bothParked = new Completer<void>();
+
+  has(name: String): boolean { return this.#pending.has(name); }
+
+  async sleep(name: String, delay: i32, onCancel: () => void): Future<void> {
+    let gate = new Completer<void>();
+    check(!this.has(name), 'duplicate sleeper: ' + name);
+    this.#pending[name] = (this.#now + delay, gate);
+    if (this.#pending.size == 2) { this.bothParked.complete(); }
+    try {
+      await gate.future;
+    } cancel {
+      check(!gate.future.isCompleted, 'cancelled sleeper was already released: ' + name);
+      onCancel();
+    } finally {
+      check(this.#pending.delete(name), 'missing sleeper: ' + name);
+    }
+  }
+
+  advanceTo(tick: i32): i32 {
+    check(tick >= this.#now, 'cannot rewind the clock');
+    this.#now = tick;
+    var released = 0;
+    for (let entry in this.#pending) {
+      let (due, gate) = entry.value;
+      if (due <= tick && !gate.future.isCompleted) {
+        gate.complete();
+        released += 1;
+      }
+    }
+    return released;
+  }
+}
+
+async function retryOnce(lookup: Op<Answer>, wait: Op<void>): Future<Answer> {
+  let first = await lookup();
+  if (let (false, _) = first) {
+    await wait();
+    return await lookup();
+  }
+  return first;
+}
+
+async function scenario(retryWins: boolean): Future<void> {
+  let clock = new Clock();
+  let loser = if (retryWins) 'deadline' else 'retry';
+  var attempts = 0;
+  var cancelled = '';
+  var settledBeforeRemoval = false;
+  var race: Future<Answer> | null = null;
+  let recordCancel = (name: String): void => {
+    cancelled = cancelled + name;
+    check(clock.has(name), 'loser should still be registered in cancel clause');
+    let result = race;
+    settledBeforeRemoval = result != null && result.isCompleted;
+  };
+  let lookup = async (): Future<Answer> => {
+    attempts += 1;
+    if (attempts == 1) { return (false, 'busy'); }
+    return (true, 42);
+  };
+  let retryDelay = if (retryWins) 1 else 2;
+  let deadlineDelay = if (retryWins) 2 else 1;
+  let result = TaskGroup.race<Answer>([
+    () => retryOnce(lookup, () => clock.sleep('retry', retryDelay, () => recordCancel('retry'))),
+    async (): Future<Answer> => {
+      await clock.sleep('deadline', deadlineDelay, () => recordCancel('deadline'));
+      return (false, 'deadline');
+    },
+  ]);
+  race = result;
+
+  await clock.bothParked.future;
+  check(attempts == 1 && !result.isCompleted && clock.has('retry') && clock.has('deadline'),
+    'both candidates should be parked before advancing time');
+  check(clock.advanceTo(1) == 1, 'only the winner should be released at tick 1');
+  let answer = await result;
+  // These are separate observations: settlement precedes unregistering, but
+  // our already-waiting consumer resumes after this synchronous cleanup.
+  // This does not establish that race joins a loser whose cleanup suspends.
+  check(cancelled == loser, 'expected native cancellation of only ' + loser);
+  check(settledBeforeRemoval, 'the result should settle before the loser unregisters');
+  check(!clock.has('retry') && !clock.has('deadline'), 'sleeper still registered when await resumed');
+  let expectedAttempts = if (retryWins) 2 else 1;
+  if (let (true, value) = answer) {
+    check(retryWins && value == 42, 'expected retry to return 42');
+  } else if (let (false, reason) = answer) {
+    check(!retryWins && reason == 'deadline', 'expected deadline');
+  }
+  check(attempts == expectedAttempts, 'unexpected number of attempts');
+  check(clock.advanceTo(2) == 0, 'late tick released a cancelled sleeper');
+  let winner = if (retryWins) 'retry (42 on attempt 2)' else 'deadline (1 attempt)';
+  console.log(winner + ': result settled, ' + loser + ' cancelled and removed, await resumed; late tick released 0');
+}
+
+export async function main(): Future<void> {
+  await scenario(true);
+  await scenario(false);
+}

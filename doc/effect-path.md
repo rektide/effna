@@ -8,7 +8,7 @@ generated:
   by: model:openai/gpt-6.2-astra#medium
   at: 2026-11-19
 updated:
-  by: model:openai/gpt-6.2-sol#high
+  by: model:openai/gpt-6.2-astra
   at: 2026-11-19
 sources:
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
@@ -16,7 +16,7 @@ sources:
   - resource: "opencode://ses_e0c627795ffeN2NF3gUOWzDCqQ"
     title: Mapped delivery receipts to counts and verified separate batch attempt logs created with sync
   - resource: opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0
-    title: Promoted sequencing, recovery and sequential partition to package APIs consumed by the application
+    title: Packaged sequencing and partition; provided an owned mailer to the senders and tested scheduled retry across disconnect
   - resource: opencode://ses_e0ce855b8ffe8W9EPW4UfbQal6
     title: Ran the notice, recovery and batch examples and checked mailer identity across builds
   - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts
@@ -27,7 +27,7 @@ sources:
 
 # Sending notices
 
-The [application](../examples/notice-app.zena) imports `flatMap`, `map`, and `catchIf` from [`rektide:effna/effect`](../src/effect.zena). The batch opens each delivery run with `sync` and uses [`partition`](../src/collection.zena) to collect its results: the application selects the notice policy for each account, and the library owns the iteration and report. The mailer construction recipe is still local to its example.
+The [application](../examples/notice-app.zena) imports `flatMap`, `map`, and `catchIf` from [`rektide:effna/effect`](../src/effect.zena). The batch opens each delivery run with `sync` and uses [`partition`](../src/collection.zena) to collect its results. The application defines how to open and close a mailer; `provideScoped` owns its lifetime across the senders.
 
 A full mailbox needn't stop Ada's notice. The first three runs build up to a batch sender that distinguishes an accepted skip, a rejected delivery and a broken mailer. The fourth checks whether two senders can share the mailer itself, and the fifth makes a second producer wait for the first take. From the `examples/` workspace package with Zena `0.0.2-preview.1`:
 
@@ -49,7 +49,9 @@ zena run notice-queue.zena
 
    The two batches run the same [`sync`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L1236-L1264) effect to open their service directories. Each call allocates a fresh attempt log, so after the second batch throws its caller can inspect `broken;` without changing the first log, `full;ada;`. Like Effect's constructor, effna's `sync` defers the synchronous thunk and does not turn throws into expected failures.
 
-4. [Share one mailer per application build](../examples/notice-build.zena). Ada's and Ben's senders each asked for a mailer. Within one build they got the same instance, constructed once, and both addresses appeared in its outbox. With the same recipe in a fresh build, Cy got a second instance whose outbox contained only Cy. Calling the recipe directly for Ada and Ben instead constructed two mailers with separate outboxes. The probe checks construction counts, object identity and deliveries. Effect's [memoized Layer constructor](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Layer.ts#L376-L414) uses the layer itself as the key in the supplied memo map. The Zena comparison needs only one synchronous recipe and one cache slot per `build(make)`; it does not handle dependency graphs, concurrent acquisition or scoped release.
+4. [Share one mailer per application run](../examples/notice-build.zena). `provideScoped(program, acquire, release, faults)` supplies the same open connection to Ada and Ben. Running the program twice yields two distinct outboxes, each containing both notices; each disconnects once. Acquisition happens on run even if the consumer never uses the service. This is single-service provision: unlike Effect's [memoized Layer constructor](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Layer.ts#L376-L414), it does not deduplicate separate providers in a dependency graph.
+
+   **Where to put retry:** when a retry needs a fresh connection, wrap the entire scoped attempt in [`retry`](retry.md). The [integration test](../test/scoped-retry_test.zena) advances time while disconnect is held: the backoff starts only after disconnect finishes. A disconnect fault preserves both the original refusal and the cleanup error and stops retry. At the delivery boundary, the [notice policy](../examples/notice-retry.zena) retries a pre-acceptance refusal but leaves a lost receipt for reconciliation rather than sending twice.
 
 5. [Queue delivery requests](../examples/notice-queue.zena). Ada fills the only slot and Ben's producer parks. The worker takes Ada and starts the existing `sendNotice` program, but Ada's mailer call waits on a gate. Ben's offer succeeds while that gate is still closed. The driver calls `end`, releases Ada, and checks that the worker stops after exactly `ada;ben;`. The worker records each take in `inFlight` before starting delivery. See the [queue contract](queue.md) for graceful drain, shutdown, and why the worker starts the take outside its shield.
 

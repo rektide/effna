@@ -35,6 +35,8 @@ sources:
 
 # effna
 
+Two examples exercise the library across modules: [share an owned mailer between senders](examples/notice-build.zena) with `provideScoped`, or [retry a refused delivery on a virtual clock](examples/notice-retry.zena). The [application guide](doc/effect-path.md) explains where to place retry when an attempt owns a connection.
+
 `rektide:effna` is a local Zena package. Its [effect library](src/effect.zena) supplies `Effect<A,E,R>`, `succeed`, `fail`, `sync`, `map`, `flatMap`, `catchIf`, and `retryOnce`. Its [collection library](src/collection.zena) supplies `partition`, which runs a batch sequentially and reports successes and expected failures separately. Its [bounded queue](doc/queue.md) lets producers wait for room and receivers drain or stop explicitly. The [notice sender](examples/notice-app.zena) looks up an address, delivers a notice, and turns the mailer's receipt into a count:
 
 ```zena

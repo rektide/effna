@@ -1,7 +1,7 @@
 ---
 type: Experiment
 title: Sending notices with Effect-style programs in Zena
-description: Runnable probes of sequencing, selective recovery, batch reporting and shared service construction.
+description: Runnable probes of sequencing, selective recovery, batch reporting, shared service construction, and queue backpressure.
 resource: /doc/effect-path.md
 status: exploratory
 generated:
@@ -11,6 +11,8 @@ updated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-19
 sources:
+  - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
+    title: Applied a one-slot queue to the notice sender and tested the handoff boundary
   - resource: "opencode://ses_e0c627795ffeN2NF3gUOWzDCqQ"
     title: Mapped delivery receipts to counts and verified separate batch attempt logs created with sync
   - resource: opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0
@@ -27,13 +29,14 @@ sources:
 
 The [application](../examples/notice-app.zena) imports `flatMap`, `map`, and `catchIf` from [`rektide:effna/effect`](../src/effect.zena). The batch opens each delivery run with `sync` and uses [`partition`](../src/collection.zena) to collect its results: the application selects the notice policy for each account, and the library owns the iteration and report. The mailer construction recipe is still local to its example.
 
-A full mailbox needn't stop Ada's notice. The first three runs build up to a batch sender that distinguishes an accepted skip, a rejected delivery and a broken mailer. The fourth checks whether two senders can share the mailer itself. From the `examples/` workspace package with Zena `0.0.2-preview.1`:
+A full mailbox needn't stop Ada's notice. The first three runs build up to a batch sender that distinguishes an accepted skip, a rejected delivery and a broken mailer. The fourth checks whether two senders can share the mailer itself, and the fifth makes a second producer wait for the first take. From the `examples/` workspace package with Zena `0.0.2-preview.1`:
 
 ```sh
 zena run notice.zena
 zena run notice-recovery.zena
 zena run notice-batch.zena
 zena run notice-build.zena
+zena run notice-queue.zena
 ```
 
 1. [Send one notice](../examples/notice.zena). With the same program and different services, a missing account skipped delivery, a full mailbox returned a rejection, and a working mailer received Ada's address exactly once. The [shared application](../examples/notice-app.zena) passes the lookup result to delivery only on success. Effect's [`flatMap`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L2154-L2163) combines different error and requirement types across steps; these Zena steps share one enum and one service record. Passing the record gives substitution, whereas [`provideService`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L6802-L6816) satisfies a keyed requirement and removes it from the required environment type.
@@ -48,4 +51,4 @@ zena run notice-build.zena
 
 4. [Share one mailer per application build](../examples/notice-build.zena). Ada's and Ben's senders each asked for a mailer. Within one build they got the same instance, constructed once, and both addresses appeared in its outbox. With the same recipe in a fresh build, Cy got a second instance whose outbox contained only Cy. Calling the recipe directly for Ada and Ben instead constructed two mailers with separate outboxes. The probe checks construction counts, object identity and deliveries. Effect's [memoized Layer constructor](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Layer.ts#L376-L414) uses the layer itself as the key in the supplied memo map. The Zena comparison needs only one synchronous recipe and one cache slot per `build(make)`; it does not handle dependency graphs, concurrent acquisition or scoped release.
 
-**Next candidate: backpressure.** Give the mailer a one-notice queue. Can a second sender wait for space and then deliver, without dropping a notice or growing the queue?
+5. [Queue delivery requests](../examples/notice-queue.zena). Ada fills the only slot and Ben's producer parks. The worker takes Ada and starts the existing `sendNotice` program, but Ada's mailer call waits on a gate. Ben's offer succeeds while that gate is still closed. The driver calls `end`, releases Ada, and checks that the worker stops after exactly `ada;ben;`. The worker records each take in `inFlight` before starting delivery. See the [queue contract](queue.md) for graceful drain, shutdown, and why the worker starts the take outside its shield.

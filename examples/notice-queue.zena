@@ -1,4 +1,4 @@
-import {Completer, TaskGroup, scheduleMicrotask} from 'zena:async';
+import {Completer, TaskGroup, checkCancellation, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
 import {Queue, TakeStop, bounded, end, offer, take} from 'rektide:effna/queue';
 import {Problem, Receipt, Services, sendNotice} from './notice-app.zena';
@@ -51,6 +51,7 @@ class Mailer {
           require(reason == TakeStop.Done, 'notice queue was shut down instead of drained');
         }
       }
+      checkCancellation();
       let account = this.inFlight;
       if (account == null) { return; }
       let receipt = await send(this.servicesFor(account));

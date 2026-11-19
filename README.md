@@ -11,6 +11,8 @@ updated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-19
 sources:
+  - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
+    title: Added bounded queue backpressure and verified the notice handoff boundary
   - resource: "opencode://ses_e0c627795ffeN2NF3gUOWzDCqQ"
     title: Adopted sync and map in the notice examples and verified the public package from a separate consumer
   - resource: opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0
@@ -33,7 +35,7 @@ sources:
 
 # effna
 
-`rektide:effna` is a local Zena package. Its [effect library](src/effect.zena) supplies `Effect<A,E,R>`, `succeed`, `fail`, `sync`, `map`, `flatMap`, `catchIf`, and `retryOnce`. Its [collection library](src/collection.zena) supplies `partition`, which runs a batch sequentially and reports successes and expected failures separately. The [notice sender](examples/notice-app.zena) looks up an address, delivers a notice, and turns the mailer's receipt into a count:
+`rektide:effna` is a local Zena package. Its [effect library](src/effect.zena) supplies `Effect<A,E,R>`, `succeed`, `fail`, `sync`, `map`, `flatMap`, `catchIf`, and `retryOnce`. Its [collection library](src/collection.zena) supplies `partition`, which runs a batch sequentially and reports successes and expected failures separately. Its [bounded queue](doc/queue.md) lets producers wait for room and receivers drain or stop explicitly. The [notice sender](examples/notice-app.zena) looks up an address, delivers a notice, and turns the mailer's receipt into a count:
 
 ```zena
 import {Effect, flatMap, map} from 'rektide:effna/effect';
@@ -54,6 +56,8 @@ With Zena `0.0.2-preview.1`, run `zena test` from the repository root and `zena 
 Start with [`Effect<A, E, R>`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L141): a program describes what it produces (`A`), what can predictably go wrong (`E`), and what services it needs (`R`). The payoff comes when *independently written* steps fit together. For example, linking account lookup to notice delivery with [`flatMap`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L2154-L2162) keeps both steps' possible failures and service requirements in the result type. Delivery runs only if lookup succeeds. [`provideService`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L6802-L6816) lets the caller supply one of those requirements without changing either step.
 
 **Start with the [notice application](doc/effect-path.md).** It uses the same lookup-and-deliver program to send one notice, treat a missing account as a skip, and deliver a whole batch even when one mailbox is full. A thrown mailer error still stops the batch. The guide links each runnable example to its upstream Effect contract and explains what the Zena types can express.
+
+**Try backpressure with `zena run examples/notice-queue.zena`.** The second producer waits for the only slot and the worker delivers both notices in order. The [queue guide](doc/queue.md#where-the-message-changes-hands) explains what happens if the receiver is cancelled after wake or after dequeue.
 
 ## First probe: a fresh attempt after an expected failure
 

@@ -1,18 +1,16 @@
 import {suite, test} from 'zena:test';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
-import {Effect, catchIf, fail, flatMap, map, succeed, sync} from 'rektide:effna/effect';
+import {Effect, catchIf, fail, flatMap, map, succeed} from 'rektide:effna/effect';
 import {expectFailure, expectSuccess} from './support/result.zena';
 
 export let tests = suite('Effect.map and sequencing', () => {
-  test('map transforms a fresh sync success once per run', async (): Future<void> => {
+  test('map forwards the caller environment and transforms the success once per run', async (): Future<void> => {
     var trace = '';
-    var n = 0;
-    let source = sync<i32, String, i32>((): i32 => {
-      trace += 'thunk,';
-      n += 1;
-      return n;
-    });
+    let source = async (env: i32): Future<Result<i32, String>> => {
+      trace += `source:${env},`;
+      return (true, env);
+    };
     let run = map<i32, String, String, i32>(source, (value: i32): String => {
       trace += `map:${value},`;
       return `v${value}`;
@@ -20,12 +18,12 @@ export let tests = suite('Effect.map and sequencing', () => {
     equal(trace, '');
 
     let first = await run(4);
-    equal(expectSuccess<String, String>(first), 'v1');
-    equal(trace, 'thunk,map:1,');
+    equal(expectSuccess<String, String>(first), 'v4');
+    equal(trace, 'source:4,map:4,');
 
     let second = await run(7);
-    equal(expectSuccess<String, String>(second), 'v2');
-    equal(trace, 'thunk,map:1,thunk,map:2,');
+    equal(expectSuccess<String, String>(second), 'v7');
+    equal(trace, 'source:4,map:4,source:7,map:7,');
   });
 
   test('map preserves upstream failure without calling the mapper', async (): Future<void> => {

@@ -1,0 +1,45 @@
+import {Result} from 'zena:core';
+import {Problem, Services, optionalNotice} from './notice-app.zena';
+
+class Report {
+  passes = new GrowableArray<i32>();
+  fails = new GrowableArray<Problem>();
+}
+
+async function batch(accounts: Array<String>, servicesFor: (account: String) => Services): Future<Report> {
+  let report = new Report();
+  let send = optionalNotice();
+  for (let account in accounts) {
+    let outcome = await send(servicesFor(account));
+    if (let (true, receipt) = outcome) { report.passes.push(receipt); }
+    if (let (false, problem) = outcome) { report.fails.push(problem); }
+  }
+  return report;
+}
+
+export async function main(): Future<void> {
+  var attempts = '';
+  let servicesFor = (account: String): Services => {
+    let lookup = async (): Future<Result<String, Problem>> => {
+      if (account == 'absent') { return (false, Problem.MissingAccount); }
+      return (true, account);
+    };
+    let deliver = async (address: String): Future<Result<i32, Problem>> => {
+      attempts += address + ';';
+      if (address == 'full') { return (false, Problem.MailboxFull); }
+      if (address == 'broken') { throw new Error('broken mailer'); }
+      return (true, 1);
+    };
+    return {lookup, deliver};
+  };
+  let report = await batch(['full', 'absent', 'ada'], servicesFor);
+  if (report.passes.length != 2 || report.passes[0] != 0 || report.passes[1] != 1 ||
+    report.fails.length != 1 || report.fails[0] != Problem.MailboxFull || attempts != 'full;ada;') {
+    throw new Error('incomplete or misclassified batch');
+  }
+  attempts = '';
+  var defect = '';
+  try { await batch(['broken', 'ada'], servicesFor); } catch (e) { defect = e.message; }
+  if (defect != 'broken mailer' || attempts != 'broken;') { throw new Error('batch swallowed a defect'); }
+  console.log('batch: full mailbox recorded, missing account skipped, Ada still received one; a broken mailer stopped the batch');
+}

@@ -1,0 +1,123 @@
+import {suite, test} from 'zena:test';
+import {equalText} from 'zena:assert';
+import {TaskGroup} from 'zena:async';
+import {Result} from 'zena:core';
+import {Effect, catchIf} from 'rektide:effna/effect';
+import {expectSuccess, expectFailure} from './support/result.zena';
+
+type Answer = Result<String, String>;
+
+async function checkRecovery(input: Answer, expected: Answer, expectedTrace: String): Future<void> {
+  var trace = '';
+  let source = async (_: String): Future<Answer> => input;
+  let run = catchIf<String, String, String>(source, (reason: String) => {
+    trace += 'predicate:' + reason + ';';
+    return reason == 'stale';
+  }, (reason: String): Effect<String, String, String> => {
+    trace += 'handler:' + reason + ';';
+    return async (env: String): Future<Answer> => {
+      trace += 'fallback:' + env + ';';
+      return (true, reason + ':' + env);
+    };
+  });
+  equalText(trace, '');
+
+  let result = await run('cache7');
+  if (let (true, value) = expected) {
+    equalText(expectSuccess<String, String>(result), value);
+  } else {
+    equalText(expectFailure<String, String>(result), expectFailure<String, String>(expected));
+  }
+  equalText(trace, expectedTrace);
+}
+
+async function observe(run: Future<Answer>): Future<String> {
+  var channel = 'pending';
+  // Cancellation unwinds the observer, not the test making the assertions.
+  let observer = new TaskGroup();
+  observer.spawn(async (): Future<void> => {
+    try {
+      await run;
+      channel = 'returned';
+    } cancel {
+      channel = 'cancelled';
+    } catch (e) {
+      channel = 'threw:' + e.message;
+    }
+  });
+  await observer.join();
+  return channel;
+}
+
+export let tests = suite('Effect.catchIf', () => {
+  test('passes success through without consulting recovery', async (): Future<void> => {
+    await checkRecovery((true, 'original'), (true, 'original'), '');
+  });
+
+  test('passes a nonmatching error through without running the handler', async (): Future<void> => {
+    await checkRecovery((false, 'denied'), (false, 'denied'), 'predicate:denied;');
+  });
+
+  test('recovers a match using the original error and caller environment', async (): Future<void> => {
+    await checkRecovery((false, 'stale'), (true, 'stale:cache7'),
+      'predicate:stale;handler:stale;fallback:cache7;');
+  });
+
+  test('returns the fallback failure even when it too matches', async (): Future<void> => {
+    var trace = '';
+    var handlers = 0;
+    let source = async (_: String): Future<Answer> => (false, 'stale');
+    let run = catchIf<String, String, String>(source, (reason: String) => {
+      trace += 'predicate:' + reason + ';';
+      return reason == 'stale' || reason == 'still-stale';
+    }, (reason: String): Effect<String, String, String> => {
+      trace += 'handler:' + reason + ';';
+      handlers += 1;
+      // A recursive recovery fails promptly rather than looping on the script.
+      if (handlers > 1) { throw new Error('fallback failure was caught again'); }
+      return async (env: String): Future<Answer> => {
+        trace += 'fallback:' + env + ';';
+        return (false, 'still-stale');
+      };
+    });
+    equalText(trace, '');
+
+    let result = await run('cache7');
+    equalText(expectFailure<String, String>(result), 'still-stale');
+    equalText(trace, 'predicate:stale;handler:stale;fallback:cache7;');
+  });
+
+  test('propagates a native predicate throw without invoking the handler', async (): Future<void> => {
+    var trace = '';
+    let source = async (_: String): Future<Answer> => (false, 'stale');
+    let run = catchIf<String, String, String>(source, (reason: String): boolean => {
+      trace += 'predicate:' + reason + ';';
+      throw new Error('predicate-boom');
+    }, (reason: String): Effect<String, String, String> => {
+      trace += 'handler:' + reason + ';';
+      return async (_: String): Future<Answer> => (true, 'recovered');
+    });
+    equalText(trace, '');
+
+    let channel = await observe(run('cache7'));
+    equalText(channel, 'threw:predicate-boom');
+    equalText(trace, 'predicate:stale;');
+  });
+
+  test('propagates a native throw from the matched handler factory', async (): Future<void> => {
+    var trace = '';
+    let source = async (_: String): Future<Answer> => (false, 'stale');
+    let run = catchIf<String, String, String>(source, (reason: String) => {
+      trace += 'predicate:' + reason + ';';
+      return reason == 'stale';
+    }, (reason: String): Effect<String, String, String> => {
+      trace += 'handler:' + reason + ';';
+      throw new Error('handler-boom');
+    });
+    equalText(trace, '');
+
+    let channel = await observe(run('cache7'));
+    equalText(channel, 'threw:handler-boom');
+    equalText(trace, 'predicate:stale;handler:stale;');
+  });
+});

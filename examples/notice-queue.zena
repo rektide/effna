@@ -1,6 +1,8 @@
 import {Completer, TaskGroup, checkCancellation, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
-import {Queue, TakeStop, bounded, end, offer, take} from 'rektide:effna/queue';
+import {Effect, sync} from 'rektide:effna/effect';
+import {Queue, TakeStop, bounded, end, offer, shutdown, take} from 'rektide:effna/queue';
+import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
 import {Problem, Receipt, Services, sendNotice} from './notice-app.zena';
 
 function require(ok: boolean, message: String): void {
@@ -20,26 +22,78 @@ function nextTurn(): Future<void> {
   return turn.future;
 }
 
+class Connection {
+  var open = true;
+}
+
+class Session {
+  connection: Connection;
+  var open = true;
+  new(this.connection);
+
+  checkOpen(): void { require(this.open && this.connection.open, 'delivery needs a live session and connection'); }
+}
+
 class Mailer {
   releaseAda = new Completer<void>();
+  disconnecting = new Completer<void>();
+  allowDisconnect = new Completer<void>();
+  var lifetime = '';
   var started = '';
   var delivered = '';
   var inFlight: String? = null;
+  refuseBen: boolean;
+  new(this.refuseBen);
 
-  servicesFor(account: String): Services {
+  servicesFor(account: String, session: Session): Services {
     let lookup = async (): Future<Result<String, Problem>> => (true, account);
     let deliver = async (address: String): Future<Result<Receipt, Problem>> => {
+      session.checkOpen();
       this.started += `${address};`;
       if (address == 'ada') { await this.releaseAda.future; }
+      session.checkOpen();
+      if (this.refuseBen && address == 'ben') { return (false, Problem.MailboxFull); }
       this.delivered += `${address};`;
       return (true, {accepted: [address]});
     };
     return {lookup, deliver};
   }
 
-  async dispatch(queue: Queue<String>): Future<void> {
+  connect(scope: Scope): Effect<Connection, Problem, null> {
+    return acquireRelease<Connection, Problem, null>(scope,
+      sync<Connection, Problem, null>(() => {
+        this.lifetime += 'connect;';
+        return new Connection();
+      }), async (connection: Connection, _: null): Future<void> => {
+        require(connection.open && this.lifetime == 'connect;session;logout;', 'logout must precede disconnect');
+        this.lifetime += 'disconnecting;';
+        this.disconnecting.complete();
+        await this.allowDisconnect.future;
+        connection.open = false;
+        this.lifetime += 'disconnected;';
+      });
+  }
+
+  login(scope: Scope, connection: Connection): Effect<Session, Problem, null> {
+    return acquireRelease<Session, Problem, null>(scope,
+      sync<Session, Problem, null>(() => {
+        require(connection.open, 'login needs an open connection');
+        this.lifetime += 'session;';
+        return new Session(connection);
+      }), async (session: Session, _: null): Future<void> => {
+        session.checkOpen();
+        session.open = false;
+        this.lifetime += 'logout;';
+      });
+  }
+
+  async dispatch(scope: Scope, queue: Queue<String>): Future<Result<i32, Problem>> {
+    // These in-memory acquisitions return success or throw, never a typed failure.
+    let connection = requireResource<Connection>(await this.connect(scope)(null));
+    let session = requireResource<Session>(await this.login(scope, connection)(null));
     let next = take<String, null>(queue);
     let send = sendNotice();
+    var count = 0;
     while (true) {
       // Start the take in the worker's cancellable scope. Shield only the
       // read of that future and the synchronous record of worker ownership.
@@ -53,40 +107,94 @@ class Mailer {
       }
       checkCancellation();
       let account = this.inFlight;
-      if (account == null) { return; }
-      let receipt = await send(this.servicesFor(account));
+      if (account == null) { return (true, count); }
+      let receipt = await send(this.servicesFor(account, session));
+      if (let (false, reason) = receipt) { return (false, reason); }
       if (let (true, sent) = receipt) {
         require(sent == 1, 'expected one delivered notice');
-      } else { throw new Error('notice delivery was rejected'); }
+        count += sent;
+      }
       this.inFlight = null;
     }
   }
 }
 
-export async function main(): Future<void> {
+function requireResource<A>(result: Result<A, Problem>): A {
+  if (let (true, resource) = result) { return resource; }
+  throw new Error('unexpected typed acquisition failure');
+}
+
+enum RunMode { Drain, RefuseBen, Cancel }
+
+async function serve(mode: RunMode): Future<void> {
   let opened = await bounded<String, TakeStop, null>(1)(null);
   if (let (false, _) = opened) { throw new Error('could not open the notice queue'); }
   if (let (true, queue) = opened) {
     let tasks = new TaskGroup();
-    let mailer = new Mailer();
+    let mailer = new Mailer(mode == RunMode.RefuseBen);
     let ada = offer<String, TakeStop, null>(queue, 'ada');
     let ben = offer<String, TakeStop, null>(queue, 'ben');
     requireAccepted(await tasks.spawn(() => ada(null)));
     let second = tasks.spawn(() => ben(null));
     await nextTurn();
     require(!second.isCompleted && mailer.started == '', 'Ben must wait for a slot');
-    console.log('queue: Ben waits while Ada occupies the only slot');
+    if (mode == RunMode.Drain) { console.log('queue: Ben waits while Ada occupies the only slot'); }
 
-    let worker = tasks.spawn(() => mailer.dispatch(queue));
-    await nextTurn();
+    let faults = new GrowableArray<Error>();
+    let serveQueue = scoped<i32, Problem, null>((scope: Scope): Effect<i32, Problem, null> =>
+      (_: null) => mailer.dispatch(scope, queue), faults);
+    let worker = tasks.spawn(() => serveQueue(null));
+    for (var i = 0; i < 16 && (!second.isCompleted || mailer.started == '') && !worker.isCompleted; i += 1) {
+      await nextTurn();
+    }
     require(second.isCompleted && mailer.started == 'ada;' && mailer.delivered == '',
       'taking Ada must admit Ben even while Ada delivery is still held');
     requireAccepted(await second);
     requireAccepted(await end<String, TakeStop, null>(queue)(null));
-    mailer.releaseAda.complete();
-    await worker;
+    if (mode == RunMode.Cancel) { tasks.cancel(); } else { mailer.releaseAda.complete(); }
+    for (var i = 0; i < 16 && !mailer.disconnecting.future.isCompleted && !worker.isCompleted; i += 1) {
+      await nextTurn();
+    }
+    require(mailer.lifetime == 'connect;session;logout;disconnecting;' && !worker.isCompleted,
+      'the worker must log out first and wait for disconnect');
+    mailer.allowDisconnect.complete();
+    if (mode == RunMode.Cancel) {
+      let observer = new TaskGroup();
+      var cancelled = false;
+      observer.spawn(async (): Future<void> => {
+        try { await worker; } cancel { cancelled = true; }
+      });
+      await observer.join();
+      await tasks.join();
+      mailer.releaseAda.complete();
+      await nextTurn();
+      require(cancelled && faults.length == 0 && mailer.inFlight == 'ada' && mailer.started == 'ada;' &&
+        mailer.delivered == '' && mailer.lifetime == 'connect;session;logout;disconnecting;disconnected;',
+        'cancellation must wait for teardown and leave the unfinished notice recorded');
+      requireAccepted(await shutdown<String, TakeStop, null>(queue)(null)); // This demo discards the waiting Ben.
+      console.log('scope: cancellation waited for disconnect; unfinished Ada stays recorded');
+      return;
+    }
+    let result = await worker;
     await tasks.join();
-    require(mailer.delivered == 'ada;ben;' && mailer.inFlight == null, 'expected Ada then Ben exactly once');
-    console.log('queue: delivered Ada and Ben exactly once, in order');
+    require(mailer.lifetime == 'connect;session;logout;disconnecting;disconnected;' && faults.length == 0,
+      'resources did not close exactly once');
+    if (mode == RunMode.RefuseBen) {
+      if (let (false, reason) = result) { require(reason == Problem.MailboxFull, 'expected typed rejection'); }
+      else { throw new Error('the scope swallowed the delivery failure'); }
+      require(mailer.delivered == 'ada;' && mailer.inFlight == 'ben', 'wrong failure boundary for Ben');
+      console.log('scope: Ben’s mailbox rejection survived logout and awaited disconnect');
+    } else {
+      if (let (true, delivered) = result) { require(delivered == 2, 'expected two receipts'); }
+      else { throw new Error('expected successful drain'); }
+      require(mailer.delivered == 'ada;ben;' && mailer.inFlight == null, 'expected Ada then Ben exactly once');
+      console.log('queue: delivered Ada and Ben exactly once, in order; session and connection closed');
+    }
   }
+}
+
+export async function main(): Future<void> {
+  await serve(RunMode.Drain);
+  await serve(RunMode.RefuseBen);
+  await serve(RunMode.Cancel);
 }

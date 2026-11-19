@@ -1,0 +1,10 @@
+import {Future, TaskGroup} from 'zena:async';
+
+// Return this future directly from the owner's spawn factory: its frame is
+// the one whose cancellation must wait for the close.
+export async function joinOrClose(g: TaskGroup): Future<void> {
+  try { await g.join(); } cancel {
+    g.cancel();
+    for (var once = true; once; once = false) shielded { await g.join(); }
+  }
+}

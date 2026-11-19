@@ -1,5 +1,6 @@
 // Zena 0.0.2-preview.1: zena run examples/owned-teardown.zena
 import {Completer, Future, TaskGroup, drainMicrotasks} from 'zena:async';
+import {joinOrClose} from './join-or-close.zena';
 
 function check(ok: boolean, message: String): void {
   if (!ok) { console.log(message); throw new Error(message); }
@@ -103,9 +104,49 @@ function scenario(register: boolean, interrupt: boolean, protect: boolean): void
     join.seen == 'winner error' && caller.seen == terminal, 'unexpected final outcome: ' + snapshot());
 }
 
+async function unprotected(g: TaskGroup): Future<void> {
+  try { await g.join(); } cancel {
+    g.cancel();
+    await g.join();
+  }
+}
+
+function parentOnly(protect: boolean): void {
+  let t = new Trial();
+  let parent = new TaskGroup();
+  // Sibling scopes: cancelling parent cannot itself start leaf cleanup.
+  let work = new TaskGroup();
+  let child = work.spawn(() => t.leaf());
+  let joined = work.join();
+  let owner = parent.spawn(() => if (protect) joinOrClose(work) else unprotected(work));
+  let leaf = new Channel();
+  let join = new Channel();
+  let caller = new Channel();
+  leaf.watch(child);
+  join.watch(joined);
+  caller.watch(owner);
+  let label = if (protect) 'shielded close' else 'unprotected close';
+  let snapshot = (): String => label + ': ' + t.resource + ' leaf=' + leaf.seen +
+    ' join=' + join.seen + ' caller=' + caller.seen;
+  check(t.resource == 'held' && !joined.isCompleted && !owner.isCompleted, 'expected parked owner');
+  parent.cancel();
+  drainMicrotasks();
+  console.log(snapshot());
+  let closed = if (protect) 'pending' else 'cancel';
+  check(t.resource == 'cleaning' && !child.isCompleted && !joined.isCompleted &&
+    owner.isCompleted == !protect && caller.seen == closed, snapshot());
+  t.release.complete();
+  drainMicrotasks();
+  console.log(snapshot());
+  check(t.resource == 'free' && !t.never.future.isCompleted && leaf.seen == 'cancel' &&
+    join.seen == 'value' && caller.seen == 'cancel', snapshot());
+}
+
 export function main(): void {
   scenario(false, false, false);
   scenario(true, false, false);
   scenario(true, true, false);
   scenario(true, true, true);
+  parentOnly(false);
+  parentOnly(true);
 }

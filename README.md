@@ -16,6 +16,8 @@ sources:
     title: Observed the race winner and loser in both deadline orders
   - resource: opencode://ses_e0d4f0a63ffe2AMs6b6QDPIoKk
     title: Suspended loser cleanup and compared winner delivery with an explicit acknowledgement
+  - resource: opencode://ses_e0ce855b8ffe8W9EPW4UfbQal6
+    title: Compared plain and registered nested work and shielded the owner's join during cancellation
   - resource: https://github.com/rektide/luffect/blob/2a44841d0ddc4f6652b87e529ed56b337aca382d/README.md
     title: Expected failures, interruption, and service substitution in Lua
   - resource: https://github.com/elematic/zena/blob/285e71e6e509845634035d55fd5daa2ca3a64524/packages/stdlib/zena/task.zena
@@ -44,4 +46,6 @@ Run each probe with `zena run` followed by its path. They use driver-controlled 
 2. [Race the retry against a deadline](examples/retry-deadline.zena). Both candidates register on the same clock. Whichever wins, the race future is already settled in the loser's `cancel` clause. Its synchronous `finally` removes the sleeper before the waiting caller resumes; advancing to the loser's due time releases nothing.
 3. [Pause cleanup itself](examples/race-teardown.zena). Keep the loser's shielded `finally` suspended on a closed gate. The caller awaiting `TaskGroup.race` receives `42` with the gate still closed. A caller that also awaits the finalizer's acknowledgement receives the same value only after cleanup finishes.
 
-**Design consequence:** receiving a winner and being able to reuse the loser's resource are separate events. The acknowledgement demonstrates the distinction for one known action on the success path. The next experiment is to own the competing tasks in a scope and ask whether its close can await nested cleanup when the winner throws or when the parent is cancelled during teardown.
+4. [Join an explicitly owned group](examples/owned-teardown.zena). The first task throws; the group's failure handling cancels its sibling while that sibling awaits a nested task. The sibling settles cancelled while the nested task is still in its gated `finally`. If the sibling called the nested task directly, both join and caller already report the winner's error. If it used `group.spawn` for that same task, join stays pending until cleanup marks the resource free and the nested task settles cancelled. Only then does join report the winner's error.
+
+**Can the caller reuse the resource?** In the registered case, cancelling the parent while cleanup is blocked interrupts an ordinary `await join`: the caller sees the owner cancel while join itself is still pending. With `shielded { await j; }` in the owner, the caller instead stays parked and receives the winner's error after release. This establishes the ordering for one registered resource holder, one throwing winner, and cancellation delivered after teardown started on this preview. Next: with parent cancellation alone and no winner error, can the owner still defer caller notification until cleanup finishes and preserve the cancel channel?

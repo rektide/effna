@@ -12,7 +12,7 @@ updated:
   at: 2026-11-19
 sources:
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
-    title: Added bounded queue backpressure and verified the notice handoff boundary
+    title: Added bounded queues and resource scopes and verified both lifetime boundaries in the notice worker
   - resource: "opencode://ses_e0c627795ffeN2NF3gUOWzDCqQ"
     title: Adopted sync and map in the notice examples and verified the public package from a separate consumer
   - resource: opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0
@@ -58,6 +58,8 @@ Start with [`Effect<A, E, R>`](https://github.com/Effect-TS/effect/blob/82904fe2
 **Start with the [notice application](doc/effect-path.md).** It uses the same lookup-and-deliver program to send one notice, treat a missing account as a skip, and deliver a whole batch even when one mailbox is full. A thrown mailer error still stops the batch. The guide links each runnable example to its upstream Effect contract and explains what the Zena types can express.
 
 **Try backpressure with `zena run examples/notice-queue.zena`.** The second producer waits for the only slot and the worker delivers both notices in order. The [queue guide](doc/queue.md#where-the-message-changes-hands) explains what happens if the receiver is cancelled after wake or after dequeue.
+
+The same worker uses [`scoped` and `acquireRelease`](doc/scope.md) from `rektide:effna/scope` to own a session and its connection. It waits for logout and disconnect on a successful drain, a typed mailbox rejection, or cancellation.
 
 ## First probe: a fresh attempt after an expected failure
 

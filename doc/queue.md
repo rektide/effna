@@ -9,7 +9,7 @@ generated:
   at: 2026-11-19
 sources:
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
-    title: Implemented the bounded queue and tested both sides of the readiness and ownership boundary
+    title: Tested both sides of the queue handoff and added a resource-owning worker
   - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Queue.ts
     title: Effect 4.1.4 queue implementation
   - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Queue.test.ts
@@ -61,5 +61,7 @@ checkCancellation(); // from zena:async; before starting more work
 ```
 
 Do **not** start the take inside the shield: a take waiting on an open, empty queue must stay cancellable. If the already-started take is cancelled before commit, its cancelled future still unwinds the shield and nothing is recorded. If it commits, its result can be recorded despite cancellation of the awaiting worker. Use this at the raw operation boundary, before adding cancellable `map`/`flatMap` continuations that might miss the result themselves. The pattern protects the handoff to application state, not an asynchronous mailer call, a process crash, or retrying an external side effect. Those need their own acknowledgement or idempotency policy.
+
+The worker uses a separate [resource scope](scope.md) to close its session and connection. Closing those resources does not acknowledge an in-flight notice or resolve a queue item already handed to the worker.
 
 The [queue tests](../test/queue_test.zena) inspect the actual operation future from outside its owner. They cancel both a signalled receiver and a signalled producer before commit, then drain to `Done` to rule out a duplicate. They also put cancellation between a committed take and its caller reading it, with and without the shield. Run `zena test --single test/queue_test.zena` and `zena run examples/notice-queue.zena` from the repository root.

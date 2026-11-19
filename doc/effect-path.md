@@ -1,7 +1,7 @@
 ---
 type: Experiment
 title: Sending notices with Effect-style programs in Zena
-description: Runnable probes of sequencing, selective recovery, batch reporting, shared service construction, and queue backpressure.
+description: Runnable probes of sequencing, selective recovery, batch reporting, shared service construction, and scoped queue workers.
 resource: /doc/effect-path.md
 status: exploratory
 generated:
@@ -12,7 +12,7 @@ updated:
   at: 2026-11-19
 sources:
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
-    title: Applied a one-slot queue to the notice sender and tested the handoff boundary
+    title: Applied a one-slot queue and scoped session to the notice worker, then checked the handoff and teardown boundaries
   - resource: "opencode://ses_e0c627795ffeN2NF3gUOWzDCqQ"
     title: Mapped delivery receipts to counts and verified separate batch attempt logs created with sync
   - resource: opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0
@@ -52,3 +52,5 @@ zena run notice-queue.zena
 4. [Share one mailer per application build](../examples/notice-build.zena). Ada's and Ben's senders each asked for a mailer. Within one build they got the same instance, constructed once, and both addresses appeared in its outbox. With the same recipe in a fresh build, Cy got a second instance whose outbox contained only Cy. Calling the recipe directly for Ada and Ben instead constructed two mailers with separate outboxes. The probe checks construction counts, object identity and deliveries. Effect's [memoized Layer constructor](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Layer.ts#L376-L414) uses the layer itself as the key in the supplied memo map. The Zena comparison needs only one synchronous recipe and one cache slot per `build(make)`; it does not handle dependency graphs, concurrent acquisition or scoped release.
 
 5. [Queue delivery requests](../examples/notice-queue.zena). Ada fills the only slot and Ben's producer parks. The worker takes Ada and starts the existing `sendNotice` program, but Ada's mailer call waits on a gate. Ben's offer succeeds while that gate is still closed. The driver calls `end`, releases Ada, and checks that the worker stops after exactly `ada;ben;`. The worker records each take in `inFlight` before starting delivery. See the [queue contract](queue.md) for graceful drain, shutdown, and why the worker starts the take outside its shield.
+
+   The worker uses [`acquireRelease` inside `scoped`](scope.md) to hold a session over a connection. The driver holds disconnect on a second gate: the worker cannot report completion before it logs out and disconnect finishes. A rejected delivery for Ben stays a typed `MailboxFull` after teardown. In a third run the driver cancels while Ada's delivery is parked; disconnect still finishes before native cancellation, and `inFlight` still identifies Ada. The example then explicitly discards the buffered Ben rather than claiming cancellation drained the queue.

@@ -1,0 +1,111 @@
+// Zena 0.0.2-preview.1: zena run examples/owned-teardown.zena
+import {Completer, Future, TaskGroup, drainMicrotasks} from 'zena:async';
+
+function check(ok: boolean, message: String): void {
+  if (!ok) { console.log(message); throw new Error(message); }
+}
+
+// Attach from the independent driver, so cancel means the observed future
+// was cancelled, not that the observer's own scope was interrupted.
+class Channel {
+  var seen = 'pending';
+  async watch(f: Future<void>): Future<void> {
+    try {
+      await f;
+      this.seen = 'value';
+    } cancel {
+      this.seen = 'cancel';
+    } catch (e) {
+      this.seen = e.message;
+    }
+  }
+}
+
+class Trial {
+  start = new Completer<void>();
+  never = new Completer<void>();
+  release = new Completer<void>();
+  var resource = 'idle';
+
+  async winner(): Future<void> {
+    await this.start.future;
+    throw new Error('winner error');
+  }
+
+  async leaf(): Future<void> {
+    this.resource = 'held';
+    try { await this.never.future; } finally {
+      for (var once = true; once; once = false) shielded {
+        this.resource = 'cleaning';
+        await this.release.future;
+        this.resource = 'free';
+      }
+    }
+  }
+}
+
+function scenario(register: boolean, interrupt: boolean, protect: boolean): void {
+  let t = new Trial();
+  let parent = new TaskGroup();
+  var win: Future<void> | null = null;
+  var nested: Future<void> | null = null;
+  var outer: Future<void> | null = null;
+  var joined: Future<void> | null = null;
+  let owner = parent.spawn(async (): Future<void> => {
+    let g = new TaskGroup();
+    win = g.spawn(() => t.winner());
+    outer = g.spawn(async (): Future<void> => {
+      let f = if (register) g.spawn(() => t.leaf()) else t.leaf();
+      nested = f;
+      await f;
+    });
+    let j = g.join();
+    joined = j;
+    if (protect) {
+      shielded { await j; }
+    } else { await j; }
+  });
+  let winner = new Channel();
+  let leaf = new Channel();
+  let loser = new Channel();
+  let join = new Channel();
+  let caller = new Channel();
+  winner.watch(win as Future<void>);
+  leaf.watch(nested as Future<void>);
+  loser.watch(outer as Future<void>);
+  join.watch(joined as Future<void>);
+  caller.watch(owner);
+  let kind = if (register) 'registered' else 'plain';
+  let label = if (protect) kind + ' shielded owner' else kind;
+  check(t.resource == 'held' && !owner.isCompleted, 'expected parked leaf and owner');
+  t.start.complete();
+  drainMicrotasks();
+  let snapshot = (): String => t.resource + ': winner=' + winner.seen + ' loser=' + loser.seen +
+    ' leaf=' + leaf.seen + ' join=' + join.seen + ' caller=' + caller.seen;
+  console.log(label + ' closed: ' + snapshot());
+  let closed = if (register) 'pending' else 'winner error';
+  check(t.resource == 'cleaning' && winner.seen == 'winner error' && loser.seen == 'cancel' &&
+    leaf.seen == 'pending' && join.seen == closed && caller.seen == closed,
+    'unexpected outcome with cleanup blocked: ' + snapshot());
+  if (interrupt) {
+    parent.cancel();
+    drainMicrotasks();
+    console.log(label + ' parent cancelled: ' + snapshot());
+    let interrupted = if (protect) 'pending' else 'cancel';
+    check(t.resource == 'cleaning' && leaf.seen == 'pending' && join.seen == 'pending' &&
+      caller.seen == interrupted, 'unexpected outcome after parent cancel: ' + snapshot());
+  }
+  t.release.complete();
+  drainMicrotasks();
+  console.log(label + ' released: ' + snapshot());
+  let terminal = if (interrupt && !protect) 'cancel' else 'winner error';
+  check(t.resource == 'free' && !t.never.future.isCompleted && leaf.seen == 'cancel' &&
+    join.seen == 'winner error' && caller.seen == terminal, 'unexpected final outcome: ' + snapshot());
+}
+
+export function main(): void {
+  scenario(false, false, false);
+  scenario(true, false, false);
+  scenario(true, true, false);
+  scenario(true, true, true);
+}

@@ -1,0 +1,64 @@
+import {Completer, TaskGroup, scheduleMicrotask} from 'zena:async';
+import {equal} from 'zena:assert';
+import {suite, test} from 'zena:test';
+import {Effect, flatMap} from 'rektide:effna/effect';
+import {Queue, TakeStop, bounded, end, offer, take} from 'rektide:effna/queue';
+import {expectFailure, expectSuccess} from './support/result.zena';
+
+function nextTurn(): Future<void> {
+  let turn = new Completer<void>();
+  scheduleMicrotask(() => turn.complete());
+  return turn.future;
+}
+
+async function open(capacity: i32 = 1): Future<Queue<String>> {
+  return expectSuccess<Queue<String>, TakeStop>(await bounded<String, TakeStop, null>(capacity)(null));
+}
+
+export let tests = suite('Effect queue', () => {
+  test('bounded is lazy, reusable, and composes with offer', async (): Future<void> => {
+    let create = bounded<String, TakeStop, null>(1);
+    let seed = flatMap<Queue<String>, boolean, TakeStop, null>(create,
+      (queue: Queue<String>): Effect<boolean, TakeStop, null> => offer<String, TakeStop, null>(queue, 'Ada'));
+    equal(expectSuccess<boolean, TakeStop>(await seed(null)), true);
+
+    let first = expectSuccess<Queue<String>, TakeStop>(await create(null));
+    let second = expectSuccess<Queue<String>, TakeStop>(await create(null));
+    // Constructing the closure and offer must not change the live queue.
+    let close = end<String, TakeStop, null>(first);
+    let unsent = offer<String, TakeStop, null>(first, 'unsent');
+    let ben = offer<String, TakeStop, null>(first, 'Ben')(null);
+    equal(ben.isCompleted, true);
+    equal(expectSuccess<boolean, TakeStop>(await ben), true);
+    equal(expectSuccess<boolean, TakeStop>(await close(null)), true);
+    equal(expectSuccess<boolean, TakeStop>(await unsent(null)), false);
+    equal(expectSuccess<String, TakeStop>(await take<String, null>(first)(null)), 'Ben');
+    equal(expectFailure<String, TakeStop>(await take<String, null>(first)(null)), TakeStop.Done);
+    // Ending the first run did not affect the second run.
+    equal(expectSuccess<boolean, TakeStop>(await offer<String, TakeStop, null>(second, 'Cy')(null)), true);
+    equal(expectSuccess<String, TakeStop>(await take<String, null>(second)(null)), 'Cy');
+
+    let invalid = bounded<String, TakeStop, null>(0);
+    var error = '';
+    try { await invalid(null); } catch (e) { error = e.message; }
+    equal(error, 'bounded queue capacity must be positive');
+  });
+
+  test('capacity one backpressures the second producer and drains both items once', async (): Future<void> => {
+    let queue = await open();
+    equal(expectSuccess<boolean, TakeStop>(await offer<String, TakeStop, null>(queue, 'Ada')(null)), true);
+    let producers = new TaskGroup();
+    let second = producers.spawn(() => offer<String, TakeStop, null>(queue, 'Ben')(null));
+    await nextTurn();
+    equal(second.isCompleted, false);
+
+    equal(expectSuccess<String, TakeStop>(await take<String, null>(queue)(null)), 'Ada');
+    await nextTurn();
+    equal(second.isCompleted, true);
+    equal(expectSuccess<boolean, TakeStop>(await second), true);
+    await producers.join();
+    equal(expectSuccess<boolean, TakeStop>(await end<String, TakeStop, null>(queue)(null)), true);
+    equal(expectSuccess<String, TakeStop>(await take<String, null>(queue)(null)), 'Ben');
+    equal(expectFailure<String, TakeStop>(await take<String, null>(queue)(null)), TakeStop.Done);
+  });
+});

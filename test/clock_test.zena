@@ -1,0 +1,92 @@
+import {TaskGroup} from 'zena:async';
+import {equal} from 'zena:assert';
+import {suite, test} from 'zena:test';
+import {TestClock, liveClock, sleep} from 'rektide:effna/clock';
+
+export let tests = suite('Effect clock', () => {
+  test('lazy sleep and independent clocks, with FIFO ties and earlier deadlines first', async (): Future<void> => {
+    let time = new TestClock();
+    let other = new TestClock();
+    let wait = sleep<String>(10);
+    equal(time.pending(), 0);
+    var order = '';
+    let group = new TaskGroup();
+    let start = (delay: i32, label: String): void => {
+      group.spawn(async (): Future<void> => {
+        await sleep<String>(delay)(time.clock());
+        order += label;
+      });
+    };
+    start(10, 'A');
+    start(10, 'B');
+    start(4, 'C');
+    start(11, 'D');
+    equal(time.pending(), 4);
+    equal(other.advanceTo(10), 0);
+    equal(time.advanceTo(3), 0);
+    equal(time.advanceTo(10), 3);
+    equal(time.pending(), 1);
+    equal(time.advanceTo(11), 1);
+    await group.join();
+    equal(order, 'CABD');
+    equal(time.pending(), 0);
+    let separate = wait(other.clock());
+    equal(other.advanceTo(19), 0);
+    equal(other.advanceTo(20), 1);
+    await separate;
+  });
+
+  test('cancelled sleepers are removed before sleep settles, including after readiness', async (): Future<void> => {
+    for (let signalled in [false, true]) {
+      let time = new TestClock();
+      let owner = new TaskGroup();
+      let running = owner.spawn(() => sleep<String>(10)(time.clock()));
+      let other = time.clock().sleep(20);
+      equal(time.pending(), 2);
+      if (signalled) { equal(time.advanceTo(10), 1); }
+      owner.cancel();
+      await owner.join();
+      equal(running.isCompleted, true);
+      equal(time.pending(), 1);
+      let observer = new TaskGroup();
+      var cancelled = false;
+      observer.spawn(async (): Future<void> => {
+        try { await running; } cancel { cancelled = true; }
+      });
+      await observer.join();
+      equal(cancelled, true);
+      equal(time.advanceTo(10), 0);
+      equal(time.advanceTo(20), 1);
+      await other;
+      equal(time.pending(), 0);
+    }
+  });
+
+  test('zero completes without a tick; negative delay and rewind are errors', async (): Future<void> => {
+    let time = new TestClock();
+    await sleep<String>(0)(time.clock());
+    equal(time.pending(), 0);
+    var error = '';
+    try { await sleep<String>(-1)(time.clock()); } catch (e) { error = e.message; }
+    equal(error, 'sleep delay must be non-negative');
+    time.advanceTo(5);
+    try { time.advanceTo(4); } catch (e) { error = e.message; }
+    equal(error, 'test clock cannot move backwards');
+    equal(time.now() == (5 as i64), true);
+  });
+
+  test('live clock delegates a positive delay to a cancellable host wait', async (): Future<void> => {
+    let owner = new TaskGroup();
+    let waiting = owner.spawn(() => sleep<String>(60000)(liveClock));
+    equal(waiting.isCompleted, false);
+    owner.cancel();
+    await owner.join();
+    let observer = new TaskGroup();
+    var cancelled = false;
+    observer.spawn(async (): Future<void> => {
+      try { await waiting; } cancel { cancelled = true; }
+    });
+    await observer.join();
+    equal(cancelled, true);
+  });
+});

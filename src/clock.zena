@@ -1,0 +1,106 @@
+import {Completer, checkCancellation} from 'zena:async';
+import {Result} from 'zena:core';
+import {milliseconds, sleep as nativeSleep} from 'zena:time';
+import {Effect} from './effect.zena';
+
+/** Start a cancellable sleep in the caller's task, in whole milliseconds. */
+export type Clock = { sleep: (delayMs: i32) => Future<void> };
+
+function checkDelay(delayMs: i32): void {
+  checkCancellation();
+  if (delayMs < 0) { throw new Error('sleep delay must be non-negative'); }
+}
+
+async function noWait(): Future<void> {}
+
+/** The host's monotonic timer, with the native wait's cancellation intact. */
+export let liveClock: Clock = {sleep: (delayMs: i32): Future<void> => {
+  checkDelay(delayMs);
+  if (delayMs == 0) { return noWait(); }
+  return nativeSleep(milliseconds(delayMs as i64));
+}};
+
+/** A lazy sleep using a Clock as its environment, with no typed failure. */
+export function sleep<E>(delayMs: i32): Effect<null, E, Clock> {
+  return async (clock: Clock): Future<Result<null, E>> => {
+    checkDelay(delayMs);
+    let waiting = clock.sleep(delayMs);
+    // Start in the caller's cancellable task, but observe the actual timer's
+    // settlement so a cancelled run doesn't leave the timer's cleanup behind.
+    shielded { await waiting; }
+    checkCancellation();
+    return (true, null);
+  };
+}
+
+class Sleeper {
+  due: i64;
+  ready = new Completer<void>();
+  var previous: Sleeper? = null;
+  var next: Sleeper? = null;
+  var linked = true;
+  new(this.due);
+}
+
+/** Driver-controlled monotonic time. Give programs clock(), not the driver. */
+export final class TestClock {
+  var #now = 0 as i64;
+  var #pending = 0;
+  var #first: Sleeper? = null;
+
+  clock(): Clock { return {sleep: (delayMs: i32) => this.#sleep(delayMs)}; }
+  now(): i64 { return this.#now; }
+  pending(): i32 { return this.#pending; }
+
+  #insert(due: i64): Sleeper {
+    let entry = new Sleeper(due);
+    var previous: Sleeper? = null;
+    var next = this.#first;
+    while (next != null && next.due <= due) {
+      previous = next;
+      next = next.next;
+    }
+    entry.previous = previous;
+    entry.next = next;
+    if (previous == null) { this.#first = entry; } else { previous.next = entry; }
+    if (next != null) { next.previous = entry; }
+    this.#pending += 1;
+    return entry;
+  }
+
+  #remove(entry: Sleeper): void {
+    if (!entry.linked) { return; }
+    let previous = entry.previous;
+    let next = entry.next;
+    if (previous == null) { this.#first = next; } else { previous.next = next; }
+    if (next != null) { next.previous = previous; }
+    entry.previous = null;
+    entry.next = null;
+    entry.linked = false;
+    this.#pending -= 1;
+  }
+
+  async #sleep(delayMs: i32): Future<void> {
+    checkDelay(delayMs);
+    if (delayMs == 0) { return; }
+    let due = this.#now + (delayMs as i64);
+    if (due < this.#now) { throw new Error('test clock deadline overflow'); }
+    let entry = this.#insert(due);
+    try { await entry.ready.future; } finally { this.#remove(entry); }
+  }
+
+  /** Jump and signal due sleepers (deadline, then registration order). */
+  advanceTo(timeMs: i64): i32 {
+    if (timeMs < this.#now) { throw new Error('test clock cannot move backwards'); }
+    this.#now = timeMs;
+    var released = 0;
+    var entry = this.#first;
+    while (entry != null && entry.due <= timeMs) {
+      this.#remove(entry);
+      entry.ready.complete();
+      released += 1;
+      entry = this.#first;
+    }
+    return released;
+  }
+}

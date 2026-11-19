@@ -1,0 +1,67 @@
+import {Completer, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, flatMap, retryOnce, sync} from 'rektide:effna/effect';
+import {Scope, ScopeCleanupError, acquireRelease, scoped} from 'rektide:effna/scope';
+import {expectFailure, expectSuccess} from './support/result.zena';
+
+// Each attempt leases a *new* connection. Never open a replacement before
+// the old lease is released. A typed refusal happened before an external send.
+class Mailer {
+  closed = new Completer<void>();
+  disconnectError = new Error('cannot confirm disconnect');
+  var opened = 0;
+  var trace = '';
+
+  attempt(scope: Scope, breakClose: boolean): Effect<String, String, null> {
+    let connection = acquireRelease<i32, String, null>(scope,
+      sync<i32, String, null>(() => {
+        this.opened += 1;
+        this.trace += `open${this.opened};`;
+        return this.opened;
+      }), async (id: i32, _: null): Future<void> => {
+        this.trace += `closing${id};`;
+        await this.closed.future;
+        if (breakClose) { throw this.disconnectError; }
+        this.trace += `closed${id};`;
+      });
+    return flatMap<i32, String, String, null>(connection, (id: i32) =>
+      async (_: null): Future<Result<String, String>> => {
+        if (id == 1) { return (false, 'refused before send'); }
+        this.trace += 'sent;';
+        return (true, 'receipt');
+      });
+  }
+}
+
+export let tests = suite('retrying a scoped connection', () => {
+  for (let broken in [false, true]) {
+    test(if (broken) 'disconnect fault stops retry and retains the refusal' else 'fresh connection waits for previous disconnect',
+      async (): Future<void> => {
+        let mailer = new Mailer();
+        let faults = new GrowableArray<Error>();
+        let attempt = scoped<String, String, null>((scope: Scope) => mailer.attempt(scope, broken), faults);
+        let run = retryOnce<String, String, null>(attempt)(null);
+        drainMicrotasks();
+        equal(mailer.trace, 'open1;closing1;');
+        equal(run.isCompleted, false);
+        mailer.closed.complete();
+        if (broken) {
+          var error: Error? = null;
+          try { await run; } catch (e) { error = e; }
+          if (error is ScopeCleanupError<String, String>) {
+            let body = error.bodyResult;
+            if (body == null) { throw new Error('lost refusal'); }
+            equal(expectFailure<String, String>(body), 'refused before send');
+            equal(error.releases.length, 1);
+            equal(error.releases[0] == mailer.disconnectError, true);
+          } else { throw new Error('lost cleanup failure'); }
+          equal(mailer.trace, 'open1;closing1;');
+        } else {
+          equal(expectSuccess<String, String>(await run), 'receipt');
+          equal(mailer.trace, 'open1;closing1;closed1;open2;sent;closing2;closed2;');
+        }
+      });
+  }
+});

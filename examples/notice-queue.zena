@@ -1,0 +1,91 @@
+import {Completer, TaskGroup, scheduleMicrotask} from 'zena:async';
+import {Result} from 'zena:core';
+import {Queue, TakeStop, bounded, end, offer, take} from 'rektide:effna/queue';
+import {Problem, Receipt, Services, sendNotice} from './notice-app.zena';
+
+function require(ok: boolean, message: String): void {
+  if (!ok) { throw new Error(message); }
+}
+
+function requireAccepted(result: Result<boolean, TakeStop>): void {
+  if (let (true, accepted) = result) {
+    if (accepted) { return; }
+  }
+  throw new Error('queue refused the operation');
+}
+
+function nextTurn(): Future<void> {
+  let turn = new Completer<void>();
+  scheduleMicrotask(() => turn.complete());
+  return turn.future;
+}
+
+class Mailer {
+  releaseAda = new Completer<void>();
+  var started = '';
+  var delivered = '';
+  var inFlight: String? = null;
+
+  servicesFor(account: String): Services {
+    let lookup = async (): Future<Result<String, Problem>> => (true, account);
+    let deliver = async (address: String): Future<Result<Receipt, Problem>> => {
+      this.started += `${address};`;
+      if (address == 'ada') { await this.releaseAda.future; }
+      this.delivered += `${address};`;
+      return (true, {accepted: [address]});
+    };
+    return {lookup, deliver};
+  }
+
+  async dispatch(queue: Queue<String>): Future<void> {
+    let next = take<String, null>(queue);
+    let send = sendNotice();
+    while (true) {
+      // Start the take in the worker's cancellable scope. Shield only the
+      // read of that future and the synchronous record of worker ownership.
+      let receiving = next(null);
+      shielded {
+        let received = await receiving;
+        if (let (true, account) = received) { this.inFlight = account; }
+        if (let (false, reason) = received) {
+          require(reason == TakeStop.Done, 'notice queue was shut down instead of drained');
+        }
+      }
+      let account = this.inFlight;
+      if (account == null) { return; }
+      let receipt = await send(this.servicesFor(account));
+      if (let (true, sent) = receipt) {
+        require(sent == 1, 'expected one delivered notice');
+      } else { throw new Error('notice delivery was rejected'); }
+      this.inFlight = null;
+    }
+  }
+}
+
+export async function main(): Future<void> {
+  let opened = await bounded<String, TakeStop, null>(1)(null);
+  if (let (false, _) = opened) { throw new Error('could not open the notice queue'); }
+  if (let (true, queue) = opened) {
+    let tasks = new TaskGroup();
+    let mailer = new Mailer();
+    let ada = offer<String, TakeStop, null>(queue, 'ada');
+    let ben = offer<String, TakeStop, null>(queue, 'ben');
+    requireAccepted(await tasks.spawn(() => ada(null)));
+    let second = tasks.spawn(() => ben(null));
+    await nextTurn();
+    require(!second.isCompleted && mailer.started == '', 'Ben must wait for a slot');
+    console.log('queue: Ben waits while Ada occupies the only slot');
+
+    let worker = tasks.spawn(() => mailer.dispatch(queue));
+    await nextTurn();
+    require(second.isCompleted && mailer.started == 'ada;' && mailer.delivered == '',
+      'taking Ada must admit Ben even while Ada delivery is still held');
+    requireAccepted(await second);
+    requireAccepted(await end<String, TakeStop, null>(queue)(null));
+    mailer.releaseAda.complete();
+    await worker;
+    await tasks.join();
+    require(mailer.delivered == 'ada;ben;' && mailer.inFlight == null, 'expected Ada then Ben exactly once');
+    console.log('queue: delivered Ada and Ben exactly once, in order');
+  }
+}

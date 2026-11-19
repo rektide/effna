@@ -2,7 +2,9 @@ import {Completer, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {Effect, flatMap, retryOnce, sync} from 'rektide:effna/effect';
+import {TestClock} from 'rektide:effna/clock';
+import {Effect, flatMap, retry, sync} from 'rektide:effna/effect';
+import {max, recurs, spaced} from 'rektide:effna/schedule';
 import {Scope, ScopeCleanupError, acquireRelease, scoped} from 'rektide:effna/scope';
 import {expectFailure, expectSuccess} from './support/result.zena';
 
@@ -42,12 +44,18 @@ export let tests = suite('retrying a scoped connection', () => {
         let mailer = new Mailer();
         let faults = new GrowableArray<Error>();
         let attempt = scoped<String, String, null>((scope: Scope) => mailer.attempt(scope, broken), faults);
-        let run = retryOnce<String, String, null>(attempt)(null);
+        let clock = new TestClock();
+        let run = retry<String, String, null>(attempt, max(recurs(1), spaced(10)),
+          (e: String) => e == 'refused before send', (_: null) => clock.clock())(null);
         drainMicrotasks();
         equal(mailer.trace, 'open1;closing1;');
         equal(run.isCompleted, false);
+        equal(clock.advanceTo(100), 0); // Time spent disconnecting is not backoff.
         mailer.closed.complete();
+        drainMicrotasks();
         if (broken) {
+          equal(clock.pending(), 0);
+          equal(run.isCompleted, true);
           var error: Error? = null;
           try { await run; } catch (e) { error = e; }
           if (error is ScopeCleanupError<String, String>) {
@@ -59,6 +67,10 @@ export let tests = suite('retrying a scoped connection', () => {
           } else { throw new Error('lost cleanup failure'); }
           equal(mailer.trace, 'open1;closing1;');
         } else {
+          equal(clock.pending(), 1);
+          equal(clock.advanceTo(109), 0);
+          equal(mailer.trace, 'open1;closing1;closed1;');
+          equal(clock.advanceTo(110), 1);
           equal(expectSuccess<String, String>(await run), 'receipt');
           equal(mailer.trace, 'open1;closing1;closed1;open2;sent;closing2;closed2;');
         }

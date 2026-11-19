@@ -1,0 +1,97 @@
+// Zena 0.0.2-preview.1: zena run examples/race-teardown.zena
+// Isolates the race in retry-deadline.zena: what if loser cleanup must await?
+import {Completer, Future, TaskGroup, drainMicrotasks} from 'zena:async';
+
+function check(ok: boolean, message: String): void {
+  if (!ok) {
+    console.log(message);
+    throw new Error(message);
+  }
+}
+
+class Trial {
+  winnerGate = new Completer<void>();
+  loserGate = new Completer<void>();
+  cleanupGate = new Completer<void>();
+  cleanupDone = new Completer<void>();
+  var trace = '';
+
+  async winner(): Future<i32> {
+    this.trace += 'winner parked; ';
+    await this.winnerGate.future;
+    return 42;
+  }
+
+  async loser(): Future<i32> {
+    this.trace += 'loser parked; ';
+    try {
+      await this.loserGate.future;
+      return -1;
+    } cancel {
+      this.trace += 'loser cancelled; ';
+    } finally {
+      // Preview parses finally as an expression block, which doesn't accept
+      // shielded directly. A one-shot loop gives it a statement context.
+      for (var once = true; once; once = false) shielded {
+        this.trace += 'cleanup waiting; ';
+        await this.cleanupGate.future;
+        this.trace += 'cleanup done; ';
+        this.cleanupDone.complete();
+      }
+    }
+  }
+
+  async caller(result: Future<i32>): Future<void> {
+    this.trace += 'caller waiting; ';
+    let value = await result;
+    check(value == 42, 'caller received the wrong winner');
+    this.trace += 'caller got 42; ';
+  }
+}
+
+// Value-path control for this trial's known loser. Acknowledges the cleanup
+// action, not settlement of the cancelled frame or arbitrary child work.
+async function awaitTeardown(result: Future<i32>, cleanupDone: Future<void>): Future<i32> {
+  let value = await result;
+  await cleanupDone;
+  return value;
+}
+
+function scenario(waitForCleanup: boolean): void {
+  let trial = new Trial();
+  let name = if (waitForCleanup) 'TaskGroup.race + cleanup handshake' else 'TaskGroup.race';
+  let race = TaskGroup.race<i32>([() => trial.winner(), () => trial.loser()]);
+  let result = if (waitForCleanup) awaitTeardown(race, trial.cleanupDone.future) else race;
+  let caller = trial.caller(result);
+  let parked = 'winner parked; loser parked; caller waiting; ';
+  check(trial.trace == parked && !result.isCompleted && !caller.isCompleted,
+    name + ': expected both candidates and caller parked: ' + trial.trace);
+
+  // Independent synchronous driver: drain runnable work, never await the
+  // caller with a gate closed. No timers or guessed number of queue turns.
+  trial.winnerGate.complete();
+  drainMicrotasks();
+  let blocked = parked + 'loser cancelled; cleanup waiting; ';
+  let received = 'caller got 42; ';
+  let before = if (waitForCleanup) blocked else blocked + received;
+  check(race.isCompleted && !trial.cleanupGate.future.isCompleted &&
+    !trial.cleanupDone.future.isCompleted,
+    name + ': expected a settled race and blocked cleanup');
+  check(trial.trace == before && result.isCompleted == !waitForCleanup &&
+    caller.isCompleted == !waitForCleanup,
+    name + ': unexpected trace with cleanup gate closed: ' + trial.trace);
+
+  trial.cleanupGate.complete();
+  drainMicrotasks();
+  let cleaned = 'cleanup done; ';
+  let after = if (waitForCleanup) before + cleaned + received else before + cleaned;
+  check(trial.trace == after && trial.cleanupDone.future.isCompleted &&
+    caller.isCompleted && !trial.loserGate.future.isCompleted,
+    name + ': unexpected trace after opening cleanup gate: ' + trial.trace);
+  console.log(name + ': ' + trial.trace);
+}
+
+export function main(): void {
+  scenario(false);
+  scenario(true);
+}

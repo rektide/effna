@@ -1,0 +1,30 @@
+import {Result} from 'zena:core';
+import {Op} from 'zena:task';
+
+// Each call starts a fresh attempt. Only a returned domain error is retried.
+function retryOnce<A, E>(op: Op<Result<A, E>>): Op<Result<A, E>> {
+  return async (): Future<Result<A, E>> => {
+    let first = await op();
+    if (let (false, _) = first) {
+      return await op();
+    }
+    return first;
+  };
+}
+
+export async function main(): Future<void> {
+  var calls = 0;
+  let lookup = async (): Future<Result<i32, String>> => {
+    calls += 1;
+    if (calls == 1) { return (false, 'busy'); }
+    return (true, 42);
+  };
+  let program = retryOnce(lookup);
+  console.log(`built: ${calls} attempts`);
+  let answer = await program();
+  if (let (true, value) = answer) {
+    console.log(`found ${value} after ${calls} attempts`);
+  } else {
+    throw new Error('expected the second lookup to succeed');
+  }
+}

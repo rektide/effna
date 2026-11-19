@@ -1,0 +1,185 @@
+import {suite, test} from 'zena:test';
+import {equal} from 'zena:assert';
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {Result} from 'zena:core';
+import {Effect} from 'rektide:effna/effect';
+import {Report, partition} from 'rektide:effna/collection';
+import {expectCancelledAt} from './support/cancellation.zena';
+
+type Answer = Result<i32, String>;
+type BatchReport = Report<i32, String>;
+
+function expectBuckets(report: BatchReport, passes: Array<i32>, fails: Array<String>): void {
+  equal(report.passes.length, passes.length, 'pass count');
+  equal(report.fails.length, fails.length, 'failure count');
+  for (var i = 0; i < passes.length; i += 1) { equal(report.passes[i], passes[i], `pass bucket item ${i}`); }
+  for (var i = 0; i < fails.length; i += 1) { equal(report.fails[i], fails[i], `failure bucket item ${i}`); }
+}
+
+async function expectThrow(future: Future<BatchReport>, expected: Error): Future<void> {
+  var channel = 'pending';
+  var error: Error | null = null;
+  // A separate observer keeps unexpected cancellation from unwinding the test.
+  let observer = new TaskGroup();
+  observer.spawn(async (): Future<void> => {
+    try {
+      await future;
+      channel = 'returned';
+    } cancel {
+      channel = 'cancelled';
+    } catch (e) {
+      error = e;
+      channel = 'threw';
+    }
+  });
+  await observer.join();
+  equal(channel, 'threw');
+  equal(error, expected);
+}
+
+export let tests = suite('collection.partition', () => {
+  test('waits for each item before making the next effect and keeps ordered buckets', async (): Future<void> => {
+    var trace = '';
+    let entered = new Completer<void>();
+    let gate = new Completer<void>();
+    let run = partition<i32, i32, String, i32>([3, 8, 1, 8, 4], (n: i32): Effect<i32, String, i32> => {
+      trace += `each:${n};`;
+      return async (env: i32): Future<Answer> => {
+        trace += `start:${n}:${env};`;
+        if (n == 3) {
+          entered.complete();
+          await gate.future;
+        }
+        trace += `end:${n};`;
+        if (n % 2 == 1) { return (true, env + n); }
+        return (false, `bad:${n}`);
+      };
+    });
+    equal(trace, '', 'partition construction must not call each');
+
+    let pending = run(20);
+    // Give any prematurely queued work a turn while item 3 is still blocked.
+    drainMicrotasks();
+    let didEnter = entered.future.isCompleted;
+    let parked = !pending.isCompleted;
+    let parkedTrace = trace;
+    gate.complete();
+    let report = await pending;
+
+    equal(didEnter, true, 'first action reached the gate');
+    equal(parked, true, 'no report before the first action finishes');
+    equal(parkedTrace, 'each:3;start:3:20;', 'only the first factory and action run while parked');
+    equal(trace, 'each:3;start:3:20;end:3;each:8;start:8:20;end:8;each:1;start:1:20;end:1;' +
+      'each:8;start:8:20;end:8;each:4;start:4:20;end:4;');
+    expectBuckets(report, [23, 21], ['bad:8', 'bad:8', 'bad:4']);
+  });
+
+  test('aborts without a report when an action throws after suspension', async (): Future<void> => {
+    let boom = new Error('item-2-boom');
+    let entered = new Completer<void>();
+    let gate = new Completer<void>();
+    var trace = '';
+    let run = partition<i32, i32, String, i32>([1, 2, 3], (n: i32): Effect<i32, String, i32> => {
+      trace += `each:${n};`;
+      return async (_: i32): Future<Answer> => {
+        trace += `start:${n};`;
+        if (n == 1) { return (false, 'ordinary'); }
+        if (n == 2) {
+          entered.complete();
+          await gate.future;
+          trace += 'throw:2;';
+          throw boom;
+        }
+        return (true, n);
+      };
+    });
+    equal(trace, '');
+    let pending = run(20);
+    drainMicrotasks();
+    let didEnter = entered.future.isCompleted;
+    let parked = !pending.isCompleted;
+    let parkedTrace = trace;
+    gate.complete();
+    await expectThrow(pending, boom);
+    drainMicrotasks();
+
+    equal(didEnter, true, 'typed failure did not prevent item 2 from reaching the gate');
+    equal(parked, true);
+    equal(parkedTrace, 'each:1;start:1;each:2;start:2;');
+    equal(trace, 'each:1;start:1;each:2;start:2;throw:2;');
+  });
+
+  test('aborts without a report when a later factory throws', async (): Future<void> => {
+    let boom = new Error('factory-2-boom');
+    var trace = '';
+    let run = partition<i32, i32, String, i32>([1, 2, 3], (n: i32): Effect<i32, String, i32> => {
+      trace += `each:${n};`;
+      if (n == 2) { throw boom; }
+      return async (_: i32): Future<Answer> => {
+        trace += `start:${n};`;
+        if (n == 1) { return (false, 'ordinary'); }
+        return (true, n);
+      };
+    });
+    equal(trace, '');
+    await expectThrow(run(20), boom);
+    drainMicrotasks();
+    equal(trace, 'each:1;start:1;each:2;');
+  });
+
+  test('owner cancellation aborts the parked batch without starting later items', async (): Future<void> => {
+    var trace = '';
+    await expectCancelledAt<BatchReport>((park: () => Future<void>): Future<BatchReport> => {
+      let run = partition<i32, i32, String, i32>([1, 2, 3], (n: i32): Effect<i32, String, i32> => {
+        trace += `each:${n};`;
+        return async (_: i32): Future<Answer> => {
+          trace += `start:${n};`;
+          if (n == 1) { return (false, 'ordinary'); }
+          if (n == 2) {
+            try { await park(); } finally { trace += 'exit:2;'; }
+          }
+          return (true, n);
+        };
+      });
+      // Return the partition future itself, not a cancellable wrapper awaiting it.
+      return run(20);
+    });
+    drainMicrotasks();
+    equal(trace, 'each:1;start:1;each:2;start:2;exit:2;');
+  });
+
+  test('returns empty buckets without invoking the factory for empty input', async (): Future<void> => {
+    var calls = 0;
+    let run = partition<i32, i32, String, i32>([], (n: i32): Effect<i32, String, i32> => {
+      calls += 1;
+      return async (env: i32): Future<Answer> => (true, env + n);
+    });
+    expectBuckets(await run(20), [], []);
+    equal(calls, 0);
+  });
+
+  test('puts all successes in the pass bucket in input order', async (): Future<void> => {
+    let run = partition<i32, i32, String, i32>([4, 1], (n: i32): Effect<i32, String, i32> =>
+      async (env: i32): Future<Answer> => (true, env + n));
+    expectBuckets(await run(20), [24, 21], []);
+  });
+
+  test('puts all typed failures in the failure bucket in input order', async (): Future<void> => {
+    let run = partition<i32, i32, String, i32>([4, 1], (n: i32): Effect<i32, String, i32> =>
+      async (env: i32): Future<Answer> => (false, `bad:${env + n}`));
+    expectBuckets(await run(20), [], ['bad:24', 'bad:21']);
+  });
+
+  test('rerunning a description leaves the retained first report unchanged', async (): Future<void> => {
+    let run = partition<i32, i32, String, i32>([4, 1], (n: i32): Effect<i32, String, i32> =>
+      async (env: i32): Future<Answer> => {
+        if (n == 1) { return (true, env + n); }
+        return (false, `bad:${env + n}`);
+      });
+    let first = await run(20);
+    expectBuckets(first, [21], ['bad:24']);
+    let second = await run(30);
+    expectBuckets(second, [31], ['bad:34']);
+    expectBuckets(first, [21], ['bad:24']);
+  });
+});

@@ -1,7 +1,7 @@
 ---
 type: Experiment
 title: effna
-description: Runnable probes of typed retry, cancellation, and the ordering of race results and cleanup in Zena.
+description: Exploring how to build Effect programs in Zena, with runnable checks against specific upstream contracts.
 resource: /README.md
 status: exploratory
 generated:
@@ -9,7 +9,9 @@ generated:
   at: 2026-11-19
 sources:
   - resource: opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0
-    title: Compared the two runtimes, ran the typed retry, and connected the cancellation experiments
+    title: Compared runtimes, connected the cancellation experiments, and established Effect as the reference for future work
+  - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts
+    title: Canonical Effect 4.1.4 value, composition, service provision, and recovery contracts
   - resource: opencode://ses_e0d53c92effelIFqG5vmYQwfNm
     title: Interrupted a retry parked on a test clock
   - resource: opencode://ses_e0d516499ffecj7galKB4BNdFs
@@ -26,7 +28,15 @@ sources:
 
 # effna
 
-How much of [luffect](https://github.com/rektide/luffect) can you express using ordinary [Zena](https://zena-lang.dev/)? The first experiment is a lookup that reports `busy` once and succeeds on retry.
+[Effect-TS/effect](https://github.com/Effect-TS/effect) is the reference for effna. [luffect](https://github.com/rektide/luffect) got us interested and gives us a useful second implementation to compare. The question here is which promises of Effect we can give a programmer using ordinary [Zena](https://zena-lang.dev/).
+
+Start with [`Effect<A, E, R>`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L141): a program describes what it produces (`A`), what can predictably go wrong (`E`), and what services it needs (`R`). The payoff comes when *independently written* steps fit together. For example, linking account lookup to notice delivery with [`flatMap`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L2154-L2162) keeps both steps' possible failures and service requirements in the result type. Delivery runs only if lookup succeeds. [`provideService`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L6802-L6816) lets the caller supply one of those requirements without changing either step.
+
+Build out from that program: first compose steps and replace services in a test; then recover from one named failure while letting the others reach the caller; then share a dependency between consumers. Resource safety is one part of that picture: a shared service may own a file or connection that must remain usable until its consumers finish. Each experiment should show what the application can do as a result, and where the Zena version falls short of the upstream contract.
+
+## First probe: a fresh attempt after an expected failure
+
+The first lookup reports `busy` once and succeeds on retry.
 
 [The example](examples/retry.zena) uses `Op<Result<A, E>>`: a function you can call to start a fresh attempt, returning a future whose value is either a success or an expected error. The distinction matters for retry. Zena's `zena:task` retry catches exceptions; to it, a returned `(false, 'busy')` is an ordinary completed value. Our `retryOnce` inspects that value instead. It installs no exception or cancellation handler.
 

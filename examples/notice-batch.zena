@@ -1,38 +1,53 @@
 import {Result} from 'zena:core';
-import {Effect} from 'rektide:effna/effect';
+import {Effect, sync} from 'rektide:effna/effect';
 import {partition} from 'rektide:effna/collection';
-import {Problem, Services, optionalNotice} from './notice-app.zena';
+import {Problem, Receipt, Services, optionalNotice} from './notice-app.zena';
 
 type Directory = (account: String) => Services;
 
-export async function main(): Future<void> {
+class DeliveryRun {
   var attempts = '';
-  let servicesFor = (account: String): Services => {
+
+  servicesFor(account: String): Services {
     let lookup = async (): Future<Result<String, Problem>> => {
       if (account == 'absent') { return (false, Problem.MissingAccount); }
       return (true, account);
     };
-    let deliver = async (address: String): Future<Result<i32, Problem>> => {
-      attempts += address + ';';
+    let deliver = async (address: String): Future<Result<Receipt, Problem>> => {
+      this.attempts += address + ';';
       if (address == 'full') { return (false, Problem.MailboxFull); }
       if (address == 'broken') { throw new Error('broken mailer'); }
-      return (true, 1);
+      return (true, {accepted: [address]});
     };
     return {lookup, deliver};
-  };
+  }
+}
+
+async function startRun(open: Effect<DeliveryRun, Problem, null>): Future<DeliveryRun> {
+  let result = await open(null);
+  if (let (true, run) = result) { return run; }
+  throw new Error('opening an in-memory delivery run cannot return a typed failure');
+}
+
+export async function main(): Future<void> {
+  let open = sync<DeliveryRun, Problem, null>(() => new DeliveryRun());
   let send = optionalNotice();
   let forAccount = (account: String): Effect<i32, Problem, Directory> =>
     (directory: Directory) => send(directory(account));
   let batch = partition<String, i32, Problem, Directory>(['full', 'absent', 'ada'], forAccount);
-  let report = await batch(servicesFor);
+  let first = await startRun(open);
+  let report = await batch((account: String) => first.servicesFor(account));
   if (report.passes.length != 2 || report.passes[0] != 0 || report.passes[1] != 1 ||
-    report.fails.length != 1 || report.fails[0] != Problem.MailboxFull || attempts != 'full;ada;') {
+    report.fails.length != 1 || report.fails[0] != Problem.MailboxFull || first.attempts != 'full;ada;') {
     throw new Error('incomplete or misclassified batch');
   }
-  attempts = '';
+  let second = await startRun(open);
+  if (second.attempts != '') { throw new Error('batch reused the first attempt log'); }
   var defect = '';
-  try { await partition<String, i32, Problem, Directory>(['broken', 'ada'], forAccount)(servicesFor); }
+  let brokenBatch = partition<String, i32, Problem, Directory>(['broken', 'ada'], forAccount);
+  try { await brokenBatch((account: String) => second.servicesFor(account)); }
   catch (e) { defect = e.message; }
-  if (defect != 'broken mailer' || attempts != 'broken;') { throw new Error('batch swallowed a defect'); }
+  if (defect != 'broken mailer' || second.attempts != 'broken;') { throw new Error('batch swallowed a defect'); }
+  if (first.attempts != 'full;ada;') { throw new Error('second batch modified the first attempt log'); }
   console.log('batch: full mailbox recorded, missing account skipped, Ada still received one; a broken mailer stopped the batch');
 }

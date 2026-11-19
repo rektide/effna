@@ -1,16 +1,16 @@
 import {Result} from 'zena:core';
-import {Problem, sendNotice} from './notice-app.zena';
+import {Problem, Receipt, sendNotice} from './notice-app.zena';
 
 export async function main(): Future<void> {
   let program = sendNotice();
   var sent = '';
-  let deliver = async (address: String): Future<Result<i32, Problem>> => {
+  let deliver = async (address: String): Future<Result<Receipt, Problem>> => {
     sent += address;
-    return (true, 1);
+    return (true, {accepted: [address]});
   };
   let absent = async (): Future<Result<String, Problem>> => (false, Problem.MissingAccount);
   let ada = async (): Future<Result<String, Problem>> => (true, 'ada@example.org');
-  let full = async (address: String): Future<Result<i32, Problem>> => (false, Problem.MailboxFull);
+  let full = async (address: String): Future<Result<Receipt, Problem>> => (false, Problem.MailboxFull);
 
   let missing = await program({lookup: absent, deliver});
   if (let (false, reason) = missing) {

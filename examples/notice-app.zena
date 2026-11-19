@@ -1,20 +1,22 @@
 import {Result} from 'zena:core';
 
-import {Effect, flatMap, catchIf, succeed} from 'rektide:effna/effect';
+import {Effect, flatMap, map, catchIf, succeed} from 'rektide:effna/effect';
 
 export enum Problem { MissingAccount, MailboxFull }
+export type Receipt = { accepted: Array<String> };
 export type Services = {
   lookup: () => Future<Result<String, Problem>>,
-  deliver: (address: String) => Future<Result<i32, Problem>>,
+  deliver: (address: String) => Future<Result<Receipt, Problem>>,
 };
 
 function recipient(env: Services): Future<Result<String, Problem>> { return env.lookup(); }
-function notice(address: String): Effect<i32, Problem, Services> {
+function notice(address: String): Effect<Receipt, Problem, Services> {
   return (env: Services) => env.deliver(address);
 }
 
 export function sendNotice(): Effect<i32, Problem, Services> {
-  return flatMap<String, i32, Problem, Services>(recipient, notice);
+  let delivery = flatMap<String, Receipt, Problem, Services>(recipient, notice);
+  return map<Receipt, i32, Problem, Services>(delivery, (receipt: Receipt) => receipt.accepted.length);
 }
 
 // An absent account is an acceptable no-op for an optional notice.

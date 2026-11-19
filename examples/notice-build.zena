@@ -1,11 +1,11 @@
 import {Result} from 'zena:core';
-import {Problem, sendNotice} from './notice-app.zena';
+import {Problem, Receipt, sendNotice} from './notice-app.zena';
 
 class Mailer {
   var outbox = '';
-  async deliver(address: String): Future<Result<i32, Problem>> {
+  async deliver(address: String): Future<Result<Receipt, Problem>> {
     this.outbox += address + ';';
-    return (true, 1);
+    return (true, {accepted: [address]});
   }
 }
 

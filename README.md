@@ -7,11 +7,16 @@ status: exploratory
 generated:
   by: model:openai/gpt-6.2-astra
   at: 2026-11-19
+updated:
+  by: model:openai/gpt-6.2-sol#high
+  at: 2026-11-19
 sources:
+  - resource: "opencode://ses_e0c627795ffeN2NF3gUOWzDCqQ"
+    title: Adopted sync and map in the notice examples and verified the public package from a separate consumer
   - resource: opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0
     title: Established the Effect reference, packaged the public API, and adopted it in the batch sender
   - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts
-    title: Canonical Effect 4.1.4 value, composition, service provision, and recovery contracts
+    title: Canonical Effect 4.1.4 value, composition, service provision, and recovery contracts, including sync and map
   - resource: opencode://ses_e0d53c92effelIFqG5vmYQwfNm
     title: Interrupted a retry parked on a test clock
   - resource: opencode://ses_e0d516499ffecj7galKB4BNdFs
@@ -28,18 +33,21 @@ sources:
 
 # effna
 
-`rektide:effna` is a local Zena package. Its [effect library](src/effect.zena) supplies `Effect<A,E,R>`, `succeed`, `fail`, `flatMap`, `catchIf`, and `retryOnce`. Its [collection library](src/collection.zena) supplies `partition`, which runs a batch sequentially and reports successes and expected failures separately. The [notice sender](examples/notice-app.zena) uses the public API to express its delivery policy:
+`rektide:effna` is a local Zena package. Its [effect library](src/effect.zena) supplies `Effect<A,E,R>`, `succeed`, `fail`, `sync`, `map`, `flatMap`, `catchIf`, and `retryOnce`. Its [collection library](src/collection.zena) supplies `partition`, which runs a batch sequentially and reports successes and expected failures separately. The [notice sender](examples/notice-app.zena) looks up an address, delivers a notice, and turns the mailer's receipt into a count:
 
 ```zena
-import {Effect, flatMap} from 'rektide:effna/effect';
+import {Effect, flatMap, map} from 'rektide:effna/effect';
 
 // recipient reads the address from the supplied services; notice delivers to it.
 export function sendNotice(): Effect<i32, Problem, Services> {
-  return flatMap<String, i32, Problem, Services>(recipient, notice);
+  let delivery = flatMap<String, Receipt, Problem, Services>(recipient, notice);
+  return map<Receipt, i32, Problem, Services>(delivery, (receipt: Receipt) => receipt.accepted.length);
 }
 ```
 
-Call `await sendNotice()(services)` to start a run. With Zena `0.0.2-preview.1`, try `zena test` and `zena run examples/notice-batch.zena` from the repository root. The [examples package manifest](examples/zena-package.json) shows the local path dependency; no registry install is needed in this workspace.
+Call `await sendNotice()(services)` to start a run. `map<A,B,E,R>(effect, f)` changes only the success value, leaving the typed failure and service requirements alone. The [batch example](examples/notice-batch.zena) uses `sync<A,E,R>(thunk)` to open a fresh delivery run with its own attempt log. `sync` calls the thunk once each time the effect runs, not at construction. A thrown thunk or mapper error is a native exception, not a typed failure.
+
+With Zena `0.0.2-preview.1`, run `zena test` from the repository root and `zena run notice-batch.zena` from `examples/`. The [examples package manifest](examples/zena-package.json) shows the local path dependency; no registry install is needed in this workspace.
 
 [Effect-TS/effect](https://github.com/Effect-TS/effect) is the reference for effna. [luffect](https://github.com/rektide/luffect) got us interested and gives us a useful second implementation to compare. The question here is which promises of Effect we can give a programmer using ordinary [Zena](https://zena-lang.dev/).
 

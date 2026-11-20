@@ -1,0 +1,12 @@
+import {succeed, TimeoutError} from 'rektide:effna';
+import {map, TimeoutError as SubpathTimeoutError} from 'rektide:effna/effect';
+
+export async function main(): Future<void> {
+  let fault = new TimeoutError(1);
+  let p = map<TimeoutError, SubpathTimeoutError, String, null>(
+    succeed<TimeoutError, String, null>(fault), (value: TimeoutError): SubpathTimeoutError => value);
+  if (let (true, value) = await p(null)) {
+    if (value == fault) { console.log('standalone package: main and effect subpath share type identity'); return; }
+  }
+  throw new Error('package imports did not preserve the value');
+}

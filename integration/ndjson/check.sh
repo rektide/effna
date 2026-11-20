@@ -20,6 +20,18 @@ cp -R "$here" "$scratch/integration/ndjson"
 cp -R "$root/packages/effna/src" "$root/packages/effna/zena-package.json" "$scratch/packages/effna/"
 cd "$scratch/integration/ndjson"
 
+"$zena" run --no-cache package-imports.zena > "$scratch/imports.log"
+grep -Fx 'standalone package: main and effect subpath share type identity' "$scratch/imports.log"
+cat > private-import.zena <<'EOF'
+import {fork} from 'rektide:effna/internal/kernel';
+export function main(): void {}
+EOF
+if "$zena" run --no-cache private-import.zena > "$scratch/private-import.log" 2>&1; then
+  echo 'The private kernel resolved as a package subpath' >&2
+  exit 1
+fi
+grep -F "Library not found: 'rektide:effna/internal/kernel'" "$scratch/private-import.log"
+
 trace() {
   log=$1
   shift

@@ -1,0 +1,39 @@
+name: Check Effna workspace
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ZENA: conformance/.deps/zena/zena
+      EFFECT_CHECKOUT: conformance/.deps/effect
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install official Zena preview and pinned Effect source
+        run: |
+          mkdir -p conformance/.deps/zena
+          asset=zena-v0.0.2-preview.1-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL "https://github.com/elematic/zena/releases/download/v0.0.2-preview.1/$asset" -o "conformance/.deps/$asset"
+          printf '90af3ae232d8d864665d51dc5afc4453447ffe48e4b77e71d39f2351e18ad430  conformance/.deps/%s\n' "$asset" | sha256sum -c -
+          tar -xzf "conformance/.deps/$asset" -C conformance/.deps/zena
+          "$ZENA" --version
+          git init "$EFFECT_CHECKOUT"
+          git -C "$EFFECT_CHECKOUT" fetch --depth=1 https://github.com/Effect-TS/effect.git 82904fe2d693f175e1cad7e0d755d6538ae8490a
+          git -C "$EFFECT_CHECKOUT" checkout --detach FETCH_HEAD
+      - name: Run workspace tests and private kernel negative controls
+        run: |
+          "$ZENA" test --force -v
+          node packages/effna/typetest/kernel-negative.ts
+      - name: Compare public behavior with pinned Effect
+        run: node conformance/run.ts
+      - name: Run the isolated NDJSON consumer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y strace
+          integration/ndjson/check.sh

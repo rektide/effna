@@ -1,9 +1,12 @@
 import {suite, test} from 'zena:test';
-import {equalText} from 'zena:assert';
-import {TaskGroup} from 'zena:async';
+import {equal, equalText} from 'zena:assert';
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {Result} from 'zena:core';
-import {Effect, catchIf} from 'rektide:effna/effect';
+import {Effect, catchIf, retry, retryOnce} from 'rektide:effna/effect';
+import {Defect, Interrupted, awaitExit} from 'rektide:effna/exit';
+import {recurs} from 'rektide:effna/schedule';
 import {expectSuccess, expectFailure} from './support/result.zena';
+import {SettlementGate, expectSettlement} from './support/settlement.zena';
 
 type Answer = Result<String, String>;
 
@@ -47,6 +50,35 @@ async function observe(run: Future<Answer>): Future<String> {
   });
   await observer.join();
   return channel;
+}
+
+async function checkRetrySettlement(scheduled: boolean): Future<void> {
+  let owner = new TaskGroup();
+  let first = new Completer<void>();
+  let gate = new SettlementGate();
+  var attempts = 0;
+  var lastUses = 0;
+  let program = async (env: String): Future<Answer> => {
+    equalText(env, 'cache7');
+    attempts += 1;
+    if (attempts == 1) { await first.future; }
+    else {
+      let holding = gate.hold(() => { lastUses += 1; });
+      shielded { await holding; }
+    }
+    return (false, 'stale');
+  };
+  let run = owner.spawn((): Future<Answer> => {
+    if (scheduled) { return retry<String, String, String>(program, recurs(1))('cache7'); }
+    return retryOnce<String, String, String>(program)('cache7');
+  });
+  equal(attempts, 1);
+  drainMicrotasks();
+  equal(gate.entered.future.isCompleted, false);
+  first.complete();
+  await expectSettlement<String, String>(owner, run, gate, () => 0);
+  equal(attempts, 2);
+  equal(lastUses, 1);
 }
 
 export let tests = suite('Effect.catchIf', () => {
@@ -119,5 +151,81 @@ export let tests = suite('Effect.catchIf', () => {
     let channel = await observe(run('cache7'));
     equalText(channel, 'threw:handler-boom');
     equalText(trace, 'predicate:stale;handler:stale;');
+  });
+
+  test('holds source cleanup without consulting recovery on native interruption', async (): Future<void> => {
+    let gate = new SettlementGate();
+    var selections = 0;
+    var handlers = 0;
+    var lastUses = 0;
+    let run = catchIf<String, String, String>(async (_: String): Future<Answer> => {
+      let holding = gate.hold(() => { lastUses += 1; });
+      shielded { await holding; }
+      return (false, 'stale');
+    }, (_: String) => { selections += 1; return true; }, (_: String): Effect<String, String, String> => {
+      handlers += 1;
+      throw new Error('unexpected fallback');
+    });
+    let owner = new TaskGroup();
+    let raw = owner.spawn(() => run('cache7'));
+    await expectSettlement<String, String>(owner, raw, gate, () => 0);
+    equal(selections, 0);
+    equal(handlers, 0);
+    equal(lastUses, 1);
+  });
+
+  test('retryOnce holds the interrupted second attempt after a suspended first refusal', () => checkRetrySettlement(false));
+  test('scheduled retry already holds the same second attempt', () => checkRetrySettlement(true));
+
+  test('cancellation before a late typed failure does not consult the predicate', async (): Future<void> => {
+    let allowFailure = new Completer<void>();
+    var returned = false;
+    var selections = 0;
+    let run = catchIf<String, String, String>(async (_: String): Future<Answer> => {
+      shielded {
+        await allowFailure.future;
+        returned = true;
+        return (false, 'stale');
+      }
+    }, (_: String) => { selections += 1; return true; }, (_: String): Effect<String, String, String> => {
+      throw new Error('unexpected fallback');
+    });
+    let owner = new TaskGroup();
+    let raw = owner.spawn(() => run('cache7'));
+    let observer = awaitExit<String, String>(raw);
+    owner.cancel();
+    drainMicrotasks();
+    let settled = raw.isCompleted;
+    allowFailure.complete();
+    let outcome = await observer;
+    await owner.join();
+    equal(settled, false);
+    equal(returned, true);
+    equal(selections, 0);
+    equal(outcome is Interrupted, true);
+  });
+
+  test('source and matched fallback invoke eagerly and reject with the original synchronous throw', async (): Future<void> => {
+    for (let fallback in [false, true]) {
+      let fault = new Error('call failed at start');
+      var trace = '';
+      let run = catchIf<String, String, String>((env: String): Future<Answer> => {
+        trace += 'source:' + env + ';';
+        if (!fallback) { throw fault; }
+        return Future.of<Answer>((false, 'stale'));
+      }, (reason: String) => {
+        trace += 'predicate:' + reason + ';';
+        return true;
+      }, (reason: String): Effect<String, String, String> => {
+        trace += 'factory:' + reason + ';';
+        return (env: String): Future<Answer> => { trace += 'fallback:' + env + ';'; throw fault; };
+      });
+      equalText(trace, '');
+      let raw = run('cache7'); // Neither throw escapes the native Future boundary.
+      equalText(trace, 'source:cache7;');
+      let outcome = await awaitExit<String, String>(raw);
+      equalText(trace, if (fallback) 'source:cache7;predicate:stale;factory:stale;fallback:cache7;' else 'source:cache7;');
+      equal(outcome is Defect && outcome.error == fault, true);
+    }
   });
 });

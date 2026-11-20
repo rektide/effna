@@ -109,9 +109,19 @@ async function rejectRun<A, E>(error: Error): Future<Result<A, E>> { throw error
 export function catchIf<A, E, R>(program: Effect<A, E, R>, predicate: (e: E) => boolean,
   handler: (e: E) => Effect<A, E, R>): Effect<A, E, R> {
   return async (env: R): Future<Result<A, E>> => {
-    let result = await program(env);
+    let running = program(env);
+    let result = try { await running } finally {
+      for (var pending = !running.isCompleted; pending; pending = false) shielded { await running; }
+    };
     if (let (false, error) = result) {
-      if (predicate(error)) { return await handler(error)(env); }
+      checkCancellation();
+      if (predicate(error)) {
+        checkCancellation();
+        let fallback = handler(error)(env);
+        try { return await fallback; } finally {
+          for (var pending = !fallback.isCompleted; pending; pending = false) shielded { await fallback; }
+        }
+      }
     }
     return result;
   };

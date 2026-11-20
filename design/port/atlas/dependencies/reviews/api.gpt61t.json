@@ -1,0 +1,26 @@
+{
+  "effna-api-declare": {
+    "trace": "HttpApiSchema.status annotates each error schema with its status. The builder derives parameter, query, header and payload decoders, runs them before invoking the non-raw business handler, and builds an encoder union of declared error schemas. Each response transformation selects its own annotated error status and constructs the response with that status. Preserve separate schemas and status annotations rather than flattening errors into one generic status.",
+    "evidence": ["packages/effect/src/http-api/HttpApiSchema.ts#L143-L160", "packages/effect/src/http-api/HttpApiBuilder.ts#L945-L969", "packages/effect/src/http-api/HttpApiBuilder.ts#L972-L995", "packages/effect/src/http-api/HttpApiBuilder.ts#L1014-L1023", "packages/effect/src/http-api/HttpApiBuilder.ts#L1051-L1058", "packages/effect/src/http-api/HttpApiBuilder.ts#L1406-L1415", "packages/effect/src/http-api/HttpApiBuilder.ts#L1453-L1468", "packages/effect/src/http-api/HttpApiBuilder.ts#L1513-L1529"],
+    "requires": {"effna-api-execute": "The acceptance includes actual input rejection before handling and status-bearing error responses, which the builder's endpoint execution performs."},
+    "boundary": "Declaration itself is independent of execution, but its acceptance is not. Raw handlers bypass payload decoding, and middleware runs around the decode/handler effect; do not infer that malformed inputs bypass middleware."
+  },
+  "effna-api-execute": {
+    "trace": "HttpApiTest.groups constructs a router-backed handler, then creates an in-memory HttpClient whose requests are converted to server requests in child scopes and whose server responses become client responses. HttpApiClient derives per-status success and error decoders; a declared error response is decoded and then failed as the typed error, while an undeclared status uses fallback. Preserve the same endpoint status/schema mapping at both sides and scope ownership of any streamed response.",
+    "evidence": ["packages/effect/src/http-api/HttpApiTest.ts#L113-L144", "packages/effect/src/http-api/HttpApiClient.ts#L1050-L1085", "packages/effect/src/http-api/HttpApiClient.ts#L1088-L1109", "packages/effect/src/http-api/HttpApiClient.ts#L1125-L1129", "packages/effect/src/http-api/HttpApiBuilder.ts#L1406-L1414"],
+    "requires": {},
+    "boundary": "A shared endpoint descriptor, status-dispatched codec and local request/response bridge are the smaller foundation. The full effna-api-declare acceptance also tests malformed input and multiple distinct errors, not necessary for the stated one-error round trip; avoid a circular coarse edge."
+  },
+  "effna-api-security": {
+    "trace": "The builder applies each endpoint middleware around its handler effect. For security middleware it derives credential decoders, then passes the decoded credential and wrapped handler to the configured service; an authenticating service can reject without evaluating the handler or provide an authenticated context before evaluating it. Preserve credential extraction, authorization-before-handler and service scoping.",
+    "evidence": ["packages/effect/src/http-api/HttpApiBuilder.ts#L568-L602", "packages/effect/src/http-api/HttpApiBuilder.ts#L972-L976", "packages/effect/src/http-api/HttpApiBuilder.ts#L1089-L1103", "packages/effect/src/http-api/HttpApiBuilder.ts#L1120-L1151"],
+    "requires": {},
+    "boundary": "Credential extraction alone is not authentication: missing bearer or API-key input becomes an empty redacted credential, and the user-provided middleware must reject it. A direct middleware/handler test suffices without the full generated-client effna-api-execute behavior."
+  },
+  "effna-api-openapi": {
+    "trace": "OpenApi.fromApi builds a document by visiting groups and endpoints. For each endpoint it creates an operation, translates route parameters and assigns that operation at its path and method; security middleware registers named schemes and combines stacked middleware as AND with alternatives within each as OR. Collected schema ASTs are converted together into a representation and OpenAPI JSON Schema multi-document, then definitions are installed as components. Preserve operation-local security and shared reference targets.",
+    "evidence": ["packages/effect/src/http-api/OpenApi.ts#L312-L326", "packages/effect/src/http-api/OpenApi.ts#L342-L373", "packages/effect/src/http-api/OpenApi.ts#L421-L438", "packages/effect/src/http-api/OpenApi.ts#L547-L575", "packages/effect/src/http-api/OpenApi.ts#L643-L655", "packages/effect/src/http-api/OpenApi.ts#L717-L761"],
+    "requires": {},
+    "boundary": "Static endpoint, schema and security descriptors plus JSON Schema reference allocation suffice. Actual auth enforcement (effna-api-security), handler dispatch (effna-api-execute), and recursive validation rebuild (effna-schema-represent) exceed this documentation acceptance."
+  }
+}

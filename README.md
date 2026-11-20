@@ -51,6 +51,14 @@ See the [development roadmap](ROADMAP.md) for the supported-core target, cross-l
 
 **Check what a caller can rely on during shutdown:** the [paired tests](conformance/README.md) show where to find a body failure or interruption alongside a cleanup defect. The [NDJSON checker](doc/consumer/ndjson.md) traces a real descriptor closing before its caller reports. The [Zebra trial](doc/consumer/zebra.md) applies Effna in a scratch checkout of a maintained build tool and traces its service subprocesses; it is a local integration, not an upstream dependency.
 
+### Which lifetime does my application need?
+
+| If you need to… | Start here | What the caller can rely on |
+| --- | --- | --- |
+| Hold an open file for one operation | [`provideScoped`](doc/scope.md#open-use-close) | The actual scoped future waits for release on success, failure, or cancellation. |
+| Tell a bad input from a failed close | [Inspect the scoped outcome](doc/scope.md#what-the-caller-observes) | A release defect preserves the returned body result in `ScopeCleanupError`. If the body was interrupted, read its run-local fault array after observing the worker. |
+| Keep a service open across independent requests | [`startIn` and `Application.dispose`](doc/application.md) | Late calls get `AdmissionClosed`. External disposal waits for admitted work to finish cleanup before releasing the service. |
+
 Two examples exercise the library across modules: [share an owned mailer between senders](examples/notice-build.zena) with `provideScoped`, or [retry a refused delivery on a virtual clock](examples/notice-retry.zena). The [application guide](doc/effect-path.md) explains where to place retry when an attempt owns a connection.
 
 `rektide:effna` is a local Zena package. Its [effect library](packages/effna/src/effect.zena) supplies `Effect<A,E,R>`, `succeed`, `fail`, `sync`, `map`, `flatMap`, `catchIf`, and `retryOnce`. Its [collection library](packages/effna/src/collection.zena) supplies `partition`, which runs a batch sequentially and reports successes and expected failures separately. Its [bounded queue](doc/queue.md) lets producers wait for room and receivers drain or stop explicitly. The [notice sender](examples/notice-app.zena) looks up an address, delivers a notice, and turns the mailer's receipt into a count:

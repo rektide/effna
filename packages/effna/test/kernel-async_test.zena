@@ -1,8 +1,8 @@
 import {Completer, TaskGroup, currentScope, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {AsyncBoundary, Effect, Exit, Fiber, Success, Failure, Interrupt, Die, die, succeed, sync,
-  suspend, flatMap, onExit, fromNative, fork, runSyncExit} from '../src/internal/kernel.zena';
+import {AsyncHandoff, Effect, Exit, Fiber, Success, Failure, Interrupt, Die, NativeDone, die, succeed, sync,
+  suspend, flatMap, onExit, fromCallback, fromNative, fork, runSyncAttempt} from '../src/internal/kernel.zena';
 
 type P<A> = Effect<A, String, null>;
 type X<A> = Exit<A, String>;
@@ -149,8 +149,10 @@ async function maskedBeforeFirstInterrupt(): Future<void> {
       check(resume((true, null)), 'masked leaf rejected its only resume');
       done.complete();
     }));
-  let fiber = fork(p, null, 16);
-  await closing.future;
+  let attempt = runSyncAttempt(p, null, 16);
+  if (!(attempt is AsyncHandoff<String, String>)) { throw new Error('masked release did not hand off'); }
+  let fiber = attempt.fiber;
+  check(closing.future.isCompleted, 'masked release did not register before handoff');
   fiber.interrupt();
   await turn();
   check(!fiber.isDone && !done.future.isCompleted, 'first interrupt bypassed the mask');
@@ -167,9 +169,6 @@ async function nativeReuse(): Future<void> {
     if (starts == 1) { await gate.future; }
     check(resume((true, 'ok')) && !resume((false, 'duplicate')), 'resume was not one-shot');
   });
-  var rejected = false;
-  try { runSyncExit(p, null); } catch (error) { rejected = error is AsyncBoundary; }
-  check(rejected && starts == 0, 'sync runner started a native leaf');
   let a = fork(p, null, 16);
   let b = fork(p, null, 16);
   let bExit = await b.awaitExit();
@@ -177,7 +176,32 @@ async function nativeReuse(): Future<void> {
   gate.complete();
   let aExit = await a.awaitExit();
   check(aExit is Success<String> && aExit.value == 'ok', 'late normal resume');
-  console.log('native leaf reused concurrently; inline and later first resume accepted; sync rejected without starting');
+  console.log('native leaf reused concurrently; inline and later first resume accepted');
+}
+
+async function settlementChannels(): Future<void> {
+  let missing = runSyncAttempt(fromCallback<String, String, null>((_: null, _resume: Resume) => new NativeDone()), null);
+  if (missing is AsyncHandoff<String, String>) {
+    await missing.fiber.awaitExit();
+    throw new Error('inline completion took a queue turn');
+  }
+  let missingExit = missing.exit;
+  check(missingExit is Failure<String> && missingExit.cause.length == 1 && missingExit.cause.reason(0) is Die,
+    'successful registration without an offer must be a defect');
+
+  let broken = new Error('native failed after offer');
+  let p = fromNative<String, String, null>((_: null, resume: Resume): Future<void> => {
+    check(resume((true, 'offered')), 'expected the first offer to win');
+    let failed = new Completer<void>();
+    failed.fail(broken);
+    return failed.future;
+  });
+  let attempt = runSyncAttempt(p, null);
+  if (!(attempt is AsyncHandoff<String, String>)) { throw new Error('opaque future bypassed observation'); }
+  let exit = await attempt.fiber.awaitExit();
+  if (!(exit is Failure<String>)) { throw new Error('published the offer instead of the future defect'); }
+  let reason = exit.cause.reason(0);
+  check(reason is Die && reason.error == broken, 'lost the original native defect');
 }
 
 async function budgetPeer(): Future<void> {
@@ -195,6 +219,7 @@ async function budgetPeer(): Future<void> {
 
 export let tests = suite('private kernel: owned waits and unwind', () => {
   test('reuses native registration with one-shot inline and later offers', () => nativeReuse());
+  test('inline settlement requires an offer, and a future defect takes precedence over an offer', () => settlementChannels());
   test('a peer runs before an async pure fiber with a small budget completes', () => budgetPeer());
   test('an interrupt first requested during release waits for mask restoration', () => maskedBeforeFirstInterrupt());
   test('owned drain and a returned cleanup defect preserve Interrupt,Die(close)', () => interruptWhileParked(false));

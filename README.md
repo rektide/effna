@@ -12,7 +12,7 @@ updated:
   at: 2026-11-20
 sources:
   - resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu"
-    title: Relocated the core into a Zena workspace and verified package discovery and standalone imports
+    title: Relocated the core into a Zena workspace, verified standalone imports, and fixed private runner handoff
   - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
     title: Added the managed application entry point and tested shutdown before disconnect
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
@@ -65,7 +65,7 @@ With [Zena 0.0.2-preview.1](conformance/README.md#one-time-setup), run `zena tes
 
 The [root manifest](zena-package.json) lists workspace members and delegates `test` to the core and examples. It is not the library. The [core manifest](packages/effna/zena-package.json) defines `rektide:effna`, its `effect` entry and lowercase public subpaths, the sources to ship, and the package-local test target. Examples, [conformance](conformance/README.md), and the [NDJSON checker](doc/consumer/ndjson.md) import the same public package by name. Point a consumer's `dependencies` path at `packages/effna`, relative to that consumer's own manifest (see the [examples manifest](examples/zena-package.json)); there is no registry install or root source tree.
 
-The [private interpreter](packages/effna/src/internal/kernel.zena) is exercised by package-local tests, not by the callable public API. It is not exported. Its sync runner does not yet preserve an acquired resource's release frame on asynchronous suspension; see the [migration review](design/execution/migration0.gpt62a.md#a-blocker-found-in-review-the-sync-runner-loses-ownership) and [builder's note](design/execution/slice/kernel-builder0.gpt62s.md).
+The [private interpreter](packages/effna/src/internal/kernel.zena) is exercised by package-local tests, not by the callable public API. Its sync attempt returns either an inline exit or a live fiber that retains the same run and its release frames. The fiber's owner must await it, or interrupt and await it to drain. See the [handoff contract and limits](design/execution/slice/kernel-builder0.gpt62s.md#sync-attempt-and-live-handoff).
 
 [Effect-TS/effect](https://github.com/Effect-TS/effect) is the reference for effna. [luffect](https://github.com/rektide/luffect) got us interested and gives us a useful second implementation to compare. The question here is which promises of Effect we can give a programmer using ordinary [Zena](https://zena-lang.dev/).
 

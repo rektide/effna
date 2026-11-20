@@ -1,0 +1,169 @@
+import {Completer, currentScope, scheduleMicrotask} from 'zena:async';
+import {Result, Unmanaged, adopt, disown} from 'zena:core';
+import {Descriptor, DescriptorFlags, resolvePreopen} from 'zena:fs';
+import {suite, test} from 'zena:test';
+import {AsyncHandoff, Die, Effect, Failure, Interrupt, Success, NativeDone, NativeRegistration, NativeWait,
+  flatMap, fromCallback, fromNative, onExit, runSyncAttempt, sync} from '../src/internal/kernel.zena';
+
+type Resume = (answer: Result<String, String>) => boolean;
+enum Mode { Inline, Delayed, Interrupted }
+
+function check(ok: boolean, message: String): void {
+  if (!ok) { console.log('FAIL ' + message); throw new Error(message); }
+}
+
+function turn(): Future<void> {
+  let next = new Completer<void>();
+  scheduleMicrotask(() => { next.complete(); });
+  return next.future;
+}
+
+final class Fixture {
+  var #available: Unmanaged<Descriptor>? = null;
+  var file: Unmanaged<Descriptor>? = null;
+  var acquisitions = 0;
+  var registrations = 0;
+  var releases = 0;
+  var resume: Resume? = null;
+  bodyGate = new Completer<void>();
+  drainEntered = new Completer<void>();
+  drainGate = new Completer<void>();
+  releaseEntered = new Completer<void>();
+  releaseGate = new Completer<void>();
+  broken = new Error('close');
+
+  // WASI open itself suspends in preview. Stage the real descriptor so the
+  // program can acquire its exclusive ownership in the synchronous prefix.
+  async prepare(): Future<void> {
+    let (base, rel) = resolvePreopen('zena-package.json');
+    let file = await base.openAt(rel, DescriptorFlags.Read);
+    this.#available = disown(file);
+  }
+
+  offer(value: String): boolean {
+    let resume = this.resume;
+    if (resume == null) { throw new Error('body not registered'); }
+    return resume((true, value));
+  }
+
+  close(): void {
+    let file = this.file;
+    if (file == null) { throw new Error('double close or absent acquisition'); }
+    this.file = null;
+    let owner = adopt(file);
+    this.releases += 1;
+  }
+
+  program(mode: Mode): Effect<String, String, null> {
+    let acquire = sync<null, String, null>((_: null): null => {
+      let file = this.#available;
+      if (file == null) { throw new Error('descriptor already acquired'); }
+      this.#available = null;
+      this.acquisitions += 1;
+      this.file = file;
+      return null;
+    });
+    let body = fromCallback<String, String, null>((_: null, resume: Resume): NativeRegistration => {
+      this.registrations += 1;
+      this.resume = resume;
+      let file = this.file;
+      if (file == null) { throw new Error('body started without an open file'); }
+      if (mode == Mode.Inline) {
+        check(this.offer('inline') && !this.offer('duplicate'), 'duplicate inline offer won');
+        return new NativeDone();
+      } else if (mode == Mode.Delayed) {
+        return new NativeWait(this.useAfterGate(file));
+      } else {
+        return new NativeWait(this.useUntilCancelled());
+      }
+    });
+    return onExit(flatMap<null, String, String, null>(acquire, (_: null) => body), (_) => {
+      if (mode != Mode.Interrupted) {
+        return sync<null, String, null>((_: null): null => { this.close(); return null; });
+      }
+      return fromNative<null, String, null>(async (_: null, _resume: (answer: Result<null, String>) => boolean): Future<void> => {
+        this.releaseEntered.complete();
+        await this.releaseGate.future;
+        check(!currentScope().isCancelled, 'interruption reached masked release');
+        this.close();
+        throw this.broken;
+      });
+    });
+  }
+
+  async useAfterGate(file: Unmanaged<Descriptor>): Future<void> {
+    await this.bodyGate.future;
+    check((await file.readString()).contains('{'), 'real descriptor was not readable');
+  }
+
+  async useUntilCancelled(): Future<void> {
+    try { await this.bodyGate.future; } finally {
+      for (var once = true; once; once = false) shielded {
+        this.drainEntered.complete();
+        await this.drainGate.future;
+        check(this.file != null && this.releases == 0, 'resource closed before native drain');
+      }
+    }
+  }
+}
+
+async function inlineExit(): Future<void> {
+  let f = new Fixture();
+  await f.prepare();
+  let attempt = runSyncAttempt(f.program(Mode.Inline), null);
+  if (attempt is AsyncHandoff<String, String>) {
+    await attempt.fiber.awaitExit();
+    check(false, 'inline native settlement was misclassified as suspension');
+    return;
+  }
+  let exit = attempt.exit;
+  check(exit is Success<String> && exit.value == 'inline' && attempt.nativeWaits == 0, 'wrong inline exit');
+  check(f.acquisitions == 1 && f.registrations == 1 && f.releases == 1 && !f.offer('late'), 'inline acquire/register/close counts');
+  console.log('inline: acquired, registered, and closed once before return');
+}
+
+async function handedOff(interrupt: boolean): Future<void> {
+  let f = new Fixture();
+  await f.prepare();
+  let attempt = runSyncAttempt(f.program(if (interrupt) Mode.Interrupted else Mode.Delayed), null, 1);
+  if (!(attempt is AsyncHandoff<String, String>)) { throw new Error('suspension did not return an owner'); }
+  let fiber = attempt.fiber;
+  let observer = fiber.awaitExit();
+  check(f.acquisitions == 1 && f.registrations == 1 && f.releases == 0 && !observer.isCompleted, 'sync prefix did not hand off the registered run');
+  if (interrupt) {
+    fiber.interrupt();
+    check(!f.offer('late'), 'interrupt did not seal the ticket');
+    await f.drainEntered.future;
+    await turn();
+    check(!f.releaseEntered.future.isCompleted && !fiber.isDone && !observer.isCompleted, 'release or publication preceded body drain');
+    f.drainGate.complete();
+    await f.releaseEntered.future;
+    fiber.interrupt();
+    check(!f.offer('stale'), 'stale ticket reached cleanup');
+    await turn();
+    check(f.file != null && f.releases == 0 && !fiber.isDone && !observer.isCompleted, 'published before gated release');
+    f.releaseGate.complete();
+    let exit = await observer;
+    if (!(exit is Failure<String>)) { throw new Error('interrupted handoff became success'); }
+    check(exit.cause.length == 2 && exit.cause.reason(0) is Interrupt, 'interrupted handoff lost ordered causes');
+    let second = exit.cause.reason(1);
+    check(second is Die && second.error == f.broken, 'interrupted handoff lost close defect');
+  } else {
+    check(f.offer('delayed') && !f.offer('duplicate'), 'first delayed offer did not win once');
+    await turn();
+    check(f.file != null && f.releases == 0 && !fiber.isDone && !observer.isCompleted, 'offer is not native settlement');
+    f.bodyGate.complete();
+    let exit = await observer;
+    check(exit is Success<String> && exit.value == 'delayed', 'handoff lost delayed success');
+  }
+  check(fiber.isDone && f.acquisitions == 1 && f.registrations == 1 && f.releases == 1 && f.file == null &&
+    !f.offer('after-exit'), 'handoff replayed, leaked, or restarted after exit');
+  console.log(if (interrupt) 'interrupt: drained body, closed once, then published Interrupt,Die(close)'
+    else 'delayed: same run closed once after native settlement');
+}
+
+export let tests = suite('private sync attempt ownership', () => {
+  test('a real descriptor is closed inline with one acquisition and registration', () => inlineExit());
+  test('a delayed offer does not close the descriptor before native settlement', () => handedOff(false));
+  test('an interrupted handoff drains the native body and gated descriptor release', () => handedOff(true));
+});

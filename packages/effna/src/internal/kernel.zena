@@ -112,9 +112,19 @@ final class OnExit extends Node {
 }
 
 final class Native extends Node {
-  register: (env: anyref, park: Park) => Future<void>;
+  register: (env: anyref, park: Park) => NativeRegistration;
   new(this.register) : super();
 }
+
+// Preview.1 permits synchronous observation of a future's isCompleted bit,
+// but learning whether it succeeded, failed, or cancelled requires awaiting.
+// The inline case needs an explicit settlement, not a guessed Future result.
+export final class NativeDone {}
+export final class NativeWait {
+  work: Future<void>;
+  new(this.work);
+}
+export type NativeRegistration = NativeDone | NativeWait;
 
 final class RestoreExit {
   body: Outcome;
@@ -170,15 +180,21 @@ export function onExit<A, E, R>(p: Effect<A, E, R>, release: (exit: Exit<A, E>) 
   return new Effect<A, E, R>.[create](new OnExit(p.[raw](), (outcome: Outcome): Node => release(decode<A, E>(outcome)).[raw]()));
 }
 
-/** Call resume once before successful settlement. The returned future must
- * cover the actual native work and teardown, not just registration. */
-export function fromNative<A, E, R>(register: (env: R, resume: (answer: Result<A, E>) => boolean) => Future<void>): Effect<A, E, R> {
-  return new Effect<A, E, R>.[create](new Native((env: anyref, park: Park): Future<void> =>
+/** Offer once before successful settlement. Return NativeDone only when no
+ * work or teardown remains; otherwise NativeWait must cover all of it. */
+export function fromCallback<A, E, R>(register: (env: R, resume: (answer: Result<A, E>) => boolean) => NativeRegistration): Effect<A, E, R> {
+  return new Effect<A, E, R>.[create](new Native((env: anyref, park: Park): NativeRegistration =>
     register(unpack<R>(env), (answer: Result<A, E>): boolean => {
       if (let (true, value) = answer) { return park.offer(new Succeed(pack<A>(value))); }
       if (let (false, error) = answer) { return park.offer(failure(new FailedValue(pack<E>(error)))); }
       throw new Error('kernel: invalid native result');
     })));
+}
+
+/** Adapt a lazy future factory without assuming its settlement channel. */
+export function fromNative<A, E, R>(register: (env: R, resume: (answer: Result<A, E>) => boolean) => Future<void>): Effect<A, E, R> {
+  return fromCallback<A, E, R>((env: R, resume: (answer: Result<A, E>) => boolean): NativeRegistration =>
+    new NativeWait(register(env, resume)));
 }
 
 function combine(body: Outcome, release: Outcome): Outcome {
@@ -193,12 +209,27 @@ function combine(body: Outcome, release: Outcome): Outcome {
 // One register/drain pair owns this ticket and group. A stale callback can
 // address only its old ticket; it cannot change Run.node or wake the driver.
 final class Park {
-  group = new TaskGroup();
+  #group = new TaskGroup();
+  var #member: Future<void>? = null;
   var stopped: boolean = false;
   var #open: boolean = true;
   var #offered: Outcome? = null;
   var #fault: Die? = null;
   var #cancelled: boolean = false;
+
+  start(node: Native, env: anyref): void {
+    this.#member = this.#group.spawn(() => nativeMember(node, env, this));
+  }
+
+  // A group reports settlement via a queued watcher, even for a member
+  // that finished in its ramp. Inspect the sole member, not the join, to
+  // distinguish inline settlement from real suspension.
+  settled: boolean { get {
+    let member = this.#member;
+    return member != null && member.isCompleted;
+  } }
+
+  drain(): Future<void> { return this.#group.join(); }
 
   offer(outcome: Outcome): boolean {
     if (!this.#open) { return false; }
@@ -214,7 +245,7 @@ final class Park {
   stop(): void {
     this.seal();
     this.stopped = true;
-    this.group.cancel();
+    this.#group.cancel();
   }
 
   outcome(): Outcome {
@@ -236,9 +267,12 @@ async function nativeMember(node: Native, env: anyref, park: Park): Future<void>
     checkCancellation();
     // Call inside the owned group. Only the join of the already-started
     // member's work is shielded: cancelling an await alone would not drain it.
-    let running = node.register(env, park);
-    // The one-pass loop is the preview parser workaround inside try.
-    for (var once = true; once; once = false) shielded { await running; }
+    let registration = node.register(env, park);
+    if (registration is NativeWait) {
+      let running = registration.work;
+      // The one-pass loop is the preview parser workaround inside try.
+      for (var once = true; once; once = false) shielded { await running; }
+    }
   } cancel {
     park.cancelled();
   } catch (error) {
@@ -282,8 +316,8 @@ final class Run {
   enterPark(node: Native): Park {
     let park = new Park();
     this.parked = park;
-    this.nativeWaits += 1;
-    park.group.spawn(() => nativeMember(node, this.env, park));
+    park.start(node, this.env);
+    if (!park.settled) { this.nativeWaits += 1; }
     return park;
   }
 
@@ -357,23 +391,17 @@ export final class SyncExit<A, E> {
   new(this.exit, this.nativeWaits);
 }
 
-export final class AsyncBoundary extends Error {
-  new() : super('runSyncExit reached a native instruction');
+export final class AsyncHandoff<A, E> {
+  fiber: Fiber<A, E>;
+  new(this.fiber);
 }
+
+export type SyncAttempt<A, E> = SyncExit<A, E> | AsyncHandoff<A, E>;
 
 function completed(run: Run): Outcome {
   let done = run.done;
   if (done == null) { throw new Error('kernel: missing terminal outcome'); }
   return done;
-}
-
-export function runSyncExit<A, E, R>(p: Effect<A, E, R>, env: R): SyncExit<A, E> {
-  let run = new Run(p.[raw](), pack<R>(env));
-  while (run.done == null) {
-    if (run.node is Native) { throw new AsyncBoundary(); }
-    run.step();
-  }
-  return new SyncExit<A, E>(decode<A, E>(completed(run)), run.nativeWaits);
 }
 
 function nextTurn(): Future<void> {
@@ -382,23 +410,46 @@ function nextTurn(): Future<void> {
   return ready.future;
 }
 
-async function drive(run: Run, budget: i32): Future<void> {
+enum Boundary { Done, Runnable, Parked }
+
+// The same stepper runs before and after handoff. A budget of zero means
+// run until a real wait or a terminal exit, not until a turn limit.
+function driveUntilBoundary(run: Run, budget: i32): Boundary {
   var spent = 0;
   while (run.done == null) {
-    run.deliverInterrupt();
-    let node = run.node;
-    if (node is Native) {
-      let park = run.enterPark(node);
-      await park.group.join();
+    var ticket = run.parked;
+    if (ticket == null) {
+      run.deliverInterrupt();
+      let node = run.node;
+      if (node is Native) { ticket = run.enterPark(node); }
+      else { run.step(); }
+    }
+    let park = ticket;
+    if (park != null) {
+      if (!park.settled) { return Boundary.Parked; }
       run.leavePark(park);
-      spent = 0;
-    } else {
-      run.step();
+    }
+    if (budget > 0) {
       spent += 1;
-      if (spent == budget && run.done == null) {
-        await nextTurn();
-        spent = 0;
-      }
+      if (spent == budget && run.done == null) { return Boundary.Runnable; }
+    }
+  }
+  return Boundary.Done;
+}
+
+async function drive(run: Run, budget: i32, attemptSync: boolean): Future<void> {
+  var stepBudget = if (attemptSync) 0 else budget;
+  while (true) {
+    let boundary = driveUntilBoundary(run, stepBudget);
+    if (boundary == Boundary.Done) { return; }
+    if (boundary == Boundary.Runnable) { await nextTurn(); }
+    else {
+      let park = run.parked;
+      if (park == null) { throw new Error('kernel: missing park ticket'); }
+      // The controller's synchronous ramp ends here on a real wait. Its
+      // continuation keeps this Run and never registers this leaf again.
+      stepBudget = budget;
+      await park.drain();
     }
   }
 }
@@ -417,10 +468,26 @@ export final class Fiber<A, E> {
   }
 }
 
+function startDriver(run: Run, budget: i32, attemptSync: boolean): Future<void> {
+  // Even the synchronous ramp starts independently of the host caller.
+  // Only the resulting Fiber can request kernel interruption.
+  let owner = TaskGroup.detached();
+  return owner.spawn(() => drive(run, budget, attemptSync));
+}
+
+/** Try to complete inline. On real suspension the caller owns the returned
+ * fiber: observe it, or explicitly interrupt and await it to drain. */
+export function runSyncAttempt<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32 = 256): SyncAttempt<A, E> {
+  if (budget < 1) { throw new Error('kernel: budget must be positive'); }
+  let run = new Run(p.[raw](), pack<R>(env));
+  let completion = startDriver(run, budget, true);
+  let done = run.done;
+  if (done != null) { return new SyncExit<A, E>(decode<A, E>(done), run.nativeWaits); }
+  return new AsyncHandoff<A, E>(new Fiber<A, E>.[create](run, completion));
+}
+
 export function fork<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32): Fiber<A, E> {
   if (budget < 1) { throw new Error('kernel: budget must be positive'); }
   let run = new Run(p.[raw](), pack<R>(env));
-  // Observer and native member cancellation must not cancel the controller.
-  let owner = TaskGroup.detached();
-  return new Fiber<A, E>.[create](run, owner.spawn(() => drive(run, budget)));
+  return new Fiber<A, E>.[create](run, startDriver(run, budget, false));
 }

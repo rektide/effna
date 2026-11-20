@@ -6,6 +6,7 @@ resource: /design/execution/migration0.gpt62a.md
 status: proposed
 generated: { by: "model:openai/gpt-6.2-astra#high", at: 2026-11-20 }
 sources:
+  - { resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu", title: Fixed the private runner boundary and verified same-run resource ownership }
   - { resource: "opencode://ses_e084aeaf5ffefFWLM52d6lkZjN", title: Reviewed the slice and compared a sync-boundary resource witness against pinned Effect }
   - { resource: /design/execution/slice/kernel-builder0.gpt62s.md, title: Builder’s evidence and negative controls at 88643c1e }
   - { resource: /design/execution/kernel0.gpt62a.md, title: Original execution decision and reversal criteria }
@@ -17,6 +18,8 @@ sources:
 **Keep the instruction interpreter and its single continuation stack. Do not export the slice as written.** Sol’s [kernel](../../packages/effna/src/internal/kernel.zena) resolves the main feasibility question: preview.1 can evaluate `i32 → String → boolean` through typed constructors and an erased stack. Both prebuilt and dynamically suspended chains of 100,000 binds finish synchronously. In the [parked-body test](../../packages/effna/test/kernel-async_test.zena), native work drains, the masked release runs once, and both outer handler and independent observer receive `Interrupt,Die(close)`, even when constructing release throws. These are properties of the exercised paths. The slice has one `E`, one concrete `R`, one detached controller per fork, and no Scope or child supervision. The three public [conformance traces](../../conformance/README.md) still run **the callable implementation**.
 
 ## A blocker found in review: the sync runner loses ownership
+
+**Fixed in the private kernel.** The table below records the original slice, not current behavior. Today [`runSyncAttempt`](../../packages/effna/src/internal/kernel.zena) returns an inline `SyncExit` or an `AsyncHandoff` carrying the same live run. The [descriptor regression](../../packages/effna/test/effect-run_test.zena) checks inline close, delayed close, and interrupt-and-drain with a gated release. See the [exact adapter and caller contract](slice/kernel-builder0.gpt62s.md#sync-attempt-and-live-handoff). This does not switch the public representation or add automatic host-caller supervision.
 
 I ran this shape on preview.1 and on `82904fe2`. `open` and `close` are synchronous counter increments; registration either offers `42` immediately or parks. No filesystem or timing assumption is involved.
 
@@ -30,7 +33,7 @@ runSyncExit(onExit(flatMap(sync(open), _ => native(register)), _ => sync(close))
 | Effect, inline `callback(resume => resume(succeed(42)))` | `Success(42)`; `open, register, close`. |
 | Effect, callback that never resumes | `Failure(Die(AsyncFiberError))`; `open, register`. The defect carries the live fiber: interrupting and awaiting it produces `close`. |
 
-This is more serious than refusing a native instruction. A **runner's** inability to return synchronously is not a **program's** terminal exit. [Upstream flushes runnable work and retains the fiber](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5901-L5913). Factor out one `driveUntilBoundary(run)` for both drivers. On genuine suspension transfer that *same run*, ticket and frames to a live owner, accessible in the sync-boundary result; never rerun the prefix or abandon cleanup. Keep the general sync runner private until this works, including an **async release**. Pure-only tests can still drive the common stepper.
+The historical failure was more serious than refusing a native instruction. A **runner's** inability to return synchronously is not a **program's** terminal exit. [Upstream flushes runnable work and retains the fiber](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5901-L5913). The private fix implements this ownership rule with one `driveUntilBoundary` stepper and one driver spanning the ramp and suspension. The remaining public gates below still apply.
 
 ## Four contracts to build on
 

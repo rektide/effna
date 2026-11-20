@@ -17,6 +17,7 @@ await writeFile(join(dir, 'zena-package.json'), '{"name":"kernel-negative"}\n');
 await mkdir(join(dir, 'src/internal'), { recursive: true });
 await mkdir(join(dir, 'test'));
 await copyFile(join(pkg, 'test/kernel-async_test.zena'), join(dir, 'test/kernel-async_test.zena'));
+await copyFile(join(pkg, 'test/effect-run_test.zena'), join(dir, 'test/effect-run_test.zena'));
 const kernel = await readFile(join(pkg, 'src/internal/kernel.zena'), 'utf8');
 await writeFile(join(dir, 'src/internal/kernel.zena'), kernel);
 await writeFile(join(dir, 'wrong.zena'), `import {Effect, succeed} from './src/internal/kernel.zena';
@@ -54,3 +55,19 @@ assert.ok(broken.includes('release:defect; outer:Interrupt,Die(close); observer:
 assert.ok(broken.includes('FAIL outer lost ordered Interrupt,Die(close)'), broken);
 assert.ok(broken.includes('FAIL observer lost ordered Interrupt,Die(close)'), broken);
 console.log('negative: dropping RestoreExit only on construction throw passes returned Die but fails outer and observer checks for throw');
+
+// Deliberately lose the sync prefix's frames when exposing the live owner.
+// Select the delayed-success case: it must terminate but fail the close count.
+const handoff = '  return new AsyncHandoff<A, E>(new Fiber<A, E>.[create](run, completion));';
+assert.ok(kernel.includes(handoff), 'mutation no longer identifies the ownership boundary');
+await writeFile(join(dir, 'src/internal/kernel.zena'), kernel.replace(handoff,
+  `  while (run.frames.length > 0) { run.frames.pop(); }\n${handoff}`));
+const ownerTest = join(dir, 'test/effect-run_test.zena');
+const originalTest = await readFile(ownerTest, 'utf8');
+const delayed = "  test('a delayed offer does not close the descriptor before native settlement'";
+assert.ok(originalTest.includes(delayed), 'mutation no longer identifies the delayed ownership check');
+await writeFile(ownerTest, originalTest.replace("import {suite, test}", "import {suite, test, testOnly}")
+  .replace(delayed, delayed.replace('test(', 'testOnly(')));
+const lost = await rejected(['test', '--single', 'test/effect-run_test.zena']);
+assert.ok(lost.includes('FAIL handoff replayed, leaked, or restarted after exit'), lost);
+console.log('negative: losing the saved frames at handoff fails the delayed descriptor close count');

@@ -8,7 +8,7 @@ generated: { by: "model:openai/gpt-6.2-astra#high", at: 2026-11-20 }
 sources:
   - { resource: "opencode://ses_e084aeaf5ffefFWLM52d6lkZjN", title: Traced exports, implementations and tests at both pins and exercised public and private package imports }
   - { resource: "https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect", title: Effect 4.1.4 public modules, internals, tests and typetests }
-  - { resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu", title: Moved the library and kernel into the workspace and verified their package boundary }
+  - { resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu", title: Moved the kernel into the workspace and implemented its private sync-to-live handoff }
   - { resource: /packages/effna/zena-package.json, title: Current Effna entry point, subpath allowlist, distributed sources and test discovery }
   - { resource: /design/execution/migration0.gpt62a.md, title: The ownership contract and staged migration this layout serves }
 ---
@@ -19,7 +19,7 @@ sources:
 
 At the pin, the [package map](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/package.json#L32-L79) exposes `effect` via [`src/index.ts`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/index.ts), which re-exports namespaces; `effect/Effect` also resolves directly. `internal/*` is excluded. In Effna keep `main: "effect"` and explicit lowercase subpaths in the [core manifest](../../packages/effna/zena-package.json). Use named imports (`import {flatMap} from 'rektide:effna/effect'`), PascalCase types, camelCase operations, and kebab-case compound filenames (`SchemaAST` → `schema-ast.zena`). One spelling per module; no PascalCase aliases or root barrel to maintain. In a path-dependent preview.1 package, `rektide:effna/effect` compiled and `rektide:effna/internal/effect-type` failed with `Library not found`. The allowlist controls package imports; private constructor symbols still protect the typed representation inside the package.
 
-The [workspace move](../../README.md#workspace-and-package) put the [kernel](../../packages/effna/src/internal/kernel.zena) at its proposed internal path and made its witnesses package-local. The public path still uses the callable representation.
+The [workspace move](../../README.md#workspace-and-package) put the [kernel](../../packages/effna/src/internal/kernel.zena) at its proposed internal path and made its witnesses package-local. The private runner now supports [same-run handoff](slice/kernel-builder0.gpt62s.md#sync-attempt-and-live-handoff), with the open/close regression in [`test/effect-run_test.zena`](../../packages/effna/test/effect-run_test.zena). The public path still uses the callable representation.
 
 ## Crosswalk
 

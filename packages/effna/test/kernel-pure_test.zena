@@ -1,5 +1,5 @@
 import {suite, test} from 'zena:test';
-import {Effect, Failure, Success, Fail, Die, succeed, fail, sync, suspend, flatMap, fold, runSyncExit} from '../src/internal/kernel.zena';
+import {Effect, Failure, Success, Fail, Die, SyncExit, succeed, fail, sync, suspend, flatMap, fold, runSyncAttempt} from '../src/internal/kernel.zena';
 
 final class Service {
   label: String;
@@ -8,6 +8,15 @@ final class Service {
 
 function check(ok: boolean, message: String): void {
   if (!ok) { throw new Error(message); }
+}
+
+// Only for these known-pure programs; never discard a live handoff.
+async function expectInline<A, E, R>(p: Effect<A, E, R>, env: R): Future<SyncExit<A, E>> {
+  let attempt = runSyncAttempt(p, env);
+  if (attempt is SyncExit<A, E>) { return attempt; }
+  attempt.fiber.interrupt();
+  await attempt.fiber.awaitExit();
+  throw new Error('expected inline exit; drained unexpected handoff');
 }
 
 function increment(n: i32): Effect<i32, String, Service> {
@@ -22,7 +31,7 @@ function dynamic(n: i32): Effect<i32, String, Service> {
     flatMap<i32, i32, String, Service>(dynamic(n - 1), increment));
 }
 
-function reuseAndDecode(): void {
+async function reuseAndDecode(): Future<void> {
   let service = new Service('socket');
   var runs = 0;
   let head = sync<i32, String, Service>((_: Service): i32 => { runs += 1; return 41; });
@@ -34,8 +43,8 @@ function reuseAndDecode(): void {
   let tail = flatMap<String, boolean, String, Service>(middle, (text: String): Effect<boolean, String, Service> =>
     succeed<boolean, String, Service>(text == 'socket:42'));
   check(runs == 0, 'construction ran the thunk');
-  let first = runSyncExit(tail, service).exit;
-  let second = runSyncExit(tail, new Service('pipe')).exit;
+  let first = (await expectInline(tail, service)).exit;
+  let second = (await expectInline(tail, new Service('pipe'))).exit;
   check(first is Success<boolean> && first.value && second is Success<boolean> && !second.value && runs == 2,
     'heterogeneous continuation stack or per-run service');
 
@@ -43,7 +52,7 @@ function reuseAndDecode(): void {
   var recoveries = 0;
   let failed = flatMap<i32, String, String, Service>(fail<i32, String, Service>('missing'),
     (_: i32): Effect<String, String, Service> => { successes += 1; return succeed<String, String, Service>('wrong'); });
-  let missing = runSyncExit(failed, service).exit;
+  let missing = (await expectInline(failed, service)).exit;
   if (!(missing is Failure<String>)) { throw new Error('typed failure became success'); }
   let reason = missing.cause.reason(0);
   check(reason is Fail<String> && reason.error == 'missing' && successes == 0, 'typed short-circuit');
@@ -52,22 +61,22 @@ function reuseAndDecode(): void {
     return succeed<String, String, Service>('recovered:' + e);
   };
   let pass = (s: String): Effect<String, String, Service> => succeed<String, String, Service>(s);
-  let recovered = runSyncExit(fold(failed, pass, recover), service).exit;
+  let recovered = (await expectInline(fold(failed, pass, recover), service)).exit;
   check(recovered is Success<String> && recovered.value == 'recovered:missing', 'fold did not see E');
   let broken = new Error('thunk');
   let defect = flatMap<i32, String, String, Service>(head, (_: i32): Effect<String, String, Service> => { throw broken; });
-  let died = runSyncExit(fold(defect, pass, recover), service).exit;
+  let died = (await expectInline(fold(defect, pass, recover), service)).exit;
   if (!(died is Failure<String>)) { throw new Error('defect became success'); }
   let diedReason = died.cause.reason(0);
   check(diedReason is Die && diedReason.error == broken && recoveries == 1, 'fold caught a defect as E');
 }
 
-function deepBinds(): void {
+async function deepBinds(): Future<void> {
   let service = new Service('socket');
   var chain = succeed<i32, String, Service>(0);
   for (var i = 0; i < 100000; i += 1) { chain = flatMap<i32, i32, String, Service>(chain, increment); }
-  let pure = runSyncExit(chain, service);
-  let lazy = runSyncExit(dynamic(100000), service);
+  let pure = await expectInline(chain, service);
+  let lazy = await expectInline(dynamic(100000), service);
   check(pure.exit is Success<i32> && (pure.exit as Success<i32>).value == 100000 && pure.nativeWaits == 0, 'pure depth');
   check(lazy.exit is Success<i32> && (lazy.exit as Success<i32>).value == 100000 && lazy.nativeWaits == 0, 'dynamic depth');
 }

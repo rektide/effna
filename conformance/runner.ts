@@ -9,6 +9,7 @@ const effectVersion = '4.1.4';
 const zenaVersion = '0.0.2-preview.1';
 const cases = [
   'typed-short-circuit', 'retry-exhaustion', 'scope-close',
+  'scope-cleanup-throw', 'scope-cleanup-gated', 'scope-cleanup-success-throw', 'scope-cleanup-err-clean',
   'program-cause-replay', 'program-catch-if', 'program-finalizer-defect',
 ];
 const exec = promisify(execFile);

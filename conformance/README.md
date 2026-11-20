@@ -1,13 +1,15 @@
 ---
 type: Guide
 title: Run the Effna differential contract suite
-description: Compare six callable and interpreted Effna scenarios with live executions of pinned Effect source.
+description: Compare callable and interpreted Effna scenarios with live executions of pinned Effect source.
 resource: /conformance/README.md
 status: exploratory
 generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-20
 sources:
+  - resource: "opencode://ses_e0549602dffeQVZUobnuTs6l98"
+    title: Ran gated and synchronous callable cleanup comparisons with independent native outcome checks
   - resource: "opencode://ses_e07f5b1f2ffeGmFjJUZGWs6MbU"
     title: Added the three interpreted-program scenarios and wired them into the pinned comparison
   - resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu"
@@ -16,6 +18,8 @@ sources:
     title: Implemented and exercised the three live comparisons, negative control, and missing-side handling
   - resource: https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect
     title: The exact Effect 4.1.4 source used as the reference
+  - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4272-L4304
+    title: Effect onExit handles both callback throws and returned cleanup effects
   - resource: https://registry.npmjs.org/-/npm/v1/attestations/effect@4.1.4
     title: Provenance tying the npm tarball to an earlier commit
   - resource: https://github.com/elematic/zena/releases/tag/v0.0.2-preview.1
@@ -29,8 +33,8 @@ Run `node conformance/run.ts` from the repository root. The runner executes the
 and compares their observations. This complements `zena test`; a match covers
 only these scenarios, not general Effect compatibility.
 The Zena probe depends on [the core package](../packages/effna/zena-package.json)
-through [its workspace manifest](zena-package.json). Three regression cases
-still use the public callable API. Three interpreted cases use the opt-in
+through [its workspace manifest](zena-package.json). Seven regression cases
+use the public callable API. Three interpreted cases use the opt-in
 `rektide:effna/program` API from [the program probe](program-probe.zena),
 compared with [the Effect program reference](program-reference.ts). No probe
 imports private Effna modules.
@@ -71,6 +75,10 @@ node conformance/run.ts
 | `typed-short-circuit` | Lookup fails with `missing`; the delivery continuation never runs. | Effect has no service requirement; Effna runs with a `null` environment. |
 | `retry-exhaustion` | Two zero-delay recurrences give three ordered attempts and return the last typed failure, `busy:3`. | Each probe uses its runtime's public `retry` and `Schedule.recurs(2)` / `recurs(2)`. No timer or clock comparison. |
 | `scope-close` | Socket and session acquire in order; after the body, the session finishes closing before the socket begins closing; both releases finish before the caller sees `used`. | Effect supplies a scope through its environment and yields during release. Effna passes the scope explicitly, supplies a run-local cancellation fault sink, and awaits a microtask during release. Neither probe uses wall-clock delays or observes a release exit. |
+| `scope-cleanup-throw` | Inner cleanup reads `Err(body-marker)` and throws synchronously. The outer finalizer runs once and sees both markers after cleanup. | Effect's outer `onExit` sees `Die(body-marker), Die(cleanup-marker)` in order. Effna's outer `finally` sees a thrown `ScopeCleanupError` with the typed body `Result` and the original release `Error`. |
+| `scope-cleanup-gated` | Inner cleanup reads the same `Err`, returns work that parks, then defects after the gate opens. While parked, neither the outer finalizer nor the caller observes a terminal outcome. | Same failure evidence as `scope-cleanup-throw`, but the release callback returns an Effect / `Future<void>` instead of throwing during invocation. |
+| `scope-cleanup-success-throw` | After a successful body, throwing cleanup contributes the only failure evidence. | Effect reports one `Die`. Effna retains the successful body `Result` as evidence alongside the one release fault; it is not another failure. |
+| `scope-cleanup-err-clean` | Successful cleanup leaves `Err(body-marker)` unchanged for the outer finalizer and the caller. | Effect retains one `Fail`; Effna returns an `Err` tuple, not a thrown defect. |
 | `program-cause-replay` | Raw combination keeps `Fail(typed)` then `Die(raw-defect)` and drops the equal second `Fail`. Both capture and replay expose the same reasons; the producer runs once. | Effect's captured `Exit` is already an effect. Effna replays the captured value with `fromExit` under `runFutureExit`, not by rerunning the producer. |
 | `program-catch-if` | The predicate sees only `first`. Accept calls the handler with `first` and returns `recovered:first`; decline (which would accept `second`) never calls the handler and retains both failures in order. | The trace records the accept result; the record's outcome is from the decline run. |
 | `program-finalizer-defect` | The finalizer sees `Fail(body-failed)` and throws while constructing cleanup. The finalized cause is `Die(body-failed)` then `Die(finalizer-threw)`, with both original payloads. Neither typed predicate nor handler runs. | Both probes inspect finalization before typed recovery, which could otherwise hide where retagging occurred. Effna runs recovery on the replayed exit; it does not rerun the body or finalizer. |
@@ -79,8 +87,14 @@ See the Effna [retry guide](../doc/retry.md) and [scope guide](../doc/scope.md)
 for the timing and cancellation contracts outside these comparisons.
 
 Both probes emit one `CONTRACT ` JSON line per scenario with
-`{id, outcome: {kind, value}, trace}`. The callable cases use `Effect.result`
-and Effna's `Result` tuple: defects and probe errors are not typed failures.
+`{id, outcome: {kind, value}, trace}`. The first three cases use `Effect.result`
+and Effna's `Result` tuple. The cleanup cases inspect Effect's native `Exit`
+and Effna's returned tuple or thrown error before projecting them into a trace.
+Effna's release callback takes a resource, not an exit; it reads the actual
+body result saved by the probe. Each probe checks the release/observer order,
+native channel, and exact payloads independently. The trace label `outer:err`
+marks evidence from the original body `Err`, not a surviving Effect `Fail`.
+The normalized `{kind: "failure", value: "defect"}` is not a typed failure.
 The interpreted cases use `Exit`: a failed exit is represented by
 `{kind: "failure", value: "cause"}`, with its reason tags and payloads in the
 trace. The probes render a thrown `Error` by its message, and read a retagged
@@ -97,7 +111,9 @@ node conformance/run.ts --negative-control
 
 The negative control runs both sides but gives Effect one recurrence instead of
 two. It must report `MISMATCH retry-exhaustion` with both values and traces and
-exit `1`. The other five scenarios should still match. A normal run exits `0`
+exit `1`. The other nine scenarios should still match. A normal run exits `0`
 only if every scenario matches. A missing or wrong dependency, incomplete probe,
-or invalid observation exits `2` and reports which side did not complete. The
+or invalid observation exits `2` and reports which side did not complete. A
+failed native assertion leaves the probe incomplete, even if a normalized trace
+would otherwise have matched. The
 other side still runs; its output alone is not a comparison.

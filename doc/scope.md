@@ -11,6 +11,8 @@ updated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-19
 sources:
+  - resource: "opencode://ses_e0549602dffeQVZUobnuTs6l98"
+    title: Checked outer observation of synchronous cleanup throws and gated cleanup defects on both runtimes
   - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
     title: Ported explicit scope-owned workers and checked startup cancellation and disconnect ordering
   - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5701-L5768
@@ -65,6 +67,8 @@ A child failure or defect is reported on the child's handle, not promoted to the
 | Native cancellation | Future cancels natively | Future still cancels natively; faults are appended to `cancelledReleases` before it settles |
 
 `ScopeCleanupError` retains the original body result or error and the release `Error` objects in the order the releases ran. If a release itself ends on the native cancellation channel (for example, it was waiting on an already-cancelled future), it contributes a `ReleaseCancelled` marker and remaining releases still run. This does not cancel a body that had already returned or thrown. If the owner cancels **after the body settles**, cleanup still runs and the scoped future follows the table for that body outcome. An unshielded caller in the cancelled owner can still miss that outcome at its own `await`; use an independent observer for diagnostics.
+
+An outer finalizer around the callable scope can inspect the returned `Err` or catch the thrown `ScopeCleanupError` before further unwinding. When a body returns `Err` and cleanup faults, both the `Err` and the exact cleanup `Error` are available in that one throw. A successful body plus faulty cleanup retains the successful `Result` for diagnostics, not as another failure. The [differential cleanup probes](../conformance/README.md#what-is-compared) compare these observations with Effect 4.1.4 `onExit`, where a failing body plus a cleanup defect yields two `Die` reasons instead. Neither a synchronous throw from the release callback nor an asynchronously rejected release future lets the outer observer run before cleanup.
 
 Effect's [sequential close](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4079-L4102) awaits releases in reverse order, and its [combined failure test](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Effect.test.ts#L3470-L3480) observes both failures through `Cause`. Zena's [native cancellation tag](https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/docs/design/cancellation.md#the-cancellation-exception-tag) cannot carry an `Error` payload. The caller-owned array preserves the release faults without replacing cancellation with a throw. Read it after the scope settles; don't share it between unrelated runs if you need to attribute faults. This slice has no general `Cause`/`Exit` algebra, exit-aware finalizers, or protection against traps or process termination.
 

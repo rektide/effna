@@ -1,23 +1,24 @@
-import {Completer, scheduleMicrotask} from 'zena:async';
+import {Completer, drainMicrotasks, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
 import {JsonArray, JsonObject, stringify} from 'zena:json';
 import {Effect, fail, flatMap, retry, succeed, sync} from 'rektide:effna/effect';
 import {recurs} from 'rektide:effna/schedule';
-import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
+import {Scope, ScopeCleanupError, acquireRelease, scoped} from 'rektide:effna/scope';
 import {runProgramProbe} from './program-probe.zena';
 
 type Answer = Result<String, String>;
 type Program = Effect<String, String, null>;
 
 function report(id: String, result: Answer, trace: JsonArray): void {
+  if (let (true, value) = result) { reportOutcome(id, 'success', value, trace); }
+  else if (let (false, error) = result) { reportOutcome(id, 'failure', error, trace); }
+  else { throw new Error('unreachable result'); }
+}
+
+function reportOutcome(id: String, kind: String, value: String, trace: JsonArray): void {
   let outcome = new JsonObject();
-  if (let (true, value) = result) {
-    outcome['kind'] = 'success';
-    outcome['value'] = value;
-  } else if (let (false, error) = result) {
-    outcome['kind'] = 'failure';
-    outcome['value'] = error;
-  } else { throw new Error('unreachable result'); }
+  outcome['kind'] = kind;
+  outcome['value'] = value;
   let record = new JsonObject();
   record['id'] = id;
   record['outcome'] = outcome;
@@ -78,9 +79,135 @@ async function scopeClose(): Future<void> {
   report('scope-close', result, trace);
 }
 
+function require(check: boolean, message: String): void {
+  if (!check) { throw new Error(message); }
+}
+
+function recordBody(trace: JsonArray, at: String, result: Answer?, bodySucceeds: boolean, marker: String): void {
+  if (result == null) { throw new Error(`${at}: missing body result`); }
+  if (let (true, value) = result) {
+    require(bodySucceeds && value == marker, `${at}: unexpected body success`);
+    trace.push(`${at}:ok:${value}`);
+  } else if (let (false, error) = result) {
+    require(!bodySucceeds && error == marker, `${at}: unexpected body failure`);
+    trace.push(`${at}:err:${error}`);
+  } else { throw new Error(`${at}: unreachable result`); }
+}
+
+async function cleanupExit(mode: String): Future<void> {
+  let id = `scope-cleanup-${mode}`;
+  let trace = new JsonArray();
+  let bodySucceeds = mode == 'success-throw';
+  let cleanupSucceeds = mode == 'err-clean';
+  let bodyMarker = if (bodySucceeds) 'body-value' else 'body-marker';
+  let cleanupMarker = new Error('cleanup-marker');
+  let faults = new GrowableArray<Error>();
+  let gate = new Completer<void>();
+  var bodyResult: Answer? = null;
+  var innerCalls = 0;
+  var outerCalls = 0;
+  var cleanupSettling = false;
+  var outerError: Error? = null;
+
+  let release = (_: String, _: null): Future<void> => {
+    innerCalls += 1;
+    // acquireRelease takes a resource, not an Exit. Read the actual Result
+    // saved by the scope body rather than manufacturing one from the mode.
+    recordBody(trace, 'inner', bodyResult, bodySucceeds, bodyMarker);
+    if (mode == 'gated') {
+      return (async (): Future<void> => {
+        trace.push('cleanup:wait');
+        await gate.future;
+        trace.push('cleanup:defect');
+        cleanupSettling = true;
+        throw cleanupMarker;
+      })();
+    }
+    cleanupSettling = true;
+    if (cleanupSucceeds) {
+      trace.push('cleanup:ok');
+      return (async (): Future<void> => {})();
+    }
+    trace.push('cleanup:throw');
+    throw cleanupMarker;
+  };
+
+  let inner = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+    await acquireRelease<String, String, null>(scope, succeed<String, String, null>('resource'), release)(null);
+    trace.push('body');
+    let body = if (bodySucceeds) succeed<String, String, null>(bodyMarker) else fail<String, String, null>(bodyMarker);
+    let result = await body(null);
+    bodyResult = result;
+    return result;
+  }, faults);
+
+  let wrapped: Program = async (_: null): Future<Answer> => {
+    var returned: Answer? = null;
+    try {
+      // Capture the two native channels for the finalizer, then propagate
+      // the same outcome after it. The callable API has no onExit argument.
+      try { returned = await inner(null); } catch (error) { outerError = error; }
+    } finally {
+      outerCalls += 1;
+      require(cleanupSettling, `${id}: outer ran before cleanup settled`);
+      let error = outerError;
+      if (cleanupSucceeds) {
+        require(error == null, `${id}: cleanup changed the native channel`);
+        recordBody(trace, 'outer', returned, false, bodyMarker);
+      } else if (error is ScopeCleanupError<String, String>) {
+        require(returned == null && error.bodyError == null, `${id}: expected a returned body Result and a thrown scope defect`);
+        require(error.releases.length == 1 && error.releases[0] == cleanupMarker, `${id}: wrong cleanup evidence`);
+        if (bodySucceeds) {
+          // Zena retains a successful Result as evidence, not as a failure.
+          let evidence = error.bodyResult;
+          if (evidence == null) { throw new Error(`${id}: missing successful body evidence`); }
+          if (let (true, value) = evidence) { require(value == bodyMarker, `${id}: wrong successful body value`); }
+          else { throw new Error(`${id}: spurious body failure`); }
+        } else {
+          recordBody(trace, 'outer', error.bodyResult, false, bodyMarker);
+        }
+        trace.push(`outer:defect:${error.releases[0].message}`);
+      } else { throw new Error(`${id}: expected ScopeCleanupError`); }
+    }
+    let error = outerError;
+    if (error != null) { throw error; }
+    if (returned != null) { return returned; }
+    throw new Error(`${id}: missing native outcome`);
+  };
+
+  let running = wrapped(null);
+  if (mode == 'gated') {
+    drainMicrotasks();
+    require(innerCalls == 1 && !cleanupSettling && outerCalls == 0 && !running.isCompleted,
+      `${id}: expected cleanup parked before the outer finalizer`);
+    trace.push('gate:open');
+    gate.complete();
+  }
+  var result: Answer? = null;
+  var thrown: Error? = null;
+  try { result = await running; } catch (error) { thrown = error; }
+  require(innerCalls == 1 && outerCalls == 1 && faults.length == 0,
+    `${id}: inner ${innerCalls}, outer ${outerCalls}, cancellation faults ${faults.length}; ${stringify(trace)}`);
+  trace.push('observed');
+  if (cleanupSucceeds) {
+    if (result != null && thrown == null) {
+      if (let (false, error) = result) {
+        require(error == bodyMarker, `${id}: caller got the wrong typed error`);
+        report(id, (false, error), trace);
+        return;
+      }
+    }
+    throw new Error(`${id}: caller expected a returned Err`);
+  }
+  if (thrown != null && thrown != outerError) { throw thrown; }
+  require(result == null && thrown != null, `${id}: caller did not receive the outer finalizer's exact throw`);
+  reportOutcome(id, 'failure', 'defect', trace);
+}
+
 export async function main(): Future<void> {
   await typedShortCircuit();
   await retryExhaustion();
   await scopeClose();
+  for (let mode in ['throw', 'gated', 'success-throw', 'err-clean']) { await cleanupExit(mode); }
   await runProgramProbe();
 }

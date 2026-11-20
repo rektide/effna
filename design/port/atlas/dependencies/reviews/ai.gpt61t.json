@@ -1,0 +1,68 @@
+{
+  "effna-ai-generate": {
+    "trace": "LanguageModel.make forwards provider stream parts unless incremental request fallback is needed; fallback is allowed only before a non-metadata part is emitted, preventing duplicated already-delivered content. generateObject requests JSON, derives a codec, joins response text parts in order, parses JSON and validates the result; schema failures become structured-output errors. Preserve stream order and never rely on a type assertion as validation.",
+    "evidence": ["packages/effect/src/ai/LanguageModel.ts#L1019-L1055", "packages/effect/src/ai/LanguageModel.ts#L1425-L1444", "packages/effect/src/ai/LanguageModel.ts#L2658-L2696"],
+    "requires": {},
+    "boundary": "JSON parsing plus runtime object validation and ordered streaming suffice for this acceptance. The upstream uses schema machinery, but the complete recursive-union and path-aggregation acceptances of effna-schema-shape and effna-schema-parse are broader."
+  },
+  "effna-ai-tools": {
+    "trace": "Toolkit.handle selects its own named tool, constructs its parameter decoder, and runs decoding before calling the handler. A failed decode returns a parameter validation error or failure result according to failureMode, without executing the handler. LanguageModel's streaming call passes part.id into toolkit.handle and constructs tool-result with the same id. Preserve pre-dispatch validation and correlation across asynchronous results.",
+    "evidence": ["packages/effect/src/ai/Toolkit.ts#L416-L434", "packages/effect/src/ai/Toolkit.ts#L437-L461", "packages/effect/src/ai/Toolkit.ts#L487-L510", "packages/effect/src/ai/Toolkit.ts#L521-L538", "packages/effect/src/ai/LanguageModel.ts#L1717-L1735"],
+    "requires": {},
+    "boundary": "A named-handler registry and per-tool decoder suffice; full model generation or schema interpretation is not required for direct dispatch. Correlated response construction is performed by LanguageModel, not Toolkit.handle alone."
+  },
+  "effna-ai-chat": {
+    "trace": "Chat.export encodes its history and fromExport decodes it before constructing a chat. generateText serializes turns with a semaphore, concatenates prior history and new prompt once, calls the model, then commits the prompt and converted response parts. Streaming records completed rounds and appends partial parts in a release finalizer. Tool-call/result pairing is preserved by prompt conversion and shouldContinue matches IDs. Preserve order, atomic turn sequencing and the distinction between streamed partial and successful nonstreaming turns.",
+    "evidence": ["packages/effect/src/ai/Chat.ts#L446-L449", "packages/effect/src/ai/Chat.ts#L455-L466", "packages/effect/src/ai/Chat.ts#L469-L509", "packages/effect/src/ai/Chat.ts#L511-L553", "packages/effect/src/ai/Chat.ts#L731-L734"],
+    "requires": {"effna-ai-generate": "A third chat turn invokes LanguageModel.generateText on the restored prompt and incorporates its response."},
+    "boundary": "The acceptance can use already-formed tool call and result parts; executing tools is not required. On streaming interruption partial output is committed by release, whereas generateText commits only after success: no universal all-or-nothing turn."
+  },
+  "effna-ai-specialists": {
+    "trace": "Decision.make rejects an empty decisions object. DecisionModel.make encodes input, invokes the provider once with the keyed decisions, settles returned answers against those keys, and copies input/output usage. decide then requires all answers; decideSettled retains individual outcomes. Preserve named identity, validation and usage without dispatching each decision separately.",
+    "evidence": ["packages/effect/src/ai/Decision.ts#L681-L698", "packages/effect/src/ai/DecisionModel.ts#L600-L605", "packages/effect/src/ai/DecisionModel.ts#L614-L653"],
+    "requires": {},
+    "boundary": "A keyed provider interface and typed answer validators suffice; schema encoding is used upstream but the full canonical bigint codec acceptance is not necessary."
+  },
+  "effna-ai-embedding": {
+    "trace": "EmbeddingModel.make batches single-input requests through a grouped resolver and independently exposes embedMany. Empty embedMany immediately returns an empty result without invoking the provider. For nonempty input, mapProviderResults first compares result count to input count and fails with invalidProviderResponse, then maps vectors in index order. Preserve the count check before completing any request.",
+    "evidence": ["packages/effect/src/ai/EmbeddingModel.ts#L188-L192", "packages/effect/src/ai/EmbeddingModel.ts#L235-L251", "packages/effect/src/ai/EmbeddingModel.ts#L264-L285", "packages/effect/src/ai/EmbeddingModel.ts#L289-L305"],
+    "requires": {},
+    "boundary": "The acceptance's explicit two-item embedMany can call a fake provider directly; a general request-batching engine is needed only for grouping independent embed calls."
+  },
+  "effna-ai-tokens": {
+    "trace": "Tokenizer.make normalizes raw inputs to Prompt and passes them to the selected tokenize function. truncate walks messages backward, tokenizes each candidate suffix, retains it only when tokens.length is within the budget, and returns retained messages in original order. Preserve token-based accounting rather than substituting character count.",
+    "evidence": ["packages/effect/src/ai/Tokenizer.ts#L154-L164", "packages/effect/src/ai/Tokenizer.ts#L166-L190"],
+    "requires": {},
+    "boundary": "This implementation drops whole oldest messages; it does not truncate individual text to fill the remaining budget. A model-specific tokenizer is injected, not supplied by this constructor."
+  },
+  "effna-ai-credentials": {
+    "trace": "WorkloadIdentity.make exchanges a freshly loaded identity token through a fixed validated token endpoint, validates the response and caches the access token under one key. Cache.get shares the entry's lookup fiber among concurrent awaiters; it only interrupts that fiber when the last waiter leaves. Success TTL expires early for skew and failure has zero TTL, so an expired entry triggers a new exchange. Preserve single-flight ownership and secret-safe endpoint handling.",
+    "evidence": ["packages/effect/src/ai/WorkloadIdentity.ts#L207-L215", "packages/effect/src/ai/WorkloadIdentity.ts#L234-L249", "packages/effect/src/ai/WorkloadIdentity.ts#L275-L309", "packages/effect/src/Cache.ts#L435-L468", "packages/effect/src/Cache.ts#L476-L506"],
+    "requires": {},
+    "boundary": "One interrupted waiter does not cancel refresh while another waits; if all waiters interrupt, upstream deliberately cancels the lookup. A single-key cache and clock suffice, not a general HTTP implementation or every cache feature."
+  },
+  "effna-ai-mcp": {
+    "trace": "McpClient initializes its selected protocol, checks the negotiated response and sends initialized for legacy sessions; listTools and callTool send named protocol requests. Server registration stores the tool, and core lookup distinguishes unknown names before invoking the registered handler, whose InvalidParams becomes InvalidToolInput. In the stdio transport a request installs an id-keyed Deferred and deletes it in ensuring even on interruption or failure. Preserve JSON-RPC correlation, session lifecycle and error distinctions.",
+    "evidence": ["packages/effect/src/ai/McpClient.ts#L381-L411", "packages/effect/src/ai/McpClient.ts#L589-L610", "packages/effect/src/ai/McpClient.ts#L960-L980", "packages/effect/src/ai/McpServer.ts#L1230-L1266", "packages/effect/src/ai/internal/mcpCore.ts#L567-L587"],
+    "requires": {"effna-ai-mcp-version": "The described MCP session initializes the selected protocol and validates its negotiated result before tool calls."},
+    "boundary": "The waiter cleanup evidence is the stdio transport; other transports have different lifecycle mechanics. Malformed tool inputs must be rejected by the installed handler/validation path, not assumed from merely registering an arbitrary raw handler."
+  },
+  "effna-ai-ui": {
+    "trace": "AgUi.fromStreamParts maps text-start, text-delta and text-end to corresponding TEXT_MESSAGE events using the original part id, with sequential mapEffect and flattenIterable preserving order. A finish closes the step, not a synthetic full text message; the run wrapper may close still-open message boundaries and add RUN_FINISHED at stream end. Preserve ID and suppress duplicate completion when an end has already appeared.",
+    "evidence": ["packages/effect/src/ai/AgUi.ts#L220-L244", "packages/effect/src/ai/AgUi.ts#L290-L307", "packages/effect/src/ai/AgUi.ts#L388-L396", "packages/effect/src/ai/AgUi.ts#L457-L476"],
+    "requires": {},
+    "boundary": "The translator consumes response parts as values, so a fake stream suffices; real model generation is optional. If the input lacks text-end, run lifecycle cleanup can synthesize an end boundary, not an additional complete message."
+  },
+  "effna-ai-mcp-registry": {
+    "trace": "Resource registration associates both a per-request visible predicate for resources/list and an invocation wrapper for resources/read. The visibility gate runs its check using request services; list filtering removes hidden descriptors and direct invocation maps the hidden signal to the same not-found error as an absent resource. Preserve the gate on reads as well as lists and evaluate it separately for each request context.",
+    "evidence": ["packages/effect/src/ai/McpServer.ts#L654-L673", "packages/effect/src/ai/McpServer.ts#L912-L950", "packages/effect/src/ai/McpServer.ts#L1191-L1206", "packages/effect/src/ai/internal/mcpCore.ts#L551-L565", "packages/effect/src/ai/internal/mcpCore.ts#L610-L623"],
+    "requires": {},
+    "boundary": "A request-context-aware registry and direct read dispatcher suffice to test visibility; a transport, protocol version negotiation and tool calling are not intrinsically necessary. Resource lookup uses a URI rather than a tool name."
+  },
+  "effna-ai-mcp-version": {
+    "trace": "Each client binds its transport protocol version; initialization advertises that version and capabilities, checks the returned version and records the result. On the server the selected protocol and negotiated profile come from the specific session/client state, and its client capabilities and identity populate request context. Routing selects the adapter before decoding versioned payloads. Preserve client/session isolation and do not cache one global negotiated profile.",
+    "evidence": ["packages/effect/src/ai/McpClient.ts#L290-L318", "packages/effect/src/ai/McpClient.ts#L381-L412", "packages/effect/src/ai/McpServer.ts#L1976-L2014", "packages/effect/src/ai/McpServer.ts#L2137-L2146", "packages/effect/src/ai/McpServer.ts#L2167-L2169"],
+    "requires": {},
+    "boundary": "Protocol selection and per-session profiles are smaller than all of effna-ai-mcp's discovery, tool execution and waiter management. This client selects an explicit version; it checks support rather than automatically choosing another advertised version. Modern discovery is request-scoped and differs from the legacy initialize flow."
+  }
+}

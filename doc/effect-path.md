@@ -8,9 +8,13 @@ generated:
   by: model:openai/gpt-6.2-astra#medium
   at: 2026-11-19
 updated:
-  by: model:openai/gpt-6.2-sol#high
+  by: model:openai/gpt-6.2-sol#xhigh
   at: 2026-11-20
 sources:
+  - resource: "opencode://ses_e04ef9b56ffeT48CT5h0Xdd4z7"
+    title: Reproduced early interruption through the receipt mapper after repairing bind and recovery, then qualified optionalNotice end to end
+  - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
+    title: Compared direct delivery, receipt mapping, sendNotice, and optionalNotice before the repairs
   - resource: "opencode://ses_e08e85471ffeMm1pr7weMKb57a"
     title: Wired the dispatch clients through a shared Layer and verified split connections and constructor failure
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
@@ -45,7 +49,11 @@ zena run notice-queue.zena
 
    The mailer returns the addresses it accepted, not an integer. The application uses [`map`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L2564-L2574) to count those addresses only on success, without changing the `Problem` or `Services` type. If the mapper throws, the exception still reaches the caller; it is not a `Problem`.
 
+   A separate in-memory probe against Effect 4.1.4 at `82904fe2` interrupted first the source, then the continuation of a scoped `flatMap`. In both runs, gated `onInterrupt` work finished before scope release and an independent observer saw only `Interrupt`. This checks the ordering on the reference runtime, not its file-descriptor behavior or general parity with Effna's callable futures.
+
 2. [Make the notice optional](../examples/notice-recovery.zena). Now that lookup and delivery have distinct failures, `optionalNotice()` turns just `MissingAccount` into success with zero sent. `MailboxFull` remained a typed failure; a mailer that threw `broken mailer` still reached the caller's exception handler. This matches the selection in [`catchTag`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L2908-L2932). Effect can exclude the handled tag from the remaining error type. Our enum test leaves the declared `Problem` type unchanged; the native exception is the probe's analogue of a defect.
+
+   **Cancellation is not an optional skip.** The [caller test](../examples/test/notice-settlement_test.zena) suspends lookup, then lets delivery start and cancels its owner. Even after `flatMap` and `catchIf` were repaired, the receipt `map` could still publish interruption while delivery cleanup was gated. Now the independent observer stays pending until delivery finishes cleaning up and then sees native interruption, not a receipt count or an optional skip. The [map tests](../packages/effna/test/map_test.zena) also check that a source which finishes successfully after cancellation cannot invoke the mapper. This evidence is for one optional delivery, not a guarantee about the batch/`partition` boundary.
 
 3. [Collect a whole batch](../examples/notice-batch.zena). Given a full mailbox, an absent account and Ada, the caller received success counts `[0, 1]` and failures `[MailboxFull]`. Only the full mailbox and Ada reached delivery. The report uses the optional-notice policy unchanged: a skip belongs among successes. In a second batch, a broken mailer threw and Ada's delivery was never attempted. Effect 4.1.4's [`partition`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L555-L592) returns `[passes, fails]` with no typed failure left; the [implementation](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4812-L4833) collects each element's result. The Zena function returns a lazy runner producing a generic `Report<A,E>`; it processes one item at a time.
 

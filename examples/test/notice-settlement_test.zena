@@ -1,0 +1,54 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Interrupted, awaitExit} from 'rektide:effna/exit';
+import {Problem, Receipt, Services, optionalNotice} from '../notice-app.zena';
+
+export let tests = suite('Optional notice delivery', () => {
+  test('the actual caller waits for native delivery cleanup without returning a count', async (): Future<void> => {
+    let allowLookup = new Completer<void>();
+    let delivering = new Completer<void>();
+    let parked = new Completer<void>();
+    let finish = new Completer<void>();
+    var address = '';
+    var cleaning = false;
+    var finished = false;
+    let services: Services = {
+      lookup: async (): Future<Result<String, Problem>> => {
+        await allowLookup.future;
+        return (true, 'ada');
+      },
+      deliver: async (to: String): Future<Result<Receipt, Problem>> => {
+        address = to;
+        delivering.complete();
+        try { await parked.future; } cancel {
+          for (var once = true; once; once = false) shielded {
+            cleaning = true;
+            await finish.future;
+            finished = true;
+          }
+        }
+        throw new Error('expected native cancellation of delivery');
+      },
+    };
+    let owner = new TaskGroup();
+    let running = owner.spawn(() => optionalNotice()(services));
+    let observed = awaitExit<i32, Problem>(running);
+    drainMicrotasks();
+    equal(delivering.future.isCompleted, false);
+    allowLookup.complete();
+    await delivering.future;
+    equal(address, 'ada');
+    owner.cancel();
+    drainMicrotasks();
+    if (!cleaning) { throw new Error('delivery did not receive native cancellation'); }
+    let settledEarly = running.isCompleted || observed.isCompleted;
+    finish.complete();
+    let exit = await observed;
+    await owner.join();
+    if (settledEarly) { throw new Error('optionalNotice reported interruption before delivery cleanup finished'); }
+    equal(finished, true);
+    equal(exit is Interrupted, true);
+  });
+});

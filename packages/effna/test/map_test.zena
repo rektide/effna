@@ -1,8 +1,11 @@
 import {suite, test} from 'zena:test';
 import {equal} from 'zena:assert';
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {Result} from 'zena:core';
 import {Effect, catchIf, fail, flatMap, map, succeed} from 'rektide:effna/effect';
+import {Defect, Interrupted, awaitExit} from 'rektide:effna/exit';
 import {expectFailure, expectSuccess} from './support/result.zena';
+import {SettlementGate, expectSettlement} from './support/settlement.zena';
 
 export let tests = suite('Effect.map and sequencing', () => {
   test('map forwards the caller environment and transforms the success once per run', async (): Future<void> => {
@@ -28,13 +31,66 @@ export let tests = suite('Effect.map and sequencing', () => {
 
   test('map preserves upstream failure without calling the mapper', async (): Future<void> => {
     var calls = 0;
-    let run = map<i32, String, String, i32>(fail<i32, String, i32>('upstream'), (_: i32): String => {
+    let refused = new Error('typed upstream refusal');
+    let run = map<i32, String, Error, i32>(fail<i32, Error, i32>(refused), (_: i32): String => {
       calls += 1;
       return 'unexpected success';
     });
     let result = await run(4);
-    equal(expectFailure<String, String>(result), 'upstream');
+    equal(expectFailure<String, Error>(result) == refused, true);
     equal(calls, 0);
+  });
+
+  test('map holds its cancelled source through last use and skips the mapper', async (): Future<void> => {
+    let gate = new SettlementGate();
+    var calls = 0;
+    var lastUses = 0;
+    let run = map<i32, String, String, null>(async (_: null): Future<Result<i32, String>> => {
+      let holding = gate.hold(() => { lastUses += 1; });
+      shielded { await holding; }
+      return (true, 4);
+    }, (value: i32): String => { calls += 1; return i32ToString(value); });
+    let owner = new TaskGroup();
+    let running = owner.spawn(() => run(null));
+    await expectSettlement<String, String>(owner, running, gate, () => 0);
+    equal(lastUses, 1);
+    equal(calls, 0);
+  });
+
+  test('map never counts success if its owner cancelled before the source settled', async (): Future<void> => {
+    let finish = new Completer<void>();
+    var finished = false;
+    var calls = 0;
+    let run = map<i32, String, String, null>(async (_: null): Future<Result<i32, String>> => {
+      shielded { await finish.future; finished = true; return (true, 4); }
+    }, (value: i32): String => { calls += 1; return i32ToString(value); });
+    let owner = new TaskGroup();
+    let running = owner.spawn(() => run(null));
+    let observer = awaitExit<String, String>(running);
+    owner.cancel();
+    drainMicrotasks();
+    let settledEarly = running.isCompleted;
+    finish.complete();
+    let outcome = await observer;
+    await owner.join();
+    equal(settledEarly, false);
+    equal(finished, true);
+    equal(calls, 0);
+    equal(outcome is Interrupted, true);
+  });
+
+  test('map invokes a throwing source eagerly and rejects with its exact error', async (): Future<void> => {
+    let fault = new Error('source throw');
+    var starts = 0;
+    let run = map<i32, i32, String, null>((_: null): Future<Result<i32, String>> => {
+      starts += 1;
+      throw fault;
+    }, (_: i32) => { throw new Error('unexpected mapper'); });
+    equal(starts, 0);
+    let running = run(null);
+    equal(starts, 1);
+    let outcome = await awaitExit<i32, String>(running);
+    equal(outcome is Defect && outcome.error == fault, true);
   });
 
   test('flatMap preserves upstream failure without calling the continuation', async (): Future<void> => {

@@ -1,0 +1,18 @@
+{
+  "scripts": {
+    "survivor": {
+      "command": "exec python3 service.py survivor",
+      "service": {"readyWhen": {"lineMatches": "^READY$"}},
+      "files": ["service.py"]
+    },
+    "crasher": {
+      "command": "exec python3 service.py crasher",
+      "service": {"readyWhen": {"lineMatches": "^READY$"}},
+      "files": ["service.py"]
+    },
+    "app": {
+      "command": "kill -0 \"$(cat survivor.pid)\" && kill -0 \"$(cat crasher.pid)\" || exit 91; echo dependent-selected-failure; exit 23",
+      "dependencies": ["survivor", "crasher"]
+    }
+  }
+}

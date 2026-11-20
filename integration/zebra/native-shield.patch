@@ -1,0 +1,13 @@
+--- a/packages/zebra/src/runner.zena
++++ b/packages/zebra/src/runner.zena
+@@ -928,6 +928,9 @@
+       }
+     }
+   } finally {
+-    await servicePool.stopAll();
++    // The loop puts the shield in statement position on preview.1.
++    for (var once = true; once; once = false) shielded {
++      await servicePool.stopAll();
++    }
+   }
+ }

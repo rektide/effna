@@ -1,0 +1,69 @@
+--- a/packages/zebra/src/runner.zena
++++ b/packages/zebra/src/runner.zena
+@@ -239,6 +239,14 @@
+     }
+   }
+
++  for (let (key, error) in outcome.watchStopFailures) {
++    lines.push(layout.bar());
++    lines.push(layout.step(StepKind.Error, `watch shutdown: ${key}: stop failed`));
++    for (let logLine in layout.logBlock(error.message, true)) {
++      lines.push(logLine);
++    }
++  }
++
+   lines.push(layout.bar());
+   let counts = new GrowableArray<String>();
+   if (failedCount > 0) {
+@@ -308,6 +316,7 @@
+   target: String;
+   durationMs: i64;
+   executions: HashMap<String, StepExecution>;
++  var watchStopFailures: Array<(String, Error)> = [];
+
+   new(
+     this.result,
+@@ -931,16 +940,18 @@
+       }
+     }
+   };
++  let stopFailures = new GrowableArray<(String, Error)>();
+   let run = provideScoped<BuildOutcome, never, ServicePool, null>(
+     watch,
+     sync<ServicePool, never, null>(() => new ServicePool()),
+-    (pool: ServicePool, _: null) => pool.stopAll(),
++    (pool: ServicePool, _: null) => pool.stopAll(stopFailures),
+     new GrowableArray<Error>(),
+   )(null);
+   // Start in the caller's scope and await that actual lifetime through close.
+   shielded {
+     let result = await run;
+     if (let (true, outcome) = result) {
++      outcome.watchStopFailures = stopFailures;
+       return outcome;
+     }
+   }
+--- a/packages/workflow/src/engine.zena
++++ b/packages/workflow/src/engine.zena
+@@ -103,7 +103,7 @@
+   }
+
+   /** Stops all remaining pinned services in reverse startup order. */
+-  async stopAll(): Future<void> {
++  async stopAll(failures: GrowableArray<(String, Error)>? = null): Future<void> {
+     let allKeys = this.keys();
+     var i = allKeys.length - 1;
+     while (i >= 0) {
+@@ -112,7 +112,11 @@
+       if (entry != null) {
+         try {
+           await entry.handle.stop();
+-        } catch (_) {}
++        } catch (error) {
++          if (failures != null) {
++            failures.push((key, error));
++          }
++        }
+       }
+       i -= 1;
+     }

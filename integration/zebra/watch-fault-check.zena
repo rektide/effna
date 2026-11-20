@@ -1,0 +1,28 @@
+import {Future} from 'zena:async';
+import {runWith} from 'zena:process';
+import {BuildOutcome, reportBuild, watchTarget} from './src/runner.zena';
+import {ScriptRef} from './src/wireit-config.zena';
+
+export async function main(): Future<void> {
+  let root = 'fault';
+  let outcome = await watchTarget(root, new ScriptRef('', 'app'), {
+    useCache: false,
+    onIteration: async (iteration: i32, result: BuildOutcome): Future<boolean> => {
+      if (let (true, exec) = result.executions.get(':app')) {
+        if (iteration != 1 || result.result.allSucceeded || exec.exitCode != 23) {
+          throw new Error('expected exit 23 before watch teardown');
+        }
+      } else {
+        throw new Error('failed dependent never ran');
+      }
+      // The workflow has settled this iteration. The crasher now exits
+      // before stopAll can adopt its Process. The other service stays live.
+      let crash = await runWith(['python3', 'crash.py'], {cwd: root});
+      if (!crash.succeeded() || !crash.stdout.contains('KERNEL_EXIT_CONFIRMED')) {
+        throw new Error('missing kernel exit acknowledgement: ' + crash.stderr);
+      }
+      return false;
+    },
+  });
+  console.log('WATCH_RETURN=' + i32ToString(reportBuild(outcome, true)));
+}

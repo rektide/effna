@@ -1,0 +1,14 @@
+{
+  "scripts": {
+    "service": {
+      "command": "exec python3 service.py",
+      "service": {"readyWhen": {"lineMatches": "^READY$"}},
+      "files": ["service.py"]
+    },
+    "app": {
+      "command": "pid=$(cat service.pid) && kill -0 \"$pid\" && printf '%s\\n' \"$pid\" > used.pid && case $(cat input.txt) in fail) echo dependent-selected-failure; exit 23;; *) cat input.txt;; esac",
+      "files": ["input.txt"],
+      "dependencies": ["service"]
+    }
+  }
+}

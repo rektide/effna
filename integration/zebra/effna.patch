@@ -1,0 +1,94 @@
+--- a/packages/zebra/src/runner.zena
++++ b/packages/zebra/src/runner.zena
+@@ -1,11 +1,13 @@
+ import {Future} from 'zena:async';
+ import {getEnv} from 'zena:cli';
+ import {HashSet} from 'zena:collections';
+-import {StringBuilder} from 'zena:core';
++import {Result, StringBuilder} from 'zena:core';
+ import {isFile, readFile, writeFile} from 'zena:fs';
+ import {div} from 'zena:math';
+ import {checkSignal, listenSignals, waitSignalFor} from 'zena:process';
+ import {monotonic} from 'zena:time';
++import {Effect, sync} from 'rektide:effna/effect';
++import {provideScoped} from 'rektide:effna/scope';
+ import {NullCache, StepCache} from 'workflow/cache';
+ import {
+   Engine,
+@@ -879,10 +881,11 @@
+     testRunner = tr;
+   }
+   listenSignals();
+-  let servicePool = new ServicePool();
+   let interval = if (pollIntervalMs > (0 as i64)) pollIntervalMs else 50 as i64;
+-  var iteration = 0;
+-  try {
++  let watch: Effect<BuildOutcome, never, ServicePool> = async (
++    servicePool: ServicePool,
++  ): Future<Result<BuildOutcome, never>> => {
++    var iteration = 0;
+     while (true) {
+       let configPaths = new GrowableArray<String>();
+       let configs = new GrowableArray<ScriptConfig>();
+@@ -903,31 +906,43 @@
+         testRunner,
+       });
+       if (checkSignal() != 0) {
+-        return outcome;
++        return (true, outcome);
+       }
+       iteration += 1;
+       let baseline = await snapshotWatchFiles(root, configPaths, configs);
+       if (onIteration != null) {
+         if (!(await onIteration(iteration, outcome))) {
+-          return outcome;
++          return (true, outcome);
+         }
+       } else {
+         reportBuild(outcome, verbose);
+       }
+       while (true) {
+         if (checkSignal() != 0) {
+-          return outcome;
++          return (true, outcome);
+         }
+         let current = await snapshotWatchFiles(root, configPaths, configs);
+         if (!snapshotsEqual(baseline, current)) {
+           break;
+         }
+         if ((await waitSignalFor(interval)) != 0) {
+-          return outcome;
++          return (true, outcome);
+         }
+       }
+     }
+-  } finally {
+-    await servicePool.stopAll();
++  };
++  let run = provideScoped<BuildOutcome, never, ServicePool, null>(
++    watch,
++    sync<ServicePool, never, null>(() => new ServicePool()),
++    (pool: ServicePool, _: null) => pool.stopAll(),
++    new GrowableArray<Error>(),
++  )(null);
++  // Start in the caller's scope and await that actual lifetime through close.
++  shielded {
++    let result = await run;
++    if (let (true, outcome) = result) {
++      return outcome;
++    }
+   }
++  throw new Error('unreachable watch result');
+ }
+--- a/packages/zebra/zena-package.json
++++ b/packages/zebra/zena-package.json
+@@ -19,6 +19,9 @@
+     "shell": {}
+   },
+   "dependencies": {
++    "rektide:effna": {
++      "path": "../effna"
++    },
+     "terminal": {
+       "path": "../terminal",
+       "version": "~0.0.1-preview.1"

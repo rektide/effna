@@ -1,0 +1,64 @@
+import {Completer, Future, TaskGroup} from 'zena:async';
+import {getArguments} from 'zena:cli';
+import {readFile, writeFile} from 'zena:fs';
+import {BuildOutcome, WatchOptions, reportBuild, watchTarget} from './src/runner.zena';
+import {ScriptRef} from './src/wireit-config.zena';
+
+export async function main(): Future<void> {
+  let root = getArguments()[1];
+  let nextInput = getArguments()[2];
+  let ready = new Completer<void>();
+  let parked = new Completer<void>();
+  var pid = '';
+  let entry = new ScriptRef('', 'app');
+  let options: WatchOptions = {
+    useCache: false,
+    onIteration: async (iteration: i32, result: BuildOutcome): Future<boolean> => {
+      let usedPid = await readFile(root + '/used.pid');
+      if (iteration == 1 && result.result.allSucceeded) {
+        pid = usedPid;
+        // watchTarget already took its baseline snapshot. Editing only an
+        // app input must rerun the dependent without restarting the service.
+        await writeFile(root + '/input.txt', nextInput);
+        return true;
+      }
+      if (iteration != 2 || usedPid == '' || pid != usedPid) {
+        throw new Error('expected two iterations against the same service');
+      }
+      if (nextInput == 'cancel') {
+        ready.complete();
+        await parked.future;
+      }
+      return false;
+    },
+  };
+  if (nextInput != 'cancel') {
+    let outcome = await watchTarget(root, entry, options);
+    console.log('WATCH_RETURN=' + i32ToString(reportBuild(outcome, true)));
+    return;
+  }
+
+  let worker = new TaskGroup();
+  let observer = new TaskGroup();
+  let running = worker.spawn(() => watchTarget(root, entry, options));
+  var cancelled = false;
+  observer.spawn(async (): Future<void> => {
+    try { await running; } cancel { cancelled = true; } finally {
+      if (!ready.future.isCompleted) {
+        ready.complete();
+      }
+    }
+  });
+  await ready.future;
+  if (running.isCompleted) {
+    await observer.join();
+    throw new Error('expected watchTarget to park before cancellation');
+  }
+  worker.cancel();
+  await worker.join();
+  await observer.join();
+  if (!cancelled) {
+    throw new Error('expected native cancellation of watchTarget');
+  }
+  console.log('WATCH_CANCELLED');
+}

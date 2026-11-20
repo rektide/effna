@@ -1,0 +1,32 @@
+{
+  "effna-http-message": {
+    "trace": "UrlParams stores ordered key/value pairs: append adds another pair, getAll collects matching values and serialization uses URLSearchParams. HttpServerResponse.stream wraps a stream body; toWeb appends every cookie as a Set-Cookie field and converts the stream to a ReadableStream. Empty uses Body.empty while a zero-length Uint8Array is a separate body variant and becomes a present byte body in toWeb. Preserve multiplicity and body variant through the wire adapter.",
+    "evidence": ["packages/effect/src/http/UrlParams.ts#L263-L275", "packages/effect/src/http/UrlParams.ts#L405-L412", "packages/effect/src/http/UrlParams.ts#L453-L454", "packages/effect/src/http/HttpServerResponse.ts#L474-L490", "packages/effect/src/http/HttpServerResponse.ts#L1027-L1042", "packages/effect/src/http/HttpServerResponse.ts#L1075-L1088", "packages/effect/src/http/HttpServerResponse.ts#L1104-L1115", "packages/effect/src/http/HttpBody.ts#L285-L297"],
+    "requires": {},
+    "boundary": "A multimap, distinct optional body representation and native stream adapter suffice; the empty response defaults to status 204, so compare with an explicit body-permitting status when testing absent versus present empty body."
+  },
+  "effna-http-client": {
+    "trace": "HttpClient.make constructs an AbortController, gives the transport its signal, and aborts it if interrupted before a response; FetchHttpClient passes that signal to fetch and wraps the returned response without filtering status. filterStatus transforms the response effect and constructs a StatusCodeError containing both response and request on a rejected status. Preserve transport success separately from status classification and propagate cancellation into the in-flight transport.",
+    "evidence": ["packages/effect/src/http/HttpClient.ts#L613-L619", "packages/effect/src/http/HttpClient.ts#L699-L725", "packages/effect/src/http/HttpClient.ts#L726-L744", "packages/effect/src/http/FetchHttpClient.ts#L119-L150", "packages/effect/src/http/HttpClientResponse.ts#L284-L301"],
+    "requires": {},
+    "boundary": "The fake transport can supply a native response and honor AbortSignal; the full message acceptance including multiple cookies and streamed output is unnecessary. After headers arrive, body lifetime is a separate scope/reader concern, not established by pre-response interruption alone."
+  },
+  "effna-http-router": {
+    "trace": "HttpRouter.asHttpEffect looks up request method and URL, fails RouteNotFound when no match exists and otherwise places route and params in context before running the selected handler. FindMyWay.find consults a per-method exact static path map before parameter matching. Global middleware wraps the resulting handler once per registered middleware function. Preserve literal precedence, method isolation and a single around-effect exit observation.",
+    "evidence": ["packages/effect/src/http/HttpRouter.ts#L205-L231", "packages/effect/src/http/HttpRouter.ts#L233-L268", "packages/effect/src/http/FindMyWay/internal/router.ts#L325-L328", "packages/effect/src/http/FindMyWay/internal/router.ts#L392-L406"],
+    "requires": {},
+    "boundary": "A route trie or exact-map plus parameter fallback and a middleware wrapper suffice. Global middleware surrounds the whole lookup, including failures; route-specific middleware has a different installation scope. HEAD may intentionally fall back to GET."
+  },
+  "effna-http-files": {
+    "trace": "The static handler resolves and stats the requested path before serving it, returning not found on absent files unless configured SPA fallback applies. HttpPlatform.fileResponse stats that same path and derives its ETag from its file info. For conditional requests serveFile builds the response metadata, compares If-None-Match, and returns a bodyless 304 with selected headers on a match; otherwise it proceeds with the file response. Preserve path-specific stat and validators, and avoid sending the response body on 304.",
+    "evidence": ["packages/effect/src/http/HttpStaticServer.ts#L117-L145", "packages/effect/src/http/HttpStaticServer.ts#L195-L212", "packages/effect/src/http/HttpStaticServer.ts#L501-L517", "packages/effect/src/http/HttpStaticServer.ts#L520-L543", "packages/effect/src/http/HttpPlatform.ts#L95-L124"],
+    "requires": {},
+    "boundary": "A fake filesystem, metadata-derived validator and response constructor suffice; full HTTP router and streamed-cookie acceptance are not required. SPA fallback intentionally may serve an index for qualifying missing extensionless HTML requests."
+  },
+  "effna-http-multipart": {
+    "trace": "Multipart.makeConfig passes fiber-configured part and body limits to MultipartParser.make. The underlying delimiter search retains a possible needle suffix and prepends it to the next chunk, so split boundaries are recognized. On each delimiter the parser emits the completed field once, then resets part state. When a part exceeds maxPartSize it stops and calls onError; the higher-level stream converts that limit into FileTooLarge instead of silently succeeding.",
+    "evidence": ["packages/effect/src/http/MultipartParser.ts#L100-L107", "packages/effect/src/http/MultipartParser/internal/search.ts#L88-L116", "packages/effect/src/http/MultipartParser/internal/search.ts#L118-L145", "packages/effect/src/http/MultipartParser/internal/multipart.ts#L95-L106", "packages/effect/src/http/MultipartParser/internal/multipart.ts#L112-L148", "packages/effect/src/http/Multipart.ts#L471-L481", "packages/effect/src/http/Multipart.ts#L551-L565", "packages/effect/src/http/Multipart.ts#L595-L606"],
+    "requires": {},
+    "boundary": "Chunked byte input and a delimiter matcher are enough; disk persistence and scoped temporary-file cleanup are outside this specific acceptance. MaxPartSize counts parser chunks including part headers, so it should not be described as a pure payload-byte limit without qualification."
+  }
+}

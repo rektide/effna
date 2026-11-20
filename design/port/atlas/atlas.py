@@ -121,16 +121,24 @@ def create():
         if ep: args+=['--acceptance',a,'--deps','parent-child:'+ep]
         assert cmds(*args).strip()==id, id
 
-def verify():
-    live={v['id']:v for v in map(json.loads,cmds('export').splitlines())}
+def verify_inventory(export):
+    live={v['id']:v for v in map(json.loads,export.splitlines())}
     assert {i for i,v in live.items() if 'effect-atlas' in v.get('labels',[])} == set(epics)|set(tasks)
     for id,kind,t,d,a,ep in expected():
         v=live[id]
         assert (v['title'],v['issue_type'],v['description'],v.get('acceptance_criteria',''))==(t,kind,d,a),id
         assert [(e['type'],e['depends_on_id']) for e in v.get('dependencies',[])]==([('parent-child',ep)] if ep else []),id
-    print(f'Tracker matches: {len(epics)} epics, {len(tasks)} children, one parent each and no other edges.')
+    print(f'Pass-one inventory matches: {len(epics)} epics, {len(tasks)} children, one parent each and no other edges.')
+
+def verify():
+    if (D/'dependencies/decisions.json').exists():
+        sp.run([sys.executable,'-B',str(D/'dependencies/graph.py'),'--verify'],check=True)
+    else:
+        verify_inventory(cmds('export'))
 
 if __name__=='__main__':
     if '--render' in sys.argv: render()
     if '--create' in sys.argv: create()
     if '--verify' in sys.argv: verify()
+    if '--verify-pass-one' in sys.argv:
+        verify_inventory(sp.check_output(['git','show','d9ff6860:.beads/issues.jsonl'],cwd=ROOT,text=True))

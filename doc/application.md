@@ -44,5 +44,8 @@ With a gated layer finalizer that died, the first Effect `disposeEffect`
 failed with that defect; an overlapping disposer and a later disposer both
 succeeded. Effna's `app.dispose()` observes the stored host exit, so a
 repeated call rethrows the same teardown error without retrying release.
+Run `node conformance/run.ts` and look for
+[`ADAPTED managed-disposal-fault`](../conformance/README.md#what-is-compared)
+to see the first, overlapping, and later disposers' outcomes on both runtimes.
 
 Run `zena run examples/dispatch-application.zena`: two submissions share one transport, the late submission never sends, and the single disconnect follows the interrupted journal worker's last gated use. In [the application tests](../packages/effna/test/application_test.zena), two overlapping external disposers wait while a request's cleanup is gated, then keep waiting through a second gate in the service release. The request still uses the shared service before release starts; release runs once and finishes before either disposer returns. Run `zena test --single packages/effna/test/application_test.zena` for this case and the coverage of peer interruption, startup, observer isolation, and teardown faults.

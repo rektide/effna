@@ -58,8 +58,14 @@ export function mapError<A, E, F, R>(program: Effect<A, E, R>, translate: (error
 
 /** Supply a smaller environment from the caller's services on each run. */
 export function provideFrom<A, E, R, Outer>(program: Effect<A, E, R>, select: (outer: Outer) => R): Effect<A, E, Outer> {
-  return (outer: Outer) => program(select(outer));
+  return (outer: Outer): Future<Result<A, E>> => {
+    try { return program(select(outer)); }
+    catch (e) { return rejectRun<A, E>(e); }
+  };
 }
+
+// The preview's Future.failed<T> lowering fails for some Result unions.
+async function rejectRun<A, E>(error: Error): Future<Result<A, E>> { throw error; }
 
 export function catchIf<A, E, R>(program: Effect<A, E, R>, predicate: (e: E) => boolean,
   handler: (e: E) => Effect<A, E, R>): Effect<A, E, R> {

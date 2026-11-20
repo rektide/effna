@@ -1,0 +1,26 @@
+{
+  "effna-sql-compile": {
+    "trace": "The sql constructor treats a string call as an identifier and a tagged template as segments. templateSegments preserves explicit fragments and segments but converts ordinary interpolations to Parameter. Compiler iteration writes identifier output via dialect onIdentifier, writes placeholders for parameters and pushes values to binds in encounter order. SQLite's compiler uses ? and escapes identifiers with double-quote syntax. Preserve the separation between untrusted values, explicitly quoted identifiers and deliberately raw literals.",
+    "evidence": ["packages/effect/src/sql/Statement.ts#L645-L659", "packages/effect/src/sql/Statement.ts#L730-L749", "packages/effect/src/sql/Statement.ts#L948-L982", "packages/effect/src/sql/Statement.ts#L1190-L1200", "packages/effect/src/sql/Statement.ts#L1701-L1701"],
+    "requires": {},
+    "boundary": "An ordered segment compiler and dialect quoting function suffice; no database connection is necessary. sql.unsafe and sql.literal deliberately allow raw SQL and do not provide parameterization of their literal text."
+  },
+  "effna-sql-session": {
+    "trace": "The transaction wrapper reads an existing transaction connection from context for nested scopes, increments its savepoint depth, and uses that same connection for SAVEPOINT and failure rollback. Top-level acquisition is scoped and closes after transaction finalization. Statement.stream acquires a scoped connection and delegates streaming to the driver. In mysql2, queryStream keeps its permit during cancellation, destroys the stream, awaits statement.cancel and releases only afterward; cancellation waits for query settlement and KILL completion or destroys the connection on timeout. Preserve both transaction affinity and cancellation-before-reuse at the driver boundary.",
+    "evidence": ["packages/effect/src/sql/SqlClient.ts#L713-L739", "packages/effect/src/sql/SqlClient.ts#L740-L757", "packages/effect/src/sql/SqlClient.ts#L783-L804", "packages/effect/src/sql/Statement.ts#L1532-L1553", "packages/sql/mysql2/src/MysqlClient.ts#L574-L617", "packages/sql/mysql2/src/MysqlClient.ts#L625-L670"],
+    "requires": {},
+    "boundary": "The generic executeStream interface does not itself guarantee the driver has cancelled and acknowledged the cursor; mysql2 implements a concrete guarded cancellation, while several other drivers report executeStream unimplemented. A fake connection and scoped cancellation handshake suffice to exercise this acceptance."
+  },
+  "effna-sql-schema": {
+    "trace": "SqlResolver.findById encodes and partitions request IDs, executes the batch once, decodes the entire result array before completing requests, and matches each decoded row by ResultId through the request map. Returned order is therefore independent of request order, while unfilled keys complete with NoSuchElement. A bad row fails decoding rather than being mistaken for a missing key. Preserve decode-before-completion and key-based matching.",
+    "evidence": ["packages/effect/src/sql/SqlResolver.ts#L242-L259", "packages/effect/src/sql/SqlResolver.ts#L261-L294"],
+    "requires": {},
+    "boundary": "A per-key map, injected batched execute callback and row validator suffice; a real SQL connection, full statement compiler, or the complete all-errors nested-path schema acceptance are not needed. Missing IDs fail rather than yielding an empty collection in findById."
+  },
+  "effna-sql-migrate": {
+    "trace": "fromRecord parses numbered names and sorts by id. The migrator reads the latest recorded id, rejects duplicate ids and selects only newer migrations. On transactional dialects it inserts required rows before running the migrations but executes the entire run with sql.withTransaction, so a failed migration rolls back the records. On ClickHouse it executes without a transaction and inserts each record only after that migration succeeds. Preserve the appropriate atomicity or success-before-record policy.",
+    "evidence": ["packages/effect/src/sql/Migrator.ts#L192-L215", "packages/effect/src/sql/Migrator.ts#L263-L305", "packages/effect/src/sql/Migrator.ts#L307-L327", "packages/effect/src/sql/Migrator.ts#L350-L355", "packages/effect/src/sql/Migrator.ts#L447-L459"],
+    "requires": {},
+    "boundary": "The transactional branch needs a transaction with rollback, a narrower primitive than effna-sql-session's combined nested-savepoint and cursor-interruption acceptance; ClickHouse uses a nontransactional alternative. Selection uses the highest recorded id, not a set of all previously applied ids, so missing earlier migrations are not backfilled."
+  }
+}

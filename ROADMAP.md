@@ -7,7 +7,8 @@ status: proposed
 generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
 updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
 sources:
-  - { resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP", title: Ran the maintained changes CLI and qualified the late shutdown cut on the supported preview }
+  - { resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP", title: Checked changes CLI shutdown, combined notice and batch lifetimes, and isolated early disconnect in error-translated dispatch }
+  - { resource: "opencode://ses_e04ef9b56ffeT48CT5h0Xdd4z7", title: Verified keyed watch shutdown status, the final descriptor read and callable recovery on the supported preview }
   - { resource: "https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/changes/bin/changes.zena#L288-L302", title: The release-notes CLI consumes the completed Git command, with a local fallback on failure }
   - { resource: "opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0", title: Set the development direction after the dispatch application milestone }
   - { resource: /design/port/luffect0.gpt61t.md, title: Original port strategy, upstream drift, and consumer-driven sequencing }
@@ -42,24 +43,26 @@ CLI reported the notes path. When Git failed, the CLI warned and still wrote
 the notes. Adding an Effna scope there would remove no manual cleanup. A
 service subprocess which must outlive its start call poses a different question.
 
-The [Zebra watch trial](doc/consumer/zebra.md) found the next reporting boundary:
-`ServicePool.stopAll` catches each service's stop error and keeps draining, but
-does not tell its caller which service failed. The trial retained a dependent's
-exit 23 and a service's exit 17 and still reaped the remaining service. Start
-the next change at [the keyed stop-error patch](integration/zebra/retain-stop-faults.patch).
-Test a **successful build with a failed shutdown**: both facts should be
-reported, cleanup should finish, and the CLI needs an explicit exit-status
-policy. This answers a downstream question before committing Effna to a
-shared reporting API.
+The [local Zebra watch trial](doc/consumer/zebra.md) now reports a service
+shutdown failure separately from the build result. After a successful build,
+the driver reported `build succeeded (3 ran)`, identified the service that
+exited 17, and exited **1**. The host trace showed both children reaped before
+the report. Clean shutdown still exited **0**. The [status policy](integration/zebra/watch-stop-status.patch)
+belongs to the downstream reporter.
 
-For the callable core, qualify each **composition that holds a borrowed
-service** at the caller, rather than inferring safety from `provideScoped`
-alone. One confirmed gap is `mapError` in [the callable implementation](packages/effna/src/effect.zena).
-With a scoped lease, cancellation, and an error-translated operation parked
-in cleanup, the provider released the lease before the operation's final use.
-The error translator itself never ran. [The dispatch build](examples/dispatch-build.zena)
-uses this wrapper around a delivery that borrows transport clients. See
-`effna-program-map-error-drain` for the failing order and regression criteria.
+On cancellation, callable `flatMap` and `flatMapUnion` wait for the active
+operand. The [NDJSON check](doc/consumer/ndjson.md#cancellation-during-a-composed-read)
+observed the final read, one close, then interruption. The same ordering holds
+through `map`, `catchIf`, `retryOnce`, and sequential `partition`: in a combined
+check of the [notice caller](examples/test/notice-settlement_test.zena), delivery
+made its last use of the mailer before disconnect, and the next item never started.
+
+**Next: fix `mapError` (`effna-program-map-error-drain`).** A gated journal
+using the [dispatch operation](examples/dispatch/program.zena) flushed an
+accepted delivery's receipt before disconnect. Wrapping that same operation
+in `mapError`, as [the dispatch build](examples/dispatch-build.zena) does,
+let the provider disconnect while the flush was still waiting. The translator
+was never called. Keep that direct-versus-wrapped control for the repair.
 
 1. **Can `Future<Result<A,E>>` carry enough failure information?** Today a typed body failure plus a thrown release error is preserved in `ScopeCleanupError`; interruption plus release faults requires a caller-owned sink. Exercise both in the second consumer and compare with upstream `Exit`/`Cause`. Prefer the current representation while the caller can recover all required information. If it forces the application to reconstruct causes or loses one, decide on a common outcome representation before adding more cleanup combinators.
 2. **How should independently authored services compose?** `flatMapUnion` combines reference-valued errors. Environments are explicit records; a Layer graph can share a recipe by identity. Record the actual wiring required by the second application. Introduce keyed Context/provision if it removes repeated manual wiring across consumers; verify unsatisfied requirements at compile time. Keep explicit records if they do the job better on Zena.

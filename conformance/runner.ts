@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
+import { cleanupContracts } from './cleanup-contracts.ts';
 
 const here = import.meta.dirname;
 const effectCommit = '82904fe2d693f175e1cad7e0d755d6538ae8490a';
@@ -9,7 +10,7 @@ const effectVersion = '4.1.4';
 const zenaVersion = '0.0.2-preview.1';
 const cases = [
   'typed-short-circuit', 'retry-exhaustion', 'scope-close',
-  'scope-cleanup-throw', 'scope-cleanup-gated', 'scope-cleanup-success-throw', 'scope-cleanup-err-clean',
+  ...cleanupContracts.keys(),
   'program-cause-replay', 'program-catch-if', 'program-finalizer-defect',
 ];
 const exec = promisify(execFile);
@@ -18,6 +19,7 @@ type Observation = {
   id: string;
   outcome: { kind: 'success' | 'failure'; value: string };
   trace: string[];
+  native?: string[];
 };
 
 async function run(file: string, args: string[], cwd = here) {
@@ -45,6 +47,10 @@ async function effnaProbe() {
   return run(zena, ['run', '--no-cache', 'effna-probe.zena']);
 }
 
+function isTrace(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
 function records(stdout: string) {
   const observations = new Map<string, Observation>();
   for (const line of stdout.split(/\r?\n/)) {
@@ -54,7 +60,7 @@ function records(stdout: string) {
     if (!cases.includes(id)) throw new Error(`Unexpected contract: ${JSON.stringify(id)}`);
     if (observations.has(id)) throw new Error(`Duplicate contract: ${id}`);
     if (!['success', 'failure'].includes(record.outcome?.kind) || typeof record.outcome?.value !== 'string' ||
-        !Array.isArray(record.trace) || record.trace.some((event: unknown) => typeof event !== 'string')) {
+        !isTrace(record.trace) || (cleanupContracts.has(id) ? !isTrace(record.native) : 'native' in record)) {
       throw new Error(`Malformed observation for ${id}: ${line}`);
     }
     observations.set(id, record);
@@ -95,11 +101,19 @@ export async function main(args: string[]) {
   for (const id of cases) {
     const reference = effect.get(id);
     const current = effna.get(id);
-    if (isDeepStrictEqual(reference, current)) {
+    const adapted = cleanupContracts.get(id);
+    const pair = `  Effect: ${JSON.stringify(reference)}\n  Effna:  ${JSON.stringify(current)}`;
+    if (adapted && isDeepStrictEqual(reference, adapted.effect) && isDeepStrictEqual(current, adapted.effna)) {
+      console.log(`ADAPTED ${id}\n${pair}`);
+    } else if (!adapted && isDeepStrictEqual(reference, current)) {
       console.log(`MATCH ${id}`);
     } else {
       mismatches += 1;
-      console.error(`MISMATCH ${id}\n  Effect: ${JSON.stringify(reference)}\n  Effna:  ${JSON.stringify(current)}`);
+      console.error(`MISMATCH ${id}\n${pair}`);
+      if (adapted) {
+        if (!isDeepStrictEqual(reference, adapted.effect)) console.error(`  Expected Effect: ${JSON.stringify(adapted.effect)}`);
+        if (!isDeepStrictEqual(current, adapted.effna)) console.error(`  Expected Effna:  ${JSON.stringify(adapted.effna)}`);
+      }
     }
   }
   if (negative && !mismatches) {

@@ -1,0 +1,171 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {Result} from 'zena:core';
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {Effect, fail, succeed} from 'rektide:effna/effect';
+import {Defect, Failure, Interrupted, Success, awaitExit} from 'rektide:effna/exit';
+import {Scope, ScopeCleanupError, acquireRelease, scoped} from 'rektide:effna/scope';
+
+type Answer = Result<String, String>;
+type Program = Effect<String, String, null>;
+
+function require(check: boolean, message: String): void {
+  if (!check) { throw new Error(message); }
+}
+
+function recordResult(native: JsonArray, at: String, answer: Answer?): void {
+  if (answer == null) { native.push(`${at}:none`); }
+  else if (let (true, value) = answer) { native.push(`${at}:Ok:${value}`); }
+  else if (let (false, error) = answer) { native.push(`${at}:Err:${error}`); }
+  else { throw new Error(`${at}: unreachable result`); }
+}
+
+function recordError(native: JsonArray, at: String, error: Error, cleanup: Error): void {
+  if (error is ScopeCleanupError<String, String>) {
+    native.push(`${at}:ScopeCleanupError`);
+    recordResult(native, `${at}:body`, error.bodyResult);
+    let bodyError = error.bodyError;
+    if (bodyError != null) { native.push(`${at}:body-error:${bodyError.message}`); }
+    for (let fault in error.releases) {
+      require(fault == cleanup, `${at}: expected the exact cleanup error`);
+      native.push(`${at}:release:${fault.message}`);
+    }
+  } else { native.push(`${at}:Error:${error.message}`); }
+}
+
+async function cleanupExit(mode: String): Future<void> {
+  let id = `scope-cleanup-${mode}`;
+  let trace = new JsonArray();
+  let native = new JsonArray();
+  let early = mode == 'interrupt-throw';
+  let late = mode == 'late-interrupt';
+  let gated = mode == 'gated' || early || late;
+  let cleanup = new Error('cleanup-marker');
+  let faults = new GrowableArray<Error>();
+  let bodyGate = new Completer<void>();
+  let cleanupGate = new Completer<void>();
+  let parked = new Completer<void>();
+  var parkedBodyCancelled = false;
+  var bodyResult: Answer? = null;
+  var outerRan = false;
+  var outerError: Error? = null;
+
+  let release = (_: String, _: null): Future<void> => {
+    trace.push('inner');
+    // The callable release accepts the resource, not an Exit. Read evidence
+    // of the actual body's result or native cancellation saved at its edge.
+    if (parkedBodyCancelled) { native.push('inner:cancel'); }
+    recordResult(native, 'inner', bodyResult);
+    if (gated) return (async (): Future<void> => {
+      trace.push('cleanup:wait');
+      parked.complete();
+      await cleanupGate.future;
+      trace.push(if (early) 'cleanup:throw' else 'cleanup:defect');
+      throw cleanup;
+    })();
+    if (mode == 'err-clean') {
+      trace.push('cleanup:ok');
+      return (async (): Future<void> => {})();
+    }
+    trace.push('cleanup:throw');
+    throw cleanup;
+  };
+
+  let inner = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+    await acquireRelease<String, String, null>(scope, succeed<String, String, null>('resource'), release)(null);
+    trace.push('body');
+    if (early) {
+      try { await bodyGate.future; } cancel { parkedBodyCancelled = true; }
+      throw new Error('cancelled body resumed');
+    }
+    let body = if (mode == 'success-throw') succeed<String, String, null>('body-value') else fail<String, String, null>('body-marker');
+    let result = await body(null);
+    bodyResult = result;
+    return result;
+  }, faults);
+
+  let wrapped = async (): Future<Answer> => {
+    let running = inner(null);
+    var returned: Answer? = null;
+    var cancelled = false;
+    try {
+      try {
+        // Keep awaiting the actual worker; do not let a cancelled await report
+        // before the scope settles, or swallow cancellation of that future.
+        for (var once = true; once; once = false) shielded { returned = await running; }
+      } cancel { cancelled = true; }
+      catch (error) { outerError = error; }
+    } finally {
+      outerRan = true;
+      trace.push('outer');
+      if (cancelled) {
+        native.push('outer:cancel');
+        trace.push('on-interrupt');
+      } else {
+        let error = outerError;
+        if (error != null) { recordError(native, 'outer', error, cleanup); }
+        else { recordResult(native, 'outer', returned); }
+      }
+    }
+    let error = outerError;
+    if (error != null) { throw error; }
+    if (returned != null) { return returned; }
+    throw new Error('missing native outcome');
+  };
+
+  let owner = new TaskGroup();
+  let worker = owner.spawn(wrapped);
+  let observation = awaitExit<String, String>(worker);
+  drainMicrotasks();
+  if (early || late) {
+    require(!worker.isCompleted && !observation.isCompleted && !outerRan && parked.future.isCompleted == late,
+      `${id}: wrong cancellation cut`);
+    trace.push('cancel:request');
+    owner.cancel();
+    drainMicrotasks();
+  }
+  if (gated) {
+    require(parked.future.isCompleted && !outerRan && !worker.isCompleted && !observation.isCompleted,
+      `${id}: observed an exit before the cleanup gate`);
+    trace.push('gate:open');
+    cleanupGate.complete();
+  }
+  let exit = await observation;
+  trace.push('observed');
+  let outcome = new JsonObject();
+  outcome['kind'] = 'failure';
+  if (exit is Defect) {
+    require(exit.error == outerError, `${id}: worker did not propagate its exact throw`);
+    native.push('worker:Defect');
+    recordError(native, 'worker', exit.error, cleanup);
+    outcome['value'] = 'Defect';
+  } else if (exit is Interrupted) {
+    native.push('worker:Interrupted');
+    outcome['value'] = 'Interrupted';
+  } else if (exit is Failure<String>) {
+    native.push(`worker:Failure:${exit.error}`);
+    outcome['value'] = 'Failure';
+  } else if (exit is Success<String>) {
+    native.push(`worker:Success:${exit.value}`);
+    outcome['kind'] = 'success';
+    outcome['value'] = exit.value;
+  }
+  // Read the sink at first observation, never after joining the owner.
+  native.push(`sink:length:${faults.length}`);
+  for (let fault in faults) {
+    require(fault == cleanup, `${id}: expected the exact sink error`);
+    native.push(`sink:release:${fault.message}`);
+  }
+  try { await owner.join(); } catch (error) { if (error != outerError) { throw error; } }
+  let record = new JsonObject();
+  record['id'] = id;
+  record['outcome'] = outcome;
+  record['trace'] = trace;
+  record['native'] = native;
+  console.log(`CONTRACT ${stringify(record)}`);
+}
+
+export async function runCleanupProbe(): Future<void> {
+  for (let mode in ['throw', 'gated', 'success-throw', 'err-clean', 'interrupt-throw', 'late-interrupt']) {
+    await cleanupExit(mode);
+  }
+}

@@ -1,0 +1,92 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, sync} from 'rektide:effna/effect';
+import {awaitExit, Success, Failure, Defect, Interrupted} from 'rektide:effna/exit';
+import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
+
+class Receipt {}
+class Rejected {}
+type Answer = Result<Receipt, Rejected>;
+
+export let tests = suite('Worker exit observation', () => {
+  test('success, typed failure and thrown Error keep the original object', async (): Future<void> => {
+    let receipt = new Receipt();
+    let rejection = new Rejected();
+    let broken = new Error('broken transport');
+    for (let mode in [0, 1, 2]) {
+      let pending = new Completer<Answer>();
+      let observation = awaitExit<Receipt, Rejected>(pending.future);
+      equal(observation.isCompleted, false);
+      if (mode == 0) { pending.complete((true, receipt)); }
+      if (mode == 1) { pending.complete((false, rejection)); }
+      if (mode == 2) { pending.fail(broken); }
+      let exit = await observation;
+      if (exit is Success<Receipt>) { equal(mode, 0); equal(exit.value == receipt, true); }
+      else if (exit is Failure<Rejected>) { equal(mode, 1); equal(exit.error == rejection, true); }
+      else if (exit is Defect) { equal(mode, 2); equal(exit.error == broken, true); }
+      else { throw new Error('not an interruption'); }
+    }
+  });
+
+  test('cancelling only the observer ends its wait natively while a peer still sees success', async (): Future<void> => {
+    let pending = new Completer<Answer>();
+    let workerOwner = new TaskGroup();
+    let worker = workerOwner.spawn(async (): Future<Answer> => await pending.future);
+    let supervisor = new TaskGroup();
+    let watching = supervisor.spawn(() => awaitExit<Receipt, Rejected>(worker));
+    let peer = awaitExit<Receipt, Rejected>(worker);
+    supervisor.cancel();
+    await supervisor.join();
+    let diagnosticOwner = new TaskGroup();
+    var observerCancelled = false;
+    diagnosticOwner.spawn(async (): Future<void> => {
+      try { await watching; } cancel { observerCancelled = true; }
+    });
+    await diagnosticOwner.join();
+    equal(observerCancelled, true);
+    equal(worker.isCompleted, false);
+    equal(workerOwner.isCancelled, false);
+    equal(peer.isCompleted, false);
+    let receipt = new Receipt();
+    pending.complete((true, receipt));
+    let exit = await peer;
+    if (exit is Success<Receipt>) { equal(exit.value == receipt, true); }
+    else { throw new Error('worker should have succeeded'); }
+    await workerOwner.join();
+  });
+
+  test('worker interruption becomes data only after its scoped release settles', async (): Future<void> => {
+    let park = new Completer<void>();
+    let release = new Completer<void>();
+    var trace = '';
+    let run = scoped<Receipt, Rejected, null>((scope: Scope) => async (_: null): Future<Answer> => {
+      let acquire: Effect<Receipt, Rejected, null> = sync<Receipt, Rejected, null>(() => new Receipt());
+      await acquireRelease<Receipt, Rejected, null>(scope, acquire, async (_: Receipt, _: null): Future<void> => {
+        trace += 'releasing;';
+        await release.future;
+        trace += 'released;';
+      })(null);
+      trace += 'parked;';
+      await park.future;
+      return (true, new Receipt());
+    }, new GrowableArray<Error>());
+    let owner = new TaskGroup();
+    let worker = owner.spawn(() => run(null));
+    let observation = awaitExit<Receipt, Rejected>(worker);
+    drainMicrotasks();
+    equal(trace, 'parked;');
+    owner.cancel();
+    drainMicrotasks();
+    equal(trace, 'parked;releasing;');
+    equal(worker.isCompleted, false);
+    equal(observation.isCompleted, false);
+    release.complete();
+    let exit = await observation;
+    equal(exit is Interrupted, true);
+    equal(trace, 'parked;releasing;released;');
+    equal((await awaitExit<Receipt, Rejected>(worker)) is Interrupted, true);
+    await owner.join();
+  });
+});

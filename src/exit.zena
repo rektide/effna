@@ -1,0 +1,47 @@
+import {Completer, checkCancellation, currentScope} from 'zena:async';
+import {Result} from 'zena:core';
+
+export final class Success<A> {
+  value: A;
+  new(this.value);
+}
+
+export final class Failure<E> {
+  error: E;
+  new(this.error);
+}
+
+export final class Defect {
+  error: Error;
+  new(this.error);
+}
+
+export final class Interrupted {}
+
+/** One terminal outcome; not a combined cause or an executable effect. */
+export type Exit<A, E> = Success<A> | Failure<E> | Defect | Interrupted;
+
+async function observe<A, E>(worker: Future<Result<A, E>>, report: Completer<Exit<A, E>>): Future<void> {
+  let observer = currentScope();
+  try {
+    let result = await worker;
+    if (let (true, value) = result) { report.complete(new Success<A>(value)); }
+    else if (let (false, error) = result) { report.complete(new Failure<E>(error)); }
+  } cancel {
+    // Either the observer's scope cancelled our wait, or the worker itself
+    // settled cancelled. Only the latter is a terminal outcome to publish.
+    if (!observer.isCancelled) { report.complete(new Interrupted()); }
+  } catch (error) {
+    report.complete(new Defect(error));
+  }
+}
+
+/** Observe the actual future of already-started work without owning it. */
+export async function awaitExit<A, E>(worker: Future<Result<A, E>>): Future<Exit<A, E>> {
+  checkCancellation();
+  let report = new Completer<Exit<A, E>>();
+  // The native cancel clause cannot turn its own future into a value. This
+  // helper publishes to a separate future and still unwinds natively.
+  observe<A, E>(worker, report);
+  return await report.future;
+}

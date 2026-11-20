@@ -2,6 +2,7 @@ import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {TestClock} from 'rektide:effna/clock';
+import {awaitExit, Failure, Interrupted, Success} from 'rektide:effna/exit';
 import {Semaphore, make, withPermit} from 'rektide:effna/semaphore';
 import {Refused} from './dispatch/outbox.zena';
 import {Unrecorded} from './dispatch/journal.zena';
@@ -57,26 +58,22 @@ async function trial(sem: Semaphore): Future<void> {
   };
 
   let a = dispatch(sem, 'A', 10, ports);
+  let aExit = awaitExit<i32, TimedDeliveryIssue>(a);
   let b = dispatch(sem, 'B', 100, ports);
   drainMicrotasks();
   equal(sends, 'AB');
   equal(active, 2);
 
   let third = new TaskGroup();
-  var cancelled = false;
-  third.spawn(async (): Future<void> => {
-    let running = dispatch(sem, 'C', 100, ports);
-    try {
-      for (var once = true; once; once = false) shielded { await running; }
-    } cancel { cancelled = true; }
-  });
+  let c = third.spawn(() => dispatch(sem, 'C', 100, ports));
+  let cExit = awaitExit<i32, TimedDeliveryIssue>(c);
   let d = dispatch(sem, 'D', 100, ports);
   drainMicrotasks();
   equal(sends, 'AB', 'C and D must wait before touching transport');
   equal(time.pending(), 2, 'waiting dispatches must not start journal timers');
   third.cancel();
   await third.join();
-  equal(cancelled, true);
+  equal((await cExit) is Interrupted, true);
 
   equal(time.advanceTo(10), 1);
   drainMicrotasks();
@@ -84,6 +81,7 @@ async function trial(sem: Semaphore): Future<void> {
   equal(active, 2);
   equal(sends, 'AB', 'deadline must not release the permit during cleanup');
   equal(a.isCompleted, false);
+  equal(aExit.isCompleted, false);
   equal(d.isCompleted, false);
 
   cleanupA.complete();
@@ -92,11 +90,14 @@ async function trial(sem: Semaphore): Future<void> {
   equal(sends, 'ABD');
   equal(peak, 2);
   equal(active, 1);
-  if (let (false, issue) = await a) {
+  let outcome = await aExit;
+  if (outcome is Failure<TimedDeliveryIssue>) {
+    let issue = outcome.error;
     if (issue is JournalTimedOut) { equal(issue.receipt, 1); }
     else { throw new Error('wrong outcome for A'); }
   } else { throw new Error('A should have timed out'); }
-  if (let (true, receipt) = await d) { equal(receipt, 3); }
+  let next = await awaitExit<i32, TimedDeliveryIssue>(d);
+  if (next is Success<i32>) { equal(next.value, 3); }
   else { throw new Error('D should have run exactly once'); }
 
   parkB.complete();

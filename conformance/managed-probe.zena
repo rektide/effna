@@ -1,0 +1,106 @@
+import {Completer, drainMicrotasks} from 'zena:async';
+import {Result} from 'zena:core';
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {Effect, sync} from 'rektide:effna/effect';
+import {Interrupted, Success} from 'rektide:effna/exit';
+import {AdmissionClosed, Application, resource, startIn} from 'rektide:effna/layer';
+import {Scope, ScopeCleanupError, scoped} from 'rektide:effna/scope';
+
+type Service = {marker: String};
+type HostAnswer = Result<null, String>;
+
+async function observeDispose(disposal: Future<void>): Future<Error?> {
+  try { await disposal; return null; } catch (error) { return error; }
+}
+
+function recordDispose(native: JsonArray, at: String, error: Error?, marker: Error): void {
+  if (error == null) { native.push(`${at}:returned`); return; }
+  if (!(error is ScopeCleanupError<null, String>)) { throw error; }
+  native.push(`${at}:threw:ScopeCleanupError`);
+  let body = error.bodyResult;
+  if (body == null || error.bodyError != null) { throw new Error(`${at}: missing successful host body`); }
+  if (let (true, _) = body) { native.push(`${at}:body:Ok:null`); }
+  else { throw new Error(`${at}: expected a successful host body`); }
+  if (error.releases.length != 1 || error.releases[0] != marker) { throw new Error(`${at}: expected the exact release error once`); }
+  native.push(`${at}:release:Error(${error.releases[0].message})`);
+}
+
+export async function runManagedProbe(): Future<void> {
+  let trace = new JsonArray();
+  let native = new JsonArray();
+  let published = new Completer<Application<Service>>();
+  let ownerGate = new Completer<void>();
+  let park = new Completer<void>();
+  let releasing = new Completer<void>();
+  let releaseGate = new Completer<void>();
+  let marker = new Error('release-marker');
+  let sink = new GrowableArray<Error>();
+  let owner = scoped<null, String, null>((scope: Scope) => async (_: null): Future<HostAnswer> => {
+    let layer = resource<Service, String, null>(sync<Service, String, null>((): Service => {
+      trace.push('layer:build');
+      return {marker: 'shared-service'};
+    }), async (issued: Service, _: null): Future<void> => {
+      if (issued.marker != 'shared-service') { throw new Error('wrong released service'); }
+      trace.push('layer:releasing');
+      releasing.complete();
+      await releaseGate.future;
+      trace.push('layer:died');
+      throw marker;
+    });
+    let started = await startIn<Service, String, null>(scope, layer, null, sink);
+    if (started is Success<Application<Service>>) { published.complete(started.value); }
+    else { throw new Error('application did not start'); }
+    await ownerGate.future;
+    return (true, null);
+  }, sink)(null);
+  let app = await published.future;
+  let work: Effect<null, String, Service> = async (issued: Service): Future<HostAnswer> => {
+    trace.push(`worker:${issued.marker}`);
+    await park.future;
+    return (true, null);
+  };
+  let worker = app.submit<null, String>(work);
+  let denied = sync<null, String, Service>((): null => { trace.push('late:ran'); return null; });
+
+  trace.push('first:start');
+  let first = app.dispose();
+  let captureFirst = observeDispose(first);
+  await releasing.future;
+  drainMicrotasks();
+  if (!worker.isCompleted || !((await worker) is Interrupted)) { throw new Error('admitted worker must settle interrupted'); }
+  native.push('worker:Interrupted');
+
+  trace.push('overlap:start');
+  let overlap = app.dispose();
+  let captureOverlap = observeDispose(overlap);
+  if (!((await app.submit<null, String>(denied)) is AdmissionClosed)) { throw new Error('must reject work during release'); }
+  native.push('late:during:AdmissionClosed');
+  drainMicrotasks();
+  if (first.isCompleted || overlap.isCompleted) { throw new Error('both disposals must wait for the gated release'); }
+  trace.push('gate:open');
+  releaseGate.complete();
+  let firstError = await captureFirst;
+  let overlapError = await captureOverlap;
+  trace.push('disposers:observed');
+  let laterError = await observeDispose(app.dispose());
+  recordDispose(native, 'first', firstError, marker);
+  recordDispose(native, 'overlap', overlapError, marker);
+  recordDispose(native, 'later', laterError, marker);
+  if (firstError == null || firstError != overlapError || firstError != laterError) { throw new Error('must replay the same teardown error'); }
+  native.push('disposals:same-error');
+  if (!((await app.submit<null, String>(denied)) is AdmissionClosed)) { throw new Error('must reject work after release'); }
+  native.push('late:after:AdmissionClosed');
+
+  ownerGate.complete();
+  await owner;
+  native.push(`sink:length:${sink.length}`);
+  let outcome = new JsonObject();
+  outcome['kind'] = 'failure';
+  outcome['value'] = 'ScopeCleanupError';
+  let record = new JsonObject();
+  record['id'] = 'managed-disposal-fault';
+  record['outcome'] = outcome;
+  record['trace'] = trace;
+  record['native'] = native;
+  console.log(`CONTRACT ${stringify(record)}`);
+}

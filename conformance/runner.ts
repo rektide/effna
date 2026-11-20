@@ -3,16 +3,12 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { cleanupContracts } from './cleanup-contracts.ts';
+import { managedDisposalFault } from './managed-contract.ts';
 
 const here = import.meta.dirname;
 const effectCommit = '82904fe2d693f175e1cad7e0d755d6538ae8490a';
 const effectVersion = '4.1.4';
 const zenaVersion = '0.0.2-preview.1';
-const cases = [
-  'typed-short-circuit', 'retry-exhaustion', 'scope-close',
-  ...cleanupContracts.keys(),
-  'program-cause-replay', 'program-catch-if', 'program-finalizer-defect',
-];
 const exec = promisify(execFile);
 
 type Observation = {
@@ -21,6 +17,16 @@ type Observation = {
   trace: string[];
   native?: string[];
 };
+
+const adaptedContracts = new Map<string, { effect: Required<Observation>; effna: Required<Observation> }>([
+  ...cleanupContracts,
+  [managedDisposalFault.effect.id, managedDisposalFault],
+]);
+const cases = [
+  'typed-short-circuit', 'retry-exhaustion', 'scope-close',
+  ...adaptedContracts.keys(),
+  'program-cause-replay', 'program-catch-if', 'program-finalizer-defect',
+];
 
 async function run(file: string, args: string[], cwd = here) {
   return (await exec(file, args, { cwd, timeout: 60_000 })).stdout;
@@ -60,7 +66,7 @@ function records(stdout: string) {
     if (!cases.includes(id)) throw new Error(`Unexpected contract: ${JSON.stringify(id)}`);
     if (observations.has(id)) throw new Error(`Duplicate contract: ${id}`);
     if (!['success', 'failure'].includes(record.outcome?.kind) || typeof record.outcome?.value !== 'string' ||
-        !isTrace(record.trace) || (cleanupContracts.has(id) ? !isTrace(record.native) : 'native' in record)) {
+        !isTrace(record.trace) || (adaptedContracts.has(id) ? !isTrace(record.native) : 'native' in record)) {
       throw new Error(`Malformed observation for ${id}: ${line}`);
     }
     observations.set(id, record);
@@ -101,7 +107,7 @@ export async function main(args: string[]) {
   for (const id of cases) {
     const reference = effect.get(id);
     const current = effna.get(id);
-    const adapted = cleanupContracts.get(id);
+    const adapted = adaptedContracts.get(id);
     const pair = `  Effect: ${JSON.stringify(reference)}\n  Effna:  ${JSON.stringify(current)}`;
     if (adapted && isDeepStrictEqual(reference, adapted.effect) && isDeepStrictEqual(current, adapted.effna)) {
       console.log(`ADAPTED ${id}\n${pair}`);

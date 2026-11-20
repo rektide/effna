@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runCleanupReference } from './cleanup-reference.ts';
+import { runManagedReference } from './managed-reference.ts';
 import { runProgramReference } from './program-reference.ts';
 
 // Load public modules from the exact checkout verified by the runner. The
@@ -69,4 +70,5 @@ await typedShortCircuit();
 await retryExhaustion(process.argv[3] === '--negative-control' ? 1 : 2);
 await scopeClose();
 await runCleanupReference(source);
+await runManagedReference(source);
 await runProgramReference(source);

@@ -9,7 +9,7 @@ generated:
   at: 2026-11-20
 sources:
   - resource: "opencode://ses_e0549602dffeQVZUobnuTs6l98"
-    title: Compared synchronous and gated cleanup, tested both cancellation cuts, and made the native outcomes visible
+    title: Compared native cleanup outcomes at both cancellation cuts and after a fault in managed disposal
   - resource: "opencode://ses_e07f5b1f2ffeGmFjJUZGWs6MbU"
     title: Added the three interpreted-program scenarios and wired them into the pinned comparison
   - resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu"
@@ -22,6 +22,8 @@ sources:
     title: Effect onExit handles both callback throws and returned cleanup effects
   - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Effect.test.ts#L3374-L3392
     title: Effect's outer onInterrupt sees interruption after an inner finalizer throws
+  - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/ManagedRuntime.ts#L401-L428
+    title: Effect closes admission, then signals external waiters when disposal finishes, even on a fault
   - resource: https://registry.npmjs.org/-/npm/v1/attestations/effect@4.1.4
     title: Provenance tying the npm tarball to an earlier commit
   - resource: https://github.com/elematic/zena/releases/tag/v0.0.2-preview.1
@@ -35,7 +37,7 @@ Run `node conformance/run.ts` from the repository root. The runner executes the
 and compares their observations. This complements `zena test`; a match covers
 only these scenarios, not general Effect compatibility.
 The Zena probe depends on [the core package](../packages/effna/zena-package.json)
-through [its workspace manifest](zena-package.json). Nine regression cases
+through [its workspace manifest](zena-package.json). Ten regression cases
 use the public callable API. Three interpreted cases use the opt-in
 `rektide:effna/program` API from [the program probe](program-probe.zena),
 compared with [the Effect program reference](program-reference.ts). No probe
@@ -83,6 +85,7 @@ node conformance/run.ts
 | `scope-cleanup-err-clean` | Successful cleanup leaves `Err(body-marker)` unchanged for the outer finalizer and the caller. Neither interrupt handler runs. | Effect retains one `Fail`; Effna returns an `Err` tuple, not a thrown defect. |
 | `scope-cleanup-interrupt-throw` | Cancel a parked body. A separate gate keeps its throwing cleanup pending; the outer interrupt handler runs once after cleanup and before the independent observer sees the worker exit. | Effect reports ordered `Interrupt(23), Die(cleanup-marker)` and passes interruptor `23` to `onInterrupt`. Effna's native `cancel` path has no interruptor ID. The observer sees `Interrupted` and reads the exact release error in the sink at first observation, before joining. |
 | `scope-cleanup-late-interrupt` | Cancel only after the typed body failed and cleanup parked. The outer observer and worker stay pending until release. | Effect reports ordered `Die(body-marker), Die(cleanup-marker), Interrupt(23)` and runs `onInterrupt`. Effna sees `Defect(ScopeCleanupError)` with the original body `Err` and cleanup `Error`; the interrupt handler does not run and the sink stays empty. The [NDJSON host test](../integration/ndjson/check.sh) checks this cut against a real descriptor. |
+| `managed-disposal-fault` | An admitted worker uses the service and is interrupted. Both external disposers wait through the gate in the one layer release, which then faults. Work submitted during release or after disposal never runs. | Effect's first `disposeEffect` gets the exact `Die(release-error)`; the overlapping and later disposers succeed. Effna's three `dispose()` calls throw the same `ScopeCleanupError` containing the exact release error. Denied work sees `Die("ManagedRuntime disposed")` on Effect via `runPromiseExit`, but `AdmissionClosed` on Effna, not the admitted worker's `Interrupted`. |
 | `program-cause-replay` | Raw combination keeps `Fail(typed)` then `Die(raw-defect)` and drops the equal second `Fail`. Both capture and replay expose the same reasons; the producer runs once. | Effect's captured `Exit` is already an effect. Effna replays the captured value with `fromExit` under `runFutureExit`, not by rerunning the producer. |
 | `program-catch-if` | The predicate sees only `first`. Accept calls the handler with `first` and returns `recovered:first`; decline (which would accept `second`) never calls the handler and retains both failures in order. | The trace records the accept result; the record's outcome is from the decline run. |
 | `program-finalizer-defect` | The finalizer sees `Fail(body-failed)` and throws while constructing cleanup. The finalized cause is `Die(body-failed)` then `Die(finalizer-threw)`, with both original payloads. Neither typed predicate nor handler runs. | Both probes inspect finalization before typed recovery, which could otherwise hide where retagging occurred. Effna runs recovery on the replayed exit; it does not rerun the body or finalizer. |
@@ -99,8 +102,16 @@ on both sides, plus the Effna sink. Effna's release callback takes a resource,
 not an exit; it reads the actual body result or cancellation saved by the
 probe. Both probes verify the cleanup error's identity before rendering it.
 
-The runner labels each cleanup case `ADAPTED` and prints both full records
-only when each matches its own [expected record](cleanup-contracts.ts). A
+The [managed probes](managed-probe.zena) ([Effect reference](managed-reference.ts))
+also emit `native`: the admitted worker's exit, both admission checks, and the
+three external disposers' outcomes. Like the [application lifetime test](../packages/effna/test/application_test.zena),
+they wait for release rather than sleep. This case gates the failing layer
+release, not the worker's cleanup, to focus on the difference in diagnostics.
+See the [application guide](../doc/application.md) for the lifecycle contract.
+
+The runner labels the scope cleanup and managed fault cases `ADAPTED` and prints
+both full records only when each matches its own expected record
+([scope cleanup](cleanup-contracts.ts), [managed disposal](managed-contract.ts)). A
 changed payload, channel, callback count, or event order fails even if the
 two actual records happen to be equal. For the other cases, `MATCH` requires
 strict equality between the two probes' full observations.
@@ -121,8 +132,8 @@ node conformance/run.ts --negative-control
 
 The negative control runs both sides but gives Effect one recurrence instead of
 two. It must report `MISMATCH retry-exhaustion` with both values and traces and
-exit `1`. The other five ordinary cases still report `MATCH`, and the six
-cleanup cases still report `ADAPTED`. A normal run exits `0` only when every
+exit `1`. The other five ordinary cases still report `MATCH`, and all seven
+adapted cases still report `ADAPTED`. A normal run exits `0` only when every
 case passes. A missing or wrong dependency, incomplete probe, or invalid
 observation exits `2` and reports which side did not complete. A failed
 native assertion or missing native record leaves that probe incomplete.

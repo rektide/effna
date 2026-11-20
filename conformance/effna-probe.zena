@@ -5,6 +5,7 @@ import {Effect, fail, flatMap, retry, succeed, sync} from 'rektide:effna/effect'
 import {recurs} from 'rektide:effna/schedule';
 import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
 import {runCleanupProbe} from './cleanup-probe.zena';
+import {runManagedProbe} from './managed-probe.zena';
 import {runProgramProbe} from './program-probe.zena';
 
 type Answer = Result<String, String>;
@@ -84,5 +85,6 @@ export async function main(): Future<void> {
   await retryExhaustion();
   await scopeClose();
   await runCleanupProbe();
+  await runManagedProbe();
   await runProgramProbe();
 }

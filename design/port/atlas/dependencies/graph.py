@@ -90,7 +90,7 @@ def live_issues():
 
 def validate(live,direct,notes,publish=False):
     ids=set(atlas.epics)|set(atlas.tasks)
-    assert ids <= live.keys()
+    assert {i for i,v in live.items() if 'effect-atlas' in v.get('labels',[])} == ids
     to_add=[]; to_note=[]
     for i,k,t,d,a,ep in atlas.expected():
         v=live[i]; assert (v['issue_type'],v['title'],v['description'],v.get('acceptance_criteria',''))==(k,t,d,a),i
@@ -100,9 +100,13 @@ def validate(live,direct,notes,publish=False):
         got={e['depends_on_id'] for e in relations if e['type']=='blocks' and e['depends_on_id'] in ids}
         want=direct.get(i,set()); assert got<=want,(i,got-want)
         to_add.extend({'from':i,'to':p,'type':'blocks'} for p in sorted(want-got))
-        if ep and notes[i] not in v.get('notes',''):
-            assert '**Upstream implementation — Effect 4.1.4' not in v.get('notes',''),f'Prior findings differ for {i}; review before changing'
-            to_note.append(i)
+        if ep:
+            existing=v.get('notes',''); count=existing.count('**Upstream implementation — Effect 4.1.4')
+            if notes[i] in existing:
+                assert count==1,f'Duplicate implementation notes on {i}'
+            else:
+                assert count==0,f'Prior findings differ for {i}; review before changing'
+                to_note.append(i)
     if not publish:
         assert not to_add and not to_note,(to_add,to_note)
         return

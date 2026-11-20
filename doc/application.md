@@ -8,6 +8,8 @@ generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-19
 sources:
+  - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
+    title: Checked late admission on both sides of the worker and service gates in pinned ManagedRuntime
   - resource: "opencode://ses_e0549602dffeQVZUobnuTs6l98"
     title: Verified that overlapping external disposers wait for live-service request cleanup and the same gated release
   - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
@@ -30,5 +32,11 @@ sources:
 Like Effect 4.1.4 `ManagedRuntime`, the application reuses a layer across independent calls and cannot reopen after disposal. Effect builds on demand and closes a separate fiber scope before the layer scope. Effna builds eagerly under an explicit owner: service releases register during startup; workers register only after publication, so they are all joined ahead of those releases. `Application` has no raw context accessor. Use services inside submitted work and its cleanup, not as handles to return to the caller. Effna uses one typed environment, has no runtime adapters or shared memo map, and has no special case for work that attempts to dispose its own application.
 
 Dispose from a controller outside the submitted work. B's cleanup can wait for A to receive interruption, because the shutdown signal no longer depends on B finishing. It cannot resolve a cycle where A's cleanup waits for B to finish and B's cleanup waits for A to finish. Services must support concurrent use; the application does not add a semaphore or account for detached work.
+
+There is a useful distinction at admission: while request cleanup was gated,
+while service release was gated, and after disposal, Effect 4.1.4's
+`runtime.runPromiseExit` rejected the late call with `Die("ManagedRuntime disposed")`.
+Effna returns `AdmissionClosed` at all three cuts. In either case the user
+operation did not run. Reserve `Interrupted` for a worker that actually started.
 
 Run `zena run examples/dispatch-application.zena`: two submissions share one transport, the late submission never sends, and the single disconnect follows the interrupted journal worker's last gated use. In [the application tests](../packages/effna/test/application_test.zena), two overlapping external disposers wait while a request's cleanup is gated, then keep waiting through a second gate in the service release. The request still uses the shared service before release starts; release runs once and finishes before either disposer returns. Run `zena test --single packages/effna/test/application_test.zena` for this case and the coverage of peer interruption, startup, observer isolation, and teardown faults.

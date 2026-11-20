@@ -4,6 +4,7 @@ import {JsonArray, JsonObject, stringify} from 'zena:json';
 import {Effect, fail, flatMap, retry, succeed, sync} from 'rektide:effna/effect';
 import {recurs} from 'rektide:effna/schedule';
 import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
+import {runProgramProbe} from './program-probe.zena';
 
 type Answer = Result<String, String>;
 type Program = Effect<String, String, null>;
@@ -81,4 +82,5 @@ export async function main(): Future<void> {
   await typedShortCircuit();
   await retryExhaustion();
   await scopeClose();
+  await runProgramProbe();
 }

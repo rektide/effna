@@ -7,7 +7,10 @@ const here = import.meta.dirname;
 const effectCommit = '82904fe2d693f175e1cad7e0d755d6538ae8490a';
 const effectVersion = '4.1.4';
 const zenaVersion = '0.0.2-preview.1';
-const cases = ['typed-short-circuit', 'retry-exhaustion', 'scope-close'];
+const cases = [
+  'typed-short-circuit', 'retry-exhaustion', 'scope-close',
+  'program-cause-replay', 'program-catch-if', 'program-finalizer-defect',
+];
 const exec = promisify(execFile);
 
 type Observation = {

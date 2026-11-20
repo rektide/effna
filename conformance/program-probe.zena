@@ -1,0 +1,115 @@
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {Die, Exit, Fail, Interrupt, Program as Interpreted, Success, catchIf, causeOf, combine,
+  dieReason, exit, failCause, failReason, fromExit, onExit, runFutureExit, suspend} from 'rektide:effna/program';
+
+type Program = Interpreted<String, String, null>;
+type Answer = Exit<String, String>;
+
+function traceExit(trace: JsonArray, label: String, answer: Answer): void {
+  if (answer is Success<String>) {
+    trace.push(`${label}:Success:${answer.value}`);
+    return;
+  }
+  trace.push(`${label}:Failure`);
+  for (var i = 0; i < answer.cause.length; i += 1) {
+    let reason = answer.cause.reason(i);
+    if (reason is Fail<String>) {
+      trace.push(`${label}:Fail:${reason.error}`);
+    } else if (reason is Die) {
+      if (let (true, error) = reason.defect.read<Error>()) {
+        trace.push(`${label}:Die:${error.message}`);
+      } else if (let (true, value) = reason.defect.read<String>()) {
+        trace.push(`${label}:Die:${value}`);
+      } else { throw new Error('unexpected defect payload type'); }
+    } else if (reason is Interrupt) {
+      trace.push(`${label}:Interrupt`);
+    }
+  }
+}
+
+function report(id: String, answer: Answer, trace: JsonArray): void {
+  let outcome = new JsonObject();
+  if (answer is Success<String>) {
+    outcome['kind'] = 'success';
+    outcome['value'] = answer.value;
+  } else {
+    outcome['kind'] = 'failure';
+    outcome['value'] = 'cause';
+  }
+  let record = new JsonObject();
+  record['id'] = id;
+  record['outcome'] = outcome;
+  record['trace'] = trace;
+  console.log(`CONTRACT ${stringify(record)}`);
+}
+
+async function capture(program: Program): Future<Answer> {
+  let outer = await runFutureExit(exit<String, String, null>(program), null);
+  if (outer is Success<Answer>) { return outer.value; }
+  throw new Error('exit did not capture the program as a value');
+}
+
+async function causeReplay(): Future<void> {
+  let trace = new JsonArray();
+  let producer = suspend<String, String, null>((_: null): Program => {
+    trace.push('produce');
+    let mixed = combine<String>(causeOf<String>(failReason<String>('typed')),
+      causeOf<String>(dieReason<Error>(new Error('raw-defect'))));
+    return failCause<String, String, null>(combine<String>(mixed, causeOf<String>(failReason<String>('typed'))));
+  });
+  let captured = await capture(producer);
+  traceExit(trace, 'captured', captured);
+  let replayed = await runFutureExit(fromExit<String, String, null>(captured), null);
+  traceExit(trace, 'replayed', replayed);
+  report('program-cause-replay', replayed, trace);
+}
+
+async function multiFailCatchIf(): Future<void> {
+  let trace = new JsonArray();
+  let producer = failCause<String, String, null>(combine<String>(
+    causeOf<String>(failReason<String>('first')), causeOf<String>(failReason<String>('second'))));
+  let recover = (branch: String, expected: String): Program => catchIf<String, String, null>(producer, (error: String): boolean => {
+    trace.push(`${branch}:predicate:${error}`);
+    return error == expected;
+  }, (error: String): Program => {
+    trace.push(`${branch}:handler:${error}`);
+    return fromExit<String, String, null>(new Success<String>(`recovered:${error}`));
+  });
+  let accepted = await runFutureExit(recover('accept', 'first'), null);
+  traceExit(trace, 'accept', accepted);
+  let declined = await runFutureExit(recover('decline', 'second'), null);
+  traceExit(trace, 'decline', declined);
+  report('program-catch-if', declined, trace);
+}
+
+async function finalizerDefect(): Future<void> {
+  let trace = new JsonArray();
+  let body = suspend<String, String, null>((_: null): Program => {
+    trace.push('body');
+    return failCause<String, String, null>(causeOf<String>(failReason<String>('body-failed')));
+  });
+  let finalized = onExit<String, String, null>(body, (answer: Answer): Interpreted<null, String, null> => {
+    trace.push('finalizer:construct');
+    traceExit(trace, 'body-exit', answer);
+    throw new Error('finalizer-threw');
+  });
+  // Observe the retagging before catchIf can apply its own defect policy.
+  let captured = await capture(finalized);
+  traceExit(trace, 'finalized', captured);
+  let program = catchIf<String, String, null>(fromExit<String, String, null>(captured), (error: String): boolean => {
+    trace.push(`predicate:${error}`);
+    return true;
+  }, (error: String): Program => {
+    trace.push(`handler:${error}`);
+    return fromExit<String, String, null>(new Success<String>(`recovered:${error}`));
+  });
+  let observed = await runFutureExit(program, null);
+  traceExit(trace, 'observed', observed);
+  report('program-finalizer-defect', observed, trace);
+}
+
+export async function runProgramProbe(): Future<void> {
+  await causeReplay();
+  await multiFailCatchIf();
+  await finalizerDefect();
+}

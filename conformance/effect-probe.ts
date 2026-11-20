@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { runProgramReference } from './program-reference.ts';
 
 // Load public modules from the exact checkout verified by the runner. The
 // version on npm is not built from this commit.
@@ -66,3 +67,4 @@ async function scopeClose() {
 await typedShortCircuit();
 await retryExhaustion(process.argv[3] === '--negative-control' ? 1 : 2);
 await scopeClose();
+await runProgramReference(source);

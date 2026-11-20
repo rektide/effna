@@ -1,0 +1,128 @@
+import {checkCancellation} from 'zena:async';
+import {Box, Result} from 'zena:core';
+import {Effect} from 'rektide:effna/effect';
+import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
+
+class RecipeKey {}
+
+class MemoEntry {
+  key: RecipeKey;
+  value: anyref;
+  next: MemoEntry?;
+  new(this.key, this.value, this.next);
+}
+
+class Build {
+  scope: Scope;
+  var #memo: MemoEntry? = null;
+  new(this.scope);
+
+  find(key: RecipeKey): MemoEntry? {
+    var entry = this.#memo;
+    while (entry != null) {
+      if (entry.key == key) { return entry; }
+      entry = entry.next;
+    }
+    return null;
+  }
+
+  remember(key: RecipeKey, value: anyref): void {
+    this.#memo = new MemoEntry(key, value, this.#memo);
+  }
+}
+
+symbol recipe;
+symbol resolve;
+
+/** A lazy recipe producing S from R, or returning E. Only runScoped builds it. */
+export final class Layer<S, E, R> {
+  #key = new RecipeKey();
+  #make: (build: Build, env: R) => Future<Result<S, E>>;
+  new [recipe](make: (build: Build, env: R) => Future<Result<S, E>>) : #make = make;
+
+  async [resolve](build: Build, env: R): Future<Result<S, E>> {
+    checkCancellation();
+    let entry = build.find(this.#key);
+    // A private, unique key is allocated with this recipe. Only this resolver
+    // writes under it, always with Box<S>, even for primitive or null outputs.
+    if (entry != null) { return (true, (entry.value as Box<S>).value); }
+    let make = this.#make;
+    let running = make(build, env);
+    // Start work in the caller's cancellable task. Each edge waits for its
+    // actual child to settle so a scope cannot close during its child's unwind.
+    var result: Result<S, E>? = null;
+    shielded { result = await running; }
+    checkCancellation();
+    if (let (true, value) = result) {
+      build.remember(this.#key, new Box<S>(value));
+      return (true, value);
+    }
+    if (let (false, error) = result) { return (false, error); }
+    throw new Error('unreachable layer result');
+  }
+}
+
+/** Construct one output from an effect; no release is registered. */
+export function effect<S, E, R>(make: Effect<S, E, R>): Layer<S, E, R> {
+  return new Layer<S, E, R>.[recipe]((_: Build, env: R): Future<Result<S, E>> => make(env));
+}
+
+/** Acquire a resource and register its release in the build's scope. */
+export function resource<S, E, R>(acquire: Effect<S, E, R>, release: (service: S, env: R) => Future<void>): Layer<S, E, R> {
+  return new Layer<S, E, R>.[recipe]((build: Build, env: R): Future<Result<S, E>> =>
+    acquireRelease<S, E, R>(build.scope, acquire, release)(env));
+}
+
+/** Feed the dependency output as the target's entire input. The first
+ * successful resolution of a recipe wins even if reached with other inputs.
+ */
+export function provide<S, D, E, R>(target: Layer<S, E, D>, dependency: Layer<D, E, R>): Layer<S, E, R> {
+  return new Layer<S, E, R>.[recipe](async (build: Build, env: R): Future<Result<S, E>> => {
+    let building = dependency.[resolve](build, env);
+    var supplied: Result<D, E>? = null;
+    shielded { supplied = await building; }
+    if (let (false, error) = supplied) { return (false, error); }
+    if (let (true, input) = supplied) {
+      let running = target.[resolve](build, input);
+      shielded { return await running; }
+    }
+    throw new Error('unreachable layer dependency');
+  });
+}
+
+/** Build left, then right with the same input. Keep outputs in separate slots. */
+export function merge<L, S, E, R>(left: Layer<L, E, R>, right: Layer<S, E, R>): Layer<(L, S), E, R> {
+  return new Layer<(L, S), E, R>.[recipe](async (build: Build, env: R): Future<Result<(L, S), E>> => {
+    let buildingLeft = left.[resolve](build, env);
+    var a: Result<L, E>? = null;
+    shielded { a = await buildingLeft; }
+    if (let (false, error) = a) { return (false, error); }
+    if (let (true, l) = a) {
+      let buildingRight = right.[resolve](build, env);
+      var b: Result<S, E>? = null;
+      shielded { b = await buildingRight; }
+      if (let (false, error) = b) { return (false, error); }
+      if (let (true, r) = b) { return (true, (l, r)); }
+    }
+    throw new Error('unreachable layer merge');
+  });
+}
+
+/** Build and consume with a fresh identity cache and Scope each run. Resources
+ * are only valid inside the consumer. Cleanup faults follow scoped's contract.
+ */
+export function runScoped<A, S, E, R>(layer: Layer<S, E, R>, use: Effect<A, E, S>,
+    cancelledReleases: GrowableArray<Error>): Effect<A, E, R> {
+  return scoped<A, E, R>((scope: Scope) => async (env: R): Future<Result<A, E>> => {
+    let building = layer.[resolve](new Build(scope), env);
+    var result: Result<S, E>? = null;
+    shielded { result = await building; }
+    if (let (false, error) = result) { return (false, error); }
+    if (let (true, services) = result) {
+      checkCancellation();
+      let running = use(services);
+      shielded { return await running; }
+    }
+    throw new Error('unreachable layer build');
+  }, cancelledReleases);
+}

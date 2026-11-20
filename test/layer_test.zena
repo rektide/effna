@@ -1,0 +1,139 @@
+import {Completer, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, sync} from 'rektide:effna/effect';
+import {effect, resource, provide, merge, runScoped} from 'rektide:effna/layer';
+import {expectFailure, expectSuccess} from './support/result.zena';
+
+class Connection {
+  id: i32;
+  var released = false;
+  new(this.id);
+}
+
+class Sender {
+  conn: Connection;
+  new(this.conn);
+}
+
+export let tests = suite('Layer graphs', () => {
+  test('diamond independently composes two branches; one acquisition and release per fresh build', async (): Future<void> => {
+    var made = 0;
+    var trace = '';
+    let shared = resource<Connection, String, i32>(sync<Connection, String, i32>(() => {
+      trace += 'open;';
+      made += 1;
+      return new Connection(made);
+    }), async (conn: Connection, env: i32): Future<void> => {
+      equal(env, 42);
+      equal(conn.released, false);
+      conn.released = true;
+      trace += 'close;';
+    });
+    let makeSender: Effect<Sender, String, Connection> = async (conn: Connection): Future<Result<Sender, String>> => {
+      equal(conn.released, false);
+      trace += 'sender;';
+      return (true, new Sender(conn));
+    };
+    let left = provide<Sender, Connection, String, i32>(effect<Sender, String, Connection>(makeSender), shared);
+    let right = provide<Sender, Connection, String, i32>(effect<Sender, String, Connection>(makeSender), shared);
+    let root = merge<Sender, Sender, String, i32>(left, right);
+    let use: Effect<i32, String, (Sender, Sender)> = async (pair: (Sender, Sender)): Future<Result<i32, String>> => {
+      let (a, b) = pair;
+      equal(a != b, true);
+      equal(a.conn == b.conn, true);
+      equal(a.conn.released, false);
+      trace += 'use;';
+      return (true, a.conn.id);
+    };
+    let run = runScoped<i32, (Sender, Sender), String, i32>(root, use, new GrowableArray<Error>());
+    equal(made, 0);
+    equal(trace, '');
+    equal(expectSuccess<i32, String>(await run(42)), 1);
+    equal(trace, 'open;sender;sender;use;close;');
+    equal(expectSuccess<i32, String>(await run(42)), 2);
+    equal(trace, 'open;sender;sender;use;close;open;sender;sender;use;close;');
+    equal(made, 2);
+  });
+
+  test('cache keys distinguish equivalent descriptions, even for boxed primitive outputs', async (): Future<void> => {
+    var made = 0;
+    let make = sync<i32, String, null>(() => { made += 1; return made; });
+    let first = effect<i32, String, null>(make);
+    let second = effect<i32, String, null>(make);
+    let pair = merge<i32, i32, String, null>(first, second);
+    let graph = merge<(i32, i32), i32, String, null>(pair, first);
+    let use: Effect<i32, String, ((i32, i32), i32)> = async (values: ((i32, i32), i32)): Future<Result<i32, String>> => {
+      let ((a, b), repeated) = values;
+      equal(a, 1);
+      equal(b, 2);
+      equal(repeated, a);
+      return (true, made);
+    };
+    equal(expectSuccess<i32, String>(await runScoped<i32, ((i32, i32), i32), String, null>(
+      graph, use, new GrowableArray<Error>())(null)), 2);
+  });
+
+  test('merges sequentially and awaits each release in reverse order', async (): Future<void> => {
+    var trace = '';
+    let gate = new Completer<void>();
+    let a = resource<String, String, null>(sync<String, String, null>(() => {
+      trace += 'open A;';
+      return 'A';
+    }), async (value: String, _: null): Future<void> => { trace += 'close ' + value + ';'; });
+    let b = resource<String, String, null>(sync<String, String, null>(() => {
+      trace += 'open B;';
+      return 'B';
+    }), async (value: String, _: null): Future<void> => {
+      trace += 'close ' + value + ' starts;';
+      await gate.future;
+      trace += 'close ' + value + ' ends;';
+    });
+    let use: Effect<i32, String, (String, String)> = async (pair: (String, String)): Future<Result<i32, String>> => {
+      let (left, right) = pair;
+      trace += 'use ' + left + right + ';';
+      return (true, 42);
+    };
+    let root = merge<String, String, String, null>(a, b);
+    let running = runScoped<i32, (String, String), String, null>(root, use, new GrowableArray<Error>())(null);
+    drainMicrotasks();
+    equal(running.isCompleted, false);
+    equal(trace, 'open A;open B;use AB;close B starts;');
+    gate.complete();
+    equal(expectSuccess<i32, String>(await running), 42);
+    equal(trace, 'open A;open B;use AB;close B starts;close B ends;close A;');
+  });
+
+  test('second constructor failure aborts the build and awaits only the first release', async (): Future<void> => {
+    for (let thrown in [false, true]) {
+      var trace = '';
+      let gate = new Completer<void>();
+      let a = resource<i32, String, null>(sync<i32, String, null>(() => { trace += 'open A;'; return 1; }),
+        async (_: i32, _: null): Future<void> => {
+          trace += 'close A starts;';
+          await gate.future;
+          trace += 'close A ends;';
+        });
+      let acquire: Effect<i32, String, null> = async (_: null): Future<Result<i32, String>> => {
+        trace += 'fail B;';
+        if (thrown) { throw new Error('throw B'); }
+        return (false, 'typed B');
+      };
+      let b = resource<i32, String, null>(acquire, async (_: i32, _: null): Future<void> => { trace += 'close B;'; });
+      let root = merge<i32, i32, String, null>(a, b);
+      let use = sync<i32, String, (i32, i32)>(() => { trace += 'bad use;'; return 0; });
+      let running = runScoped<i32, (i32, i32), String, null>(root, use, new GrowableArray<Error>())(null);
+      drainMicrotasks();
+      equal(running.isCompleted, false);
+      equal(trace, 'open A;fail B;close A starts;');
+      gate.complete();
+      if (thrown) {
+        var error = '';
+        try { await running; } catch (e) { error = e.message; }
+        equal(error, 'throw B');
+      } else { equal(expectFailure<i32, String>(await running), 'typed B'); }
+      equal(trace, 'open A;fail B;close A starts;close A ends;');
+    }
+  });
+});

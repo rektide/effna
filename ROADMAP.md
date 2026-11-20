@@ -42,6 +42,16 @@ CLI reported the notes path. When Git failed, the CLI warned and still wrote
 the notes. Adding an Effna scope there would remove no manual cleanup. A
 service subprocess which must outlive its start call poses a different question.
 
+The [Zebra watch trial](doc/consumer/zebra.md) found the next reporting boundary:
+`ServicePool.stopAll` catches each service's stop error and keeps draining, but
+does not tell its caller which service failed. The trial retained a dependent's
+exit 23 and a service's exit 17 and still reaped the remaining service. Start
+the next change at [the keyed stop-error patch](integration/zebra/retain-stop-faults.patch).
+Test a **successful build with a failed shutdown**: both facts should be
+reported, cleanup should finish, and the CLI needs an explicit exit-status
+policy. This answers a downstream question before committing Effna to a
+shared reporting API.
+
 1. **Can `Future<Result<A,E>>` carry enough failure information?** Today a typed body failure plus a thrown release error is preserved in `ScopeCleanupError`; interruption plus release faults requires a caller-owned sink. Exercise both in the second consumer and compare with upstream `Exit`/`Cause`. Prefer the current representation while the caller can recover all required information. If it forces the application to reconstruct causes or loses one, decide on a common outcome representation before adding more cleanup combinators.
 2. **How should independently authored services compose?** `flatMapUnion` combines reference-valued errors. Environments are explicit records; a Layer graph can share a recipe by identity. Record the actual wiring required by the second application. Introduce keyed Context/provision if it removes repeated manual wiring across consumers; verify unsatisfied requirements at compile time. Keep explicit records if they do the job better on Zena.
 

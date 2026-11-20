@@ -49,7 +49,7 @@ See the [development roadmap](ROADMAP.md) for the supported-core target, cross-l
 
 **Run a long-lived application:** `startIn` from `rektide:effna/layer` builds one service graph for independent submissions. Shutdown rejects new work, interrupts all admitted workers, and waits for cleanup before releasing shared resources. See the [application guide](doc/application.md) or run `zena run examples/dispatch-application.zena`.
 
-**Check what a caller can rely on during shutdown:** the [paired tests](conformance/README.md) show where to find a body failure or interruption alongside a cleanup defect. The [NDJSON checker](doc/consumer/ndjson.md) traces a real descriptor closing before its caller reports. The [Zebra trial](integration/zebra/check.sh) applies Effna in a scratch checkout of a maintained build tool and traces its service subprocesses; it is a local integration, not an upstream dependency.
+**Check what a caller can rely on during shutdown:** the [paired tests](conformance/README.md) show where to find a body failure or interruption alongside a cleanup defect. The [NDJSON checker](doc/consumer/ndjson.md) traces a real descriptor closing before its caller reports. The [Zebra trial](doc/consumer/zebra.md) applies Effna in a scratch checkout of a maintained build tool and traces its service subprocesses; it is a local integration, not an upstream dependency.
 
 Two examples exercise the library across modules: [share an owned mailer between senders](examples/notice-build.zena) with `provideScoped`, or [retry a refused delivery on a virtual clock](examples/notice-retry.zena). The [application guide](doc/effect-path.md) explains where to place retry when an attempt owns a connection.
 

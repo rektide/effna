@@ -1,0 +1,57 @@
+# Module, comma-separated upstream @category labels, children owning behavior within those categories.
+Effect|accessors,constructors,converting,guards,models,predicates,type IDs,utility types|program-construct outcome-exit fiber-async
+Effect|mapping,sequencing,zipping,do notation,filtering,pattern matching|program-sequence program-generator program-traverse program-recover
+Effect|caching,collecting|program-memo program-traverse services-batch
+Effect|error handling|program-recover outcome-reasons scope-on-exit
+Effect|delays & timeouts,repetition|time-clock time-retry time-plan time-deadline
+Effect|forking,interruption,racing|fiber-supervise fiber-mask program-race
+Effect|logging,metrics,tracing|observe-logs observe-metric observe-spans
+Effect|providing services|services-lookup fiber-context
+Effect|resource management|scope-acquire scope-drain scope-on-exit
+Effect|running,unsafe|fiber-run fiber-evaluate fiber-observe
+Effect|transactions|stm-journal stm-retry
+Channel|accessors,constants,constructors,guards,models,type IDs|flow-end flow-pipe flow-source
+Channel|combining,transforming,sequencing,splitting,mapping,filtering|flow-pipe flow-elements flow-merge
+Channel|decoding,encoding|flow-pipe wire-records wire-binary
+Channel|buffering|flow-buffer
+Channel|destructors,running|flow-end flow-consume
+Channel|error handling,hooks,interruption,resource management,repetition|flow-lifetime flow-merge
+Channel|providing services,tracing|flow-lifetime services-lookup observe-spans
+Stream|accessors,constants,constructors,guards,models,type IDs,utility types|flow-source flow-end
+Stream|accumulation,aggregation,grouping,rate limiting|flow-window
+Stream|broadcasting,buffering|flow-buffer
+Stream|mapping,filtering,deduplication,do notation,sequencing|flow-elements
+Stream|destructors|flow-consume
+Stream|merging,zipping,racing|flow-merge
+Stream|delays & timeouts,repetition|flow-stream-time flow-lifetime
+Stream|error handling,interruption,resource management|flow-lifetime
+Stream|providing services,tracing|flow-lifetime services-lookup observe-spans
+Stream|text|flow-elements wire-records
+Sink|constructors,folding,guards,models,sequencing|flow-consume
+Sink|mapping,filtering,error handling|flow-transform-sink
+Sink|providing services,resource management|flow-lifetime flow-transform-sink
+Schema|annotations,constructors,guards,models,options,schemas,utility types|schema-shape schema-model schema-parse
+Schema|branding,filtering,validation|schema-refine schema-parse
+Schema|converting,instances,formatting|schema-canonical schema-represent schema-derive schema-issues
+Schema|combinators,getters,transforming|schema-transform
+Schema|decoding,encoding|schema-parse schema-transform
+Schema|error handling,errors|schema-issues schema-model
+Schema|crypto|schema-canonical crypto-keys crypto-sign
+SchemaAST|annotations,constructors,guards,models,options,predicates|schema-shape
+SchemaAST|transforming|schema-transform schema-represent
+Array|constructors,models,getters,guards,instances,unsafe,utility types|collections-sequence
+Array|converting,filtering,folding,lifting,mapping,pattern matching,predicates,searching,sequencing,splitting,transforming,traversing|collections-sequence collections-iterate
+Array|combining,deduplication,grouping,set operations,sorting,zipping|collections-ordering
+Graph|algorithms,iterators,predicates|collections-graph
+Graph|configuration,constructors,converting,errors,filtering,getters,guards,mapping,models,mutations,set operations,transforming|collections-graph-edit
+ai/McpServer|accessors,decoding,handlers,middleware,services|ai-mcp-registry ai-mcp
+ai/McpServer|layers,models,running,utility types|ai-mcp ai-mcp-version
+ai/McpSchema|client,constants,errors,guards,models,parameters,protocols,schemas|ai-mcp-version
+ai/McpSchema|elicitation,logging,middleware,sampling,services,tools|ai-mcp ai-mcp-registry
+encoding/SchemaBinary|annotations,channels,constructors,models,schemas|wire-binary wire-records
+Cause|annotations,formatting,services|outcome-annotate
+Cause|combining,constructors,destructors,errors,filtering,getters,guards,mapping,models,predicates,type IDs|outcome-reasons
+Exit|combinators,constructors,filtering,getters,guards,models,pattern matching|outcome-exit
+Layer|constructors,converting,destructors,guards,layers,models,options,providing services,sequencing,services,utility types,zipping|services-build services-memo services-launch
+Layer|error handling,testing,tracing|services-recover observe-test-runner observe-spans
+Schedule|combining,constructors,destructors,delays & timeouts,filtering,guards,mapping,metadata,models,sequencing,services,utility types|time-steps time-retry

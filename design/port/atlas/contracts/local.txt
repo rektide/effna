@@ -1,0 +1,23 @@
+# Partial/adapted cuts only. Absence means absent from the package, not from the underlying language.
+program-construct|sync|Lazy thunk per run; a native throw is not converted into Die.
+program-sequence|flat-map-union map|Success mapping and reference-valued error unions; both steps still share one environment type.
+program-recover|recovery translate|Predicate recovery and typed translation; native exceptions bypass both. No general Cause or reason selection.
+program-traverse|partition|Sequential ordered partition; not the bounded concurrent worker pump.
+outcome-exit|exit|Scoped worker exits retain result/error identity and distinguish cancellation. Not a failed Exit containing arbitrary flat reasons.
+fiber-observe|exit|One observer can cancel without destroying another's wait; evidence is for scope-owned workers.
+fiber-supervise|fork|Scope-owned fork startup and closed-scope cuts; not a general fiber parent/daemon hierarchy.
+fiber-mask|scope|Acquisition and release use native shielding; not arbitrary nested interruptibility restoration.
+scope-drain|scope|Sequential reverse-order release with asynchronous cleanup; explicit Effna scope API, not all upstream registration forms.
+scope-acquire|scope|Failed or throwing acquisition registers no release; cancellation at acquisition cuts and release with original environment tested. Restricted scope admission.
+scope-on-exit|scope|Records release defects alongside the body outcome and retains native cancellation; not upstream Cause election.
+services-lookup|provider|Caller service records can be projected per run. No keyed heterogeneous Context or default Reference lookup shown.
+services-build|layer|Sequential merge and scoped resource constructors; failed second constructor unwinds the first.
+services-memo|layer|One acquisition in a diamond per fresh build, distinct identity for equivalent recipes; no evidence of concurrent waiter sharing.
+time-clock|clock|Manual and live sleeps and unlinking a cancelled timer; not Duration unit coverage.
+time-steps|schedule|Count cap and spacing with a manual clock; no general stepping DSL.
+time-retry|retry scoped-retry|Fresh attempts after typed failure and teardown between scoped attempts; not provider plans.
+time-deadline|timeout|Timer unlinked on work success, timeout waits for worker cleanup; host cancellation stays native.
+coord-permits|semaphore|Single-permit cancellation handoff and release after actual cleanup; not arbitrary weighted permits.
+coord-queue|queue|Bounded backpressure and cancellation before admission or dequeue; not bulk, sliding or dropping parity.
+coord-end|queue|End drains, shutdown discards and wakes waiters; partial-batch contracts still open.
+observe-test-services|clock|Manual-clock deadlines and FIFO ties; not TestConsole or the upstream test-service environment.

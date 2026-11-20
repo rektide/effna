@@ -1,0 +1,24 @@
++collections
+graph-edit|Graph|Persist topology and reconcile graph set operations independently of traversal|Snapshot a graph with parallel edges, remove a vertex in a mutation session, and round-trip the old snapshot; no dangling edges in the new graph and both parallel edges retained in the old.|Graph
+ordering|Array Chunk|Sort and combine ordered sequence data with user-supplied comparisons|Sort values by a derived order then zip sequences of unequal lengths; pairs use sorted order and stop at the shorter input, with the original still available.|Chunk
++fiber
+context|Context Fiber Effect internal/effect#setContext|Install fiber-local context and restore it on every exit|Interrupt immediately after installing an override but before the body starts. An outer finalizer must see the prior service and a sibling must not observe the override.|Effect#provideService restores the original context if interrupted before its body
++services
+recover|Layer|Recover layer build failures without losing sharing or old releases|Use a failing provider with a tagged fallback. Check that a different tag propagates, and that recovery produces services only after the failed branch's acquired resources have closed.|Layer#catchTag - uses an alternative layer
++time
+plan|ExecutionPlan internal/executionPlan|Observe attempt metadata and apply provider fallback limits|Fail the first provider, succeed on the second, and inspect attempt events; provider and attempt metadata must identify the actual attempt, not the final successful provider throughout.|ExecutionPlan
++flow
+transform-sink|Sink|Transform sink input, result and leftovers in their respective directions|Map numbers into a take-one sink, then map its leftovers separately; transforming the result must not transform the leftover a second time.|Sink
+stream-time|Stream|Schedule stream repetition, debounce and timeout under a clock|Space input more closely than the debounce window, then allow silence; emit only the last value in that burst. Interrupt during the wait and require no delayed emission.|Stream
++schema
+canonical|Schema SchemaParser|Derive canonical codecs for non-JSON domain values|Encode and decode a value containing a bigint through the canonical JSON codec; reconstructed value has its original domain type and the encoded form is valid JSON.|schema/toCodec
+issues|SchemaIssue SchemaParser internal/schema/parser|Format structured issue trees without losing paths or direction|Force a failure inside an array nested in a struct, then format it as a tree and flattened issues. Both outputs must locate the same member; validation must not flatten before formatting.|schema/SchemaIssue
++wire
+binary|encoding/SchemaBinary|Encode schema-specific binary fields with stable field identity and presence|Reorder frame fields and skip an unknown field; distinguish an absent optional from a present zero-width value. A repeated unknown field ID is rejected, not silently overwritten.|encoding/SchemaBinary#distinguishes absent optionals from present zero-width values
++ai
+mcp-registry|ai/McpServer ai/McpSchema|Register MCP resources, prompts and skills with request-specific visibility|List resources from two clients with different visibility contexts; a hidden entry is unavailable to the unauthorized caller even by direct name. A visible entry remains callable.|ai/McpServer/Visibility
+mcp-version|ai/McpProtocol ai/McpSchema ai/McpServer|Negotiate capabilities and adapt the protocol version at session setup|Connect two clients advertising different supported versions. Inspect initialization and the operations offered to each; do not use one client’s negotiated capabilities for the other.|ai/McpServer/ProtocolAdapters
++coord
+partitions|PartitionedSemaphore|Restore partially acquired permits and preserve partition progress|Request multiple permits in two partitions, interrupt the partly satisfied request, then acquire the full capacity from live work without deadlock or double count.|PartitionedSemaphore#interrupting a partially satisfied waiter releases all acquired permits
++observe
+scrape|observability/PrometheusMetrics|Expose tagged metric series in Prometheus text format|Record a counter under two distinct labels including a quote; scrape and parse the output, verifying escaped labels and independent samples.|observability/PrometheusMetrics

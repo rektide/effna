@@ -1,0 +1,47 @@
+# LLMS.md line (pin locked) | children. Headings inherit union of descendants plus directly assigned children.
+20|program-generator fiber-continuations
+51|program-generator observe-spans
+106|program-construct fiber-async
+116|schema-shape schema-parse schema-transform schema-refine schema-represent schema-compile
+118|schema-model schema-parse
+128|services-lookup services-build
+176|services-lookup
+177|services-build services-memo
+180|services-build observe-config
+184|outcome-reasons program-recover schema-model
+218|program-recover
+219|program-recover
+228|scope-acquire scope-drain
+232|services-launch fiber-supervise
+233|services-dynamic scope-lease
+239|host-main
+240|services-launch
+246|coord-fanout flow-buffer
+253|flow-source flow-end
+263|flow-elements flow-merge flow-consume
+264|flow-pipe wire-records
+274|services-managed
+280|services-batch
+286|time-steps time-retry
+294|time-calendar time-clock
+297|time-calendar services-lookup
+309|observe-logs
+310|observe-export observe-spans
+314|observe-test-services observe-test-runner
+315|observe-test-runner services-memo
+327|values-guards
+352|sql-migrate sql-session sql-schema schema-model
+360|http-client
+366|api-declare api-execute api-security api-openapi
+369|api-execute
+380|graphql-call graphql-transport
+383|graphql-call
+386|graphql-batch
+389|graphql-batch
+393|graphql-call time-retry
+401|host-process
+409|cli-parse cli-help
+419|ai-generate
+422|ai-tools
+425|ai-chat
+434|cluster-entity cluster-shards

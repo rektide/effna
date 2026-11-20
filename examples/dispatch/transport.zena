@@ -1,0 +1,33 @@
+import {Result} from 'zena:core';
+import {Outbox, Refused} from './outbox.zena';
+import {Journal, Unrecorded} from './journal.zena';
+
+// Each connection tracks its own accepted and recorded receipts. A fresh
+// connection rejects a receipt just issued by another, exposing split builds.
+export class Transport {
+  var closed = false;
+  var accepted = 0;
+  var recorded = 0;
+
+  outbox(): Outbox {
+    return {send: async (address: String): Future<Result<i32, Refused>> => {
+      if (this.closed) { throw new Error('used closed transport'); }
+      if (address == '') { return (false, new Refused(address)); }
+      return (true, this.accepted += 1);
+    }};
+  }
+
+  journal(): Journal {
+    return {append: async (receipt: i32): Future<Result<i32, Unrecorded>> => {
+      if (this.closed) { throw new Error('used closed transport'); }
+      if (receipt <= this.recorded || receipt > this.accepted) { return (false, new Unrecorded(receipt)); }
+      this.recorded = receipt;
+      return (true, receipt);
+    }};
+  }
+
+  disconnect(): void {
+    if (this.closed) { throw new Error('double disconnect'); }
+    this.closed = true;
+  }
+}

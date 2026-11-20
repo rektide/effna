@@ -1,0 +1,19 @@
+import {Unrecorded} from './journal.zena';
+import {sendRecorded} from './program.zena';
+import {Transport} from './transport.zena';
+
+// Check that a second fresh connection is observably wrong even without Layer.
+export async function main(): Future<void> {
+  let delivery = new Transport();
+  let logging = new Transport();
+  let result = await sendRecorded('ada')({outbox: delivery.outbox(), journal: logging.journal()});
+  delivery.disconnect();
+  logging.disconnect();
+  if (let (false, issue) = result) {
+    if (issue is Unrecorded && issue.receipt == 1 && delivery.accepted == 1 && logging.recorded == 0) {
+      console.log('separate transports: delivery accepted, receipt rejected');
+      return;
+    }
+  }
+  throw new Error('a fresh transport must reject a receipt from the delivery transport');
+}

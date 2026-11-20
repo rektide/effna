@@ -7,7 +7,14 @@ status: exploratory
 generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-19
+updated:
+  by: model:openai/gpt-6.2-sol#high
+  at: 2026-11-19
 sources:
+  - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
+    title: Ported explicit scope-owned workers and checked startup cancellation and disconnect ordering
+  - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5701-L5768
+    title: Effect 4.1.4 forkIn registers scope-owned interruption, and forkScoped supplies the current scope
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
     title: Tested the acquisition and observation cuts and scoped the queued mailer
   - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts
@@ -39,7 +46,15 @@ A scope accepts one acquisition at a time. Start and await each in the body, and
 
 The pinned Effect 4.1.4 [`acquireRelease`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4242-L4257) masks acquisition and registration by default. Effna does the same with a Zena shield around **starting** the acquisition, reading its result, and registering its release. If cancellation comes before the acquisition settles, it can still acquire and register; close waits for that attempt. If the raw acquisition has settled but its caller has not read it, the shield makes registration safe. If registration has finished but the body has not read the paired result, the release is already registered. In all three cases the cancelled body need not read the handle for close to release it. Effna does not provide Effect's optional interruptible acquisition mode.
 
-`scoped` starts the body in the original cancellable scope and shields only its own observation of that future. This prevents a cancelled observer from running cleanup while the body's own shielded work is still using resources. The guarantee applies to the **actual body future**. The body must itself wait for any helpers or child tasks still using the resource, including on cancellation. The library is not a task supervisor, does not cancel or join arbitrary children, and cannot prevent a handle from escaping. For a task group boundary, `spawn(() => program(env))` directly registers the scoped future whose settlement waits for release; an extra async wrapper can itself be cancelled before that future settles. Observe it or join its owning group from outside the cancelled scope.
+`scoped` starts the body in the original cancellable scope and shields only its own observation of that future. This prevents a cancelled observer from running cleanup while the body's own shielded work is still using resources. The guarantee applies to the **actual body future** and workers explicitly registered with `forkIn`. The body must itself wait for any other helpers or child tasks still using the resource, including on cancellation. For a task group boundary, `spawn(() => program(env))` directly registers the scoped future whose settlement waits for release; an extra async wrapper can itself be cancelled before that future settles. Observe it or join its owning group from outside the cancelled scope.
+
+## Forking a scope-owned worker
+
+`forkIn<A, E, R>(scope, program)` returns a lazy `Effect<ScopedWorker<A, E>, E, R>`. It has no typed failure of its own. Running it registers a stop-and-join finalizer **before** starting the worker. A cancellation during startup can prevent the forker from receiving the handle, but the scope still owns the worker. A closing or closed scope returns an interrupted handle without running user work. `ScopedWorker.awaitExit()` uses [Exit observation](exit.md); waiting for an exit neither cancels the worker nor propagates its failure.
+
+This is Effect 4.1.4's explicit `forkIn` form of `forkScoped`: ownership is by scope, not by the forker. In Effna the worker starts immediately in a private, initially cancellable task group; there is no implicit current `Scope`, scheduling option, or interruptibility option. Finished workers remove their finalizer and can still be observed through their handles. Closing the scope interrupts and awaits remaining workers in reverse registration order, interleaved with resource releases. Acquire a resource **before** forking any worker that uses it. Do not give a worker resources acquired later in the same scope or make it wait for that scope's completion. As with other finalizers, shielded cleanup can delay close, and detached help not awaited by the worker is outside the guarantee.
+
+A child failure or defect is reported on the child's handle, not promoted to the parent outcome or counted as an additional release fault. The owner can inspect the child's exit and choose what to return. [The dispatch example](../examples/dispatch-workers.zena) returns from the owner body while the journal worker is active. The connection stays open through gated worker cleanup, then disconnects; the completed and defective workers are still observable afterward.
 
 ## What the caller observes
 
@@ -57,7 +72,9 @@ Effect's [sequential close](https://github.com/Effect-TS/effect/blob/82904fe2d69
 
 ```sh
 zena test --single test/scope_test.zena
+zena test --single test/fork_test.zena
 zena run examples/notice-queue.zena
+zena run examples/dispatch-workers.zena
 ```
 
 The tests gate the inner and outer releases separately and inspect the scoped future before either gate opens. They also cancel at three acquisition cuts (pending, acquired but not registered, and registered but not observed by the body). In a scratch copy, removing the acquisition/registration shield failed the pending and acquired cases; at the acquired cut the raw acquisition succeeded but no release ran.

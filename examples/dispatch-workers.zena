@@ -1,0 +1,92 @@
+import {Completer, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {TestClock} from 'rektide:effna/clock';
+import {Effect, sync} from 'rektide:effna/effect';
+import {Defect, Interrupted, Success} from 'rektide:effna/exit';
+import {Scope, ScopedWorker, acquireRelease, forkIn, scoped} from 'rektide:effna/scope';
+import {Unrecorded} from './dispatch/journal.zena';
+import {TimedDeliveryIssue, TimedPorts, sendRecordedWithin} from './dispatch/program.zena';
+import {Transport} from './dispatch/transport.zena';
+
+type Answer = Result<i32, TimedDeliveryIssue>;
+type Worker = ScopedWorker<i32, TimedDeliveryIssue>;
+
+async function start(scope: Scope, work: Effect<i32, TimedDeliveryIssue, TimedPorts>, ports: TimedPorts): Future<Worker> {
+  let forked = await forkIn<i32, TimedDeliveryIssue, TimedPorts>(scope, work)(ports);
+  if (let (true, worker) = forked) { return worker; }
+  throw new Error('fork did not return a handle');
+}
+
+export async function main(): Future<void> {
+  let transport = new Transport();
+  let time = new TestClock();
+  let parked = new Completer<void>();
+  let release = new Completer<void>();
+  let running = new Completer<Worker>();
+  let completed = new Completer<Worker>();
+  let defective = new Completer<Worker>();
+  let fault = new Error('worker setup defect');
+  var trace = '';
+  let owner = scoped<i32, TimedDeliveryIssue, null>((scope: Scope) => async (_: null): Future<Answer> => {
+    let acquire = sync<Transport, TimedDeliveryIssue, null>(() => transport);
+    let opened = await acquireRelease<Transport, TimedDeliveryIssue, null>(scope, acquire,
+      async (connection: Transport, _: null): Future<void> => {
+        connection.disconnect();
+        trace += 'disconnected;';
+      })(null);
+    if (let (true, connection) = opened) {
+      let live = connection.journal();
+      let ordinary: TimedPorts = {outbox: connection.outbox(), journal: live, clock: time.clock()};
+      let quick = await start(scope, sendRecordedWithin('ada', 100), ordinary);
+      if (!((await quick.awaitExit()) is Success<i32>)) { throw new Error('quick worker failed'); }
+      completed.complete(quick);
+
+      let bad: Effect<i32, TimedDeliveryIssue, TimedPorts> = (_: TimedPorts): Future<Answer> => { throw fault; };
+      defective.complete(await start(scope, bad, ordinary));
+
+      let blocked: TimedPorts = {outbox: connection.outbox(), clock: time.clock(), journal: {
+        append: async (receipt: i32): Future<Result<i32, Unrecorded>> => {
+          trace += 'journal parked;';
+          try { await parked.future; return await live.append(receipt); } finally {
+            for (var once = true; once; once = false) shielded {
+              trace += 'worker cleaning;';
+              await release.future;
+              equal(connection.closed, false, 'worker still needs its connection');
+              trace += 'worker cleaned;';
+            }
+          }
+        },
+      }};
+      running.complete(await start(scope, sendRecordedWithin('ben', 100), blocked));
+      return (true, 42);
+    }
+    throw new Error('transport acquisition failed');
+  }, new GrowableArray<Error>())(null);
+
+  let child = await running.future;
+  let childExit = child.awaitExit();
+  drainMicrotasks();
+  equal(trace, 'journal parked;worker cleaning;');
+  equal(owner.isCompleted, false);
+  equal(childExit.isCompleted, false);
+  equal(transport.closed, false);
+
+  release.complete();
+  if (let (true, value) = await owner) { equal(value, 42); }
+  else { throw new Error('child changed the owner result'); }
+  equal((await childExit) is Interrupted, true);
+  let quick = await completed.future;
+  let success = await quick.awaitExit();
+  if (success is Success<i32>) { equal(success.value, 1); }
+  else { throw new Error('completed exit was lost'); }
+  let bad = await defective.future;
+  let defect = await bad.awaitExit();
+  if (defect is Defect) { equal(defect.error == fault, true); }
+  else { throw new Error('defective exit was lost'); }
+  equal(trace, 'journal parked;worker cleaning;worker cleaned;disconnected;');
+  equal(transport.accepted, 2);
+  equal(transport.recorded, 1);
+  equal(time.pending(), 0);
+  console.log('scope close waited for worker cleanup before disconnect; completed and defective exits remained observable');
+}

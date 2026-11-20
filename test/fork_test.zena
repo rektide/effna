@@ -1,0 +1,118 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, sync} from 'rektide:effna/effect';
+import {Defect, Interrupted, Success} from 'rektide:effna/exit';
+import {Scope, ScopedWorker, acquireRelease, forkIn, scoped} from 'rektide:effna/scope';
+import {expectSuccess} from './support/result.zena';
+
+type Answer = Result<i32, String>;
+
+async function launch(scope: Scope, work: Effect<i32, String, null>): Future<ScopedWorker<i32, String>> {
+  return expectSuccess<ScopedWorker<i32, String>, String>(await forkIn<i32, String, null>(scope, work)(null));
+}
+
+export let tests = suite('Scope-owned workers', () => {
+  test('body closes a parked child before releasing the resource; complete children keep their exit', async (): Future<void> => {
+    let park = new Completer<void>();
+    let gate = new Completer<void>();
+    let handle = new Completer<ScopedWorker<i32, String>>();
+    var trace = '';
+    let run = scoped<i32, String, null>((scope: Scope) => async (_: null): Future<Answer> => {
+      await acquireRelease<i32, String, null>(scope, sync<i32, String, null>(() => { trace += 'open;'; return 1; }),
+        async (_: i32, _: null): Future<void> => { trace += 'disconnect;'; })(null);
+      let done = await launch(scope, sync<i32, String, null>(() => { trace += 'quick;'; return 7; }));
+      let work: Effect<i32, String, null> = async (_: null): Future<Answer> => {
+        trace += 'worker;';
+        try { await park.future; return (true, 1); } finally {
+          for (var once = true; once; once = false) shielded {
+            trace += 'cleaning;';
+            await gate.future;
+            trace += 'cleaned;';
+          }
+        }
+      };
+      handle.complete(await launch(scope, work));
+      let exit = await done.awaitExit();
+      if (exit is Success<i32>) { equal(exit.value, 7); }
+      else { throw new Error('quick worker did not finish'); }
+      return (true, 42);
+    }, new GrowableArray<Error>());
+    let owner = run(null);
+    let child = await handle.future;
+    let exit = child.awaitExit();
+    drainMicrotasks();
+    equal(trace, 'open;quick;worker;cleaning;');
+    equal(owner.isCompleted, false);
+    equal(exit.isCompleted, false);
+    gate.complete();
+    equal(expectSuccess<i32, String>(await owner), 42);
+    equal((await exit) is Interrupted, true);
+    equal(trace, 'open;quick;worker;cleaning;cleaned;disconnect;');
+  });
+
+  test('cancelling the forker at child startup cannot orphan the child or cancel it early', async (): Future<void> => {
+    let forker = new TaskGroup();
+    let park = new Completer<void>();
+    let close = new Completer<void>();
+    let finish = new Completer<void>();
+    var trace = '';
+    let run = scoped<i32, String, null>((scope: Scope) => async (_: null): Future<Answer> => {
+      let work: Effect<i32, String, null> = async (_: null): Future<Answer> => {
+        trace += 'started;';
+        forker.cancel();
+        try { await park.future; return (true, 1); } finally {
+          for (var once = true; once; once = false) shielded {
+            trace += 'child cleaning;';
+            await finish.future;
+            trace += 'child finished;';
+          }
+        }
+      };
+      forker.spawn(async (): Future<void> => {
+        await launch(scope, work);
+        trace += 'handle received;';
+      });
+      await close.future;
+      return (true, 25);
+    }, new GrowableArray<Error>());
+    let owner = run(null);
+    await forker.join();
+    equal(trace, 'started;');
+    close.complete();
+    drainMicrotasks();
+    equal(trace, 'started;child cleaning;');
+    equal(owner.isCompleted, false);
+    finish.complete();
+    equal(expectSuccess<i32, String>(await owner), 25);
+    equal(trace, 'started;child cleaning;child finished;');
+  });
+
+  test('a child defect stays on the handle rather than replacing parent failure', async (): Future<void> => {
+    let childFault = new Error('child startup threw');
+    let parentFault = new Error('parent threw');
+    let handle = new Completer<ScopedWorker<i32, String>>();
+    let run = scoped<i32, String, null>((scope: Scope) => async (_: null): Future<Answer> => {
+      let child: Effect<i32, String, null> = (_: null): Future<Answer> => { throw childFault; };
+      handle.complete(await launch(scope, child));
+      throw parentFault;
+    }, new GrowableArray<Error>());
+    var caught = false;
+    try { await run(null); } catch (error) { caught = error == parentFault; }
+    equal(caught, true);
+    let exit = await (await handle.future).awaitExit();
+    if (exit is Defect) { equal(exit.error == childFault, true); }
+    else { throw new Error('child defect lost'); }
+  });
+
+  test('a closed scope returns an interrupted handle without starting work', async (): Future<void> => {
+    let capture = scoped<Scope, String, null>((scope: Scope) => sync<Scope, String, null>(() => scope),
+      new GrowableArray<Error>());
+    let closed = expectSuccess<Scope, String>(await capture(null));
+    var starts = 0;
+    let handle = await launch(closed, sync<i32, String, null>(() => { starts += 1; return 0; }));
+    equal((await handle.awaitExit()) is Interrupted, true);
+    equal(starts, 0);
+  });
+});

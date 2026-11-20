@@ -1,6 +1,7 @@
 import {Completer, TaskGroup, checkCancellation} from 'zena:async';
-import {Result} from 'zena:core';
+import {Box, Result} from 'zena:core';
 import {Effect} from './effect.zena';
+import {Exit, awaitExit} from 'rektide:effna/exit';
 
 /** A finalizer's own cancellation, recorded as a cleanup fault. */
 export final class ReleaseCancelled extends Error {
@@ -20,15 +21,20 @@ type Release = () => Future<void>;
 
 class RegisteredRelease {
   run: Release;
-  next: RegisteredRelease?;
-  new(this.run, this.next);
+  var next: RegisteredRelease? = null;
+  var previous: RegisteredRelease? = null;
+  var linked = true;
+  new(this.run);
 }
 
 symbol openScope;
 symbol beginAcquire;
 symbol finishAcquire;
 symbol registerRelease;
+symbol removeRelease;
 symbol closeScope;
+symbol scopeClosing;
+symbol workerHandle;
 
 /** A sequential resource lifetime. Only scoped creates and closes it. */
 export final class Scope {
@@ -50,8 +56,26 @@ export final class Scope {
     acquiring.complete();
   }
 
-  [registerRelease](release: Release): void {
-    this.#last = new RegisteredRelease(release, this.#last);
+  [scopeClosing](): boolean { return this.#closing; }
+
+  [registerRelease](release: Release): RegisteredRelease {
+    let entry = new RegisteredRelease(release);
+    let last = this.#last;
+    entry.next = last;
+    if (last != null) { last.previous = entry; }
+    this.#last = entry;
+    return entry;
+  }
+
+  [removeRelease](entry: RegisteredRelease): void {
+    if (!entry.linked) { return; }
+    let previous = entry.previous;
+    let next = entry.next;
+    if (previous == null) { this.#last = next; } else { previous.next = next; }
+    if (next != null) { next.previous = previous; }
+    entry.linked = false;
+    entry.next = null;
+    entry.previous = null;
   }
 
   async [closeScope](failures: GrowableArray<Error>): Future<void> {
@@ -66,12 +90,72 @@ export final class Scope {
     while (true) {
       let last = this.#last;
       if (last == null) { return; }
-      this.#last = last.next;
+      this.[removeRelease](last);
       let release = last.run;
       releases.spawn(() => observeRelease(release, failures));
       await releases.join();
     }
   }
+}
+
+/** A worker owned by a Scope. Observing its exit does not cancel it. */
+export final class ScopedWorker<A, E> {
+  #running: Future<Result<A, E>>;
+
+  new [workerHandle](running: Future<Result<A, E>>) : #running = running;
+
+  awaitExit(): Future<Exit<A, E>> { return awaitExit<A, E>(this.#running); }
+}
+
+async function stopWorker(group: TaskGroup): Future<void> {
+  group.cancel();
+  // The group has just one member. A join error is that child's defect,
+  // already available from its handle, not a second (scope release) defect.
+  try { await group.join(); } catch (_) {}
+}
+
+async function runWorker<A, E, R>(scope: Scope, entry: RegisteredRelease?, program: Effect<A, E, R>,
+    env: R): Future<Result<A, E>> {
+  try {
+    checkCancellation();
+    let running = program(env);
+    // Invoke in the child, but wait for the actual program's cleanup.
+    for (var once = true; once; once = false) shielded { return await running; }
+    throw new Error('unreachable worker result');
+  } finally {
+    if (entry != null) { scope.[removeRelease](entry as RegisteredRelease); }
+  }
+}
+
+class StartedWorker<A, E> {
+  var running: Box<Future<Result<A, E>>>? = null;
+}
+
+async function ownWorker<A, E, R>(started: StartedWorker<A, E>, scope: Scope, entry: RegisteredRelease?,
+    program: Effect<A, E, R>, env: R): Future<void> {
+  let running = runWorker<A, E, R>(scope, entry, program, env);
+  started.running = new Box<Future<Result<A, E>>>(running);
+  // Register a void witness: preview.1 cannot specialize TaskGroup.spawn
+  // on the generic Result union. This witness still joins the actual future.
+  shielded { await running; }
+}
+
+/** Start a child owned by the explicit scope, not by the calling task. */
+export function forkIn<A, E, R>(scope: Scope, program: Effect<A, E, R>): Effect<ScopedWorker<A, E>, E, R> {
+  return async (env: R): Future<Result<ScopedWorker<A, E>, E>> => {
+    checkCancellation();
+    let child = TaskGroup.detached();
+    var entry: RegisteredRelease? = null;
+    if (scope.[scopeClosing]()) { child.cancel(); }
+    else { entry = scope.[registerRelease](() => stopWorker(child)); }
+    // No suspension between registering ownership and starting the child.
+    // Start even on a closed scope, but its checkpoint prevents user work.
+    let started = new StartedWorker<A, E>();
+    child.spawn(() => ownWorker<A, E, R>(started, scope, entry, program, env));
+    checkCancellation();
+    let running = (started.running as Box<Future<Result<A, E>>>).value;
+    return (true, new ScopedWorker<A, E>.[workerHandle](running));
+  };
 }
 
 async function observeRelease(release: Release, failures: GrowableArray<Error>): Future<void> {

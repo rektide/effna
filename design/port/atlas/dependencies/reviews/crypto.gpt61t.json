@@ -1,0 +1,26 @@
+{
+  "effna-crypto-cipher": {
+    "trace": "Aead.layerWebCryptoWith validates arguments and selects the key's implementation. For AES-GCM it imports a key with encrypt/decrypt usage, supplies nonce and optional additionalData with a 128-bit tag, and invokes subtle encrypt/decrypt. The decrypt promise yields bytes only on provider success and maps authentication failure to DecryptionFailed. Preserve authenticated associated data and never emit failed-decrypt plaintext.",
+    "evidence": ["packages/effect/src/crypto/Aead.ts#L370-L431"],
+    "requires": {},
+    "boundary": "An audited native AEAD provider, key, nonce and authenticated failure boundary suffice; service injection and random key generation are integration choices for this test. Supplied implementations and ChaCha paths are separate and must independently enforce authentication-before-release. Nonce uniqueness remains a caller responsibility."
+  },
+  "effna-crypto-keys": {
+    "trace": "KeyWrap's AES-KW path imports the wrapping key for wrapKey/unwrapKey, wraps target bytes as an extractable temporary key, and delegates integrity checking on unwrap to WebCrypto before rebuilding the typed target key. Password.hash derives with a random salt; verify decodes stored algorithm/salt/hash, re-derives using the submitted password, and compares via timingSafeEqual. Preserve usage restrictions and fail wrong-key unwrap before returning key material.",
+    "evidence": ["packages/effect/src/crypto/KeyWrap.ts#L416-L480", "packages/effect/src/crypto/KeyWrap.ts#L497-L515", "packages/effect/src/crypto/Password.ts#L230-L247"],
+    "requires": {},
+    "boundary": "An audited AES-KW or authenticated wrapping provider and password KDF plus secure comparison suffice; effna-crypto-cipher's AEAD API is not used by AES-KW. RSA-OAEP follows another branch. Password verification relies on trusted stored cost parameters or separate cost limits, not only constant-time comparison."
+  },
+  "effna-crypto-sign": {
+    "trace": "Signature.layerWebCrypto resolves the private/public key, delegates sign and verify with algorithm parameters, and returns false for a wrong signature length before provider verification. Digest's SHA-256 uses webCryptoDigest, which delegates to subtle.digest when no built-in implementation is supplied. Verify changed data against the original signature and independently compare digest output with a known vector.",
+    "evidence": ["packages/effect/src/crypto/Signature.ts#L512-L545", "packages/effect/src/crypto/Digest.ts#L82-L85", "packages/effect/src/crypto/Digest.ts#L159-L164", "packages/effect/src/crypto/internal/digest.ts#L5-L15"],
+    "requires": {},
+    "boundary": "Audited provider signing/verification and hashing suffice; key generation/injection and a generic effect runtime are not intrinsically required. Provider verify returns a boolean for invalid signatures, while provider errors can fail separately; neither implies all algorithms behave identically."
+  },
+  "effna-crypto-jose": {
+    "trace": "Jwt.verify first invokes Jws.verify before decoding claims. Jws.parse splits compact segments and verifies the original encoded header.payload bytes; key algorithm must match the protected alg, then Signature or Mac verify gates release of the payload. Jwt.checkClaims validates registered claim types and rejects exp at or before current time minus tolerance. The key-set variant additionally checks a nonempty asymmetric algorithm allowlist before key resolution and verifies resolved-key algorithm.",
+    "evidence": ["packages/effect/src/jose/Jws.ts#L156-L171", "packages/effect/src/jose/Jws.ts#L179-L195", "packages/effect/src/jose/Jws.ts#L267-L281", "packages/effect/src/jose/Jws.ts#L300-L311", "packages/effect/src/jose/Jwt.ts#L188-L203", "packages/effect/src/jose/Jwt.ts#L223-L226", "packages/effect/src/jose/Jwt.ts#L331-L349", "packages/effect/src/jose/Jwt.ts#L361-L383"],
+    "requires": {"effna-crypto-sign": "Signed token acceptance requires signature or MAC verification over the compact signing input before claims are trusted; upstream Jws dispatches to Signature.verify or Mac.verify and rejects false."},
+    "boundary": "Base64url decoding (the relevant part of effna-wire-armour), a trusted key and clock, and claims parsing are also necessary; full armour, key-wrapping and JWE are not. Direct Jwt.verify has no separate algorithms option: it binds alg to the supplied key. Explicit allowlisting is offered by verifyWithKeySet; exp is checked when present, not automatically required."
+  }
+}

@@ -1,8 +1,9 @@
 import {Completer, TaskGroup, currentScope, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {AsyncHandoff, Effect, Exit, Fiber, Success, Failure, Interrupt, Die, NativeDone, die, succeed, sync,
+import {AsyncHandoff, Effect, Fiber, NativeDone, die, succeed, sync,
   suspend, flatMap, onExit, fromCallback, fromNative, fork, runSyncAttempt} from '../src/internal/kernel.zena';
+import {Exit, Success, Failure, Interrupt, Die, payload} from '../src/internal/outcome.zena';
 
 type P<A> = Effect<A, String, null>;
 type X<A> = Exit<A, String>;
@@ -32,7 +33,7 @@ function isInterrupt(exit: X<String>): boolean {
 function isInterruptDie(exit: X<String>, broken: Error): boolean {
   if (!(exit is Failure<String>) || exit.cause.length != 2 || !(exit.cause.reason(0) is Interrupt)) { return false; }
   let second = exit.cause.reason(1);
-  return second is Die && second.error == broken;
+  return second is Die && second.defect.same(payload<Error>(broken));
 }
 
 function turn(): Future<void> {
@@ -201,7 +202,7 @@ async function settlementChannels(): Future<void> {
   let exit = await attempt.fiber.awaitExit();
   if (!(exit is Failure<String>)) { throw new Error('published the offer instead of the future defect'); }
   let reason = exit.cause.reason(0);
-  check(reason is Die && reason.error == broken, 'lost the original native defect');
+  check(reason is Die && reason.defect.same(payload<Error>(broken)), 'lost the original native defect');
 }
 
 async function budgetPeer(): Future<void> {

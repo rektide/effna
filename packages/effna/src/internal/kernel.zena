@@ -1,6 +1,8 @@
 // Private executable architecture; nothing here is a package export.
 import {Completer, TaskGroup, checkCancellation, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
+import {Cause, Die, Exit, Fail, Failure, Interrupt, Payload, Success, appendInterrupt, causeOf, combine,
+  dieReason, electDefects, eraseFailures, failReason, mapFail} from './outcome.zena';
 
 symbol create;
 symbol raw;
@@ -13,50 +15,6 @@ final class Box<T> {
 function pack<T>(value: T): anyref { return new Box<T>(value); }
 function unpack<T>(value: anyref): T { return (value as Box<T>).value; }
 
-export final class Success<A> {
-  value: A;
-  new(this.value);
-}
-
-export final class Failure<E> {
-  cause: Cause<E>;
-  new(this.cause);
-}
-
-export type Exit<A, E> = Success<A> | Failure<E>;
-
-export final class Fail<E> {
-  error: E;
-  new(this.error);
-}
-
-export final class Die {
-  error: Error;
-  new(this.error);
-}
-
-export final class Interrupt {}
-
-final class FailedValue {
-  value: anyref;
-  new(this.value);
-}
-
-type RawReason = FailedValue | Die | Interrupt;
-type RawCause = GrowableArray<RawReason>;
-
-export final class Cause<E> {
-  #reasons: RawCause;
-  new [create](reasons: RawCause) : #reasons = reasons;
-  [raw](): RawCause { return this.#reasons; }
-  length: i32 { get { return this.#reasons.length; } }
-  reason(index: i32): Fail<E> | Die | Interrupt {
-    let reason = this.#reasons[index];
-    if (reason is FailedValue) { return new Fail<E>(unpack<E>(reason.value)); }
-    return reason;
-  }
-}
-
 class Node {}
 
 final class Succeed extends Node {
@@ -65,21 +23,30 @@ final class Succeed extends Node {
 }
 
 final class FailCause extends Node {
-  cause: RawCause;
+  cause: Cause<Payload>;
   new(this.cause) : super();
 }
 
 type Outcome = Succeed | FailCause;
 
-function failure(reason: RawReason): FailCause {
-  let reasons = new GrowableArray<RawReason>();
-  reasons.push(reason);
-  return new FailCause(reasons);
+function defect<T>(value: T): FailCause {
+  return new FailCause(causeOf<Payload>(dieReason<T>(value)));
+}
+
+function typedFailure<E>(error: E): FailCause {
+  return new FailCause(eraseFailures<E>(causeOf<E>(failReason<E>(error))));
+}
+
+// A terminal decoder and an E-handling frame each know the type of their
+// source. Any new constructor changing E must explicitly map every Fail.
+function unpackError<E>(error: Payload): E {
+  if (let (true, value) = error.read<E>()) { return value; }
+  throw new Error('kernel: failure reached the wrong decoder');
 }
 
 function decode<A, E>(outcome: Outcome): Exit<A, E> {
   if (outcome is Succeed) { return new Success<A>(unpack<A>(outcome.value)); }
-  return new Failure<E>(new Cause<E>.[create](outcome.cause));
+  return new Failure<E>(mapFail<Payload, E>(outcome.cause, (error: Payload): E => unpackError<E>(error)));
 }
 
 final class Sync extends Node {
@@ -101,7 +68,7 @@ final class Bind extends Node {
 final class Fold extends Node {
   source: Node;
   success: (value: anyref) => Node;
-  failed: (error: anyref) => Node;
+  failed: (error: Payload) => Node;
   new(this.source, this.success, this.failed) : super();
 }
 
@@ -146,15 +113,15 @@ export function succeed<A, E, R>(value: A): Effect<A, E, R> {
 }
 
 export function fail<A, E, R>(error: E): Effect<A, E, R> {
-  return new Effect<A, E, R>.[create](failure(new FailedValue(pack<E>(error))));
+  return new Effect<A, E, R>.[create](typedFailure<E>(error));
 }
 
 export function failCause<A, E, R>(cause: Cause<E>): Effect<A, E, R> {
-  return new Effect<A, E, R>.[create](new FailCause(cause.[raw]()));
+  return new Effect<A, E, R>.[create](new FailCause(eraseFailures<E>(cause)));
 }
 
 export function die<A, E, R>(error: Error): Effect<A, E, R> {
-  return new Effect<A, E, R>.[create](failure(new Die(error)));
+  return new Effect<A, E, R>.[create](defect<Error>(error));
 }
 
 export function sync<A, E, R>(evaluate: (env: R) => A): Effect<A, E, R> {
@@ -173,7 +140,7 @@ export function fold<A, B, E, R>(p: Effect<A, E, R>,
     success: (value: A) => Effect<B, E, R>, failed: (error: E) => Effect<B, E, R>): Effect<B, E, R> {
   return new Effect<B, E, R>.[create](new Fold(p.[raw](),
     (value: anyref): Node => success(unpack<A>(value)).[raw](),
-    (error: anyref): Node => failed(unpack<E>(error)).[raw]()));
+    (error: Payload): Node => failed(unpackError<E>(error)).[raw]()));
 }
 
 export function onExit<A, E, R>(p: Effect<A, E, R>, release: (exit: Exit<A, E>) => Effect<null, E, R>): Effect<A, E, R> {
@@ -186,7 +153,7 @@ export function fromCallback<A, E, R>(register: (env: R, resume: (answer: Result
   return new Effect<A, E, R>.[create](new Native((env: anyref, park: Park): NativeRegistration =>
     register(unpack<R>(env), (answer: Result<A, E>): boolean => {
       if (let (true, value) = answer) { return park.offer(new Succeed(pack<A>(value))); }
-      if (let (false, error) = answer) { return park.offer(failure(new FailedValue(pack<E>(error)))); }
+      if (let (false, error) = answer) { return park.offer(typedFailure<E>(error)); }
       throw new Error('kernel: invalid native result');
     })));
 }
@@ -197,13 +164,12 @@ export function fromNative<A, E, R>(register: (env: R, resume: (answer: Result<A
     new NativeWait(register(env, resume)));
 }
 
-function combine(body: Outcome, release: Outcome): Outcome {
+// Finalizer policy, not raw Cause combination: two failing outcomes elect
+// defects after deduplication. A successful release leaves the body alone.
+function combineFinalizer(body: Outcome, release: Outcome): Outcome {
   if (release is Succeed) { return body; }
   if (body is Succeed) { return release; }
-  let reasons = new GrowableArray<RawReason>();
-  for (let reason in body.cause) { reasons.push(reason); }
-  for (let reason in release.cause) { reasons.push(reason); }
-  return new FailCause(reasons);
+  return new FailCause(electDefects<Payload>(combine<Payload>(body.cause, release.cause)));
 }
 
 // One register/drain pair owns this ticket and group. A stale callback can
@@ -240,7 +206,7 @@ final class Park {
 
   seal(): void { this.#open = false; }
   cancelled(): void { this.#cancelled = true; }
-  fault(error: Error): void { this.#fault = new Die(error); }
+  fault(error: Error): void { this.#fault = dieReason<Error>(error); }
 
   stop(): void {
     this.seal();
@@ -251,14 +217,14 @@ final class Park {
   outcome(): Outcome {
     let fault = this.#fault;
     if (this.stopped || this.#cancelled) {
-      let interrupted = failure(new Interrupt());
-      if (fault != null) { return combine(interrupted, failure(fault)); }
-      return interrupted;
+      let interrupted = causeOf<Payload>(new Interrupt());
+      if (fault != null) { return new FailCause(combine<Payload>(interrupted, causeOf<Payload>(fault))); }
+      return new FailCause(interrupted);
     }
-    if (fault != null) { return failure(fault); }
+    if (fault != null) { return new FailCause(causeOf<Payload>(fault)); }
     let value = this.#offered;
     if (value != null) { return value; }
-    return failure(new Die(new Error('native member settled without resuming')));
+    return defect<Error>(new Error('native member settled without resuming'));
   }
 }
 
@@ -307,10 +273,10 @@ final class Run {
   deliverInterrupt(): void {
     if (!this.#pending || this.mask != 0) { return; }
     this.#pending = false;
-    let interrupted = failure(new Interrupt());
+    let interrupted = new Interrupt();
     let node = this.node;
-    if (node is FailCause) { this.node = combine(node, interrupted); }
-    else { this.node = interrupted; }
+    if (node is FailCause) { this.node = new FailCause(appendInterrupt<Payload>(node.cause, interrupted)); }
+    else { this.node = new FailCause(causeOf<Payload>(interrupted)); }
   }
 
   enterPark(node: Native): Park {
@@ -342,10 +308,10 @@ final class Run {
       this.node = node.source;
     } else if (node is Sync) {
       try { this.node = new Succeed(node.evaluate(this.env)); }
-      catch (error) { this.node = failure(new Die(error)); }
+      catch (error) { this.node = defect<Error>(error); }
     } else if (node is Suspend) {
       try { this.node = node.evaluate(this.env); }
-      catch (error) { this.node = failure(new Die(error)); }
+      catch (error) { this.node = defect<Error>(error); }
     } else {
       throw new Error('kernel: unknown instruction');
     }
@@ -360,27 +326,28 @@ final class Run {
     if (frame is Bind) {
       if (outcome is Succeed) {
         try { this.node = frame.next(outcome.value); }
-        catch (error) { this.node = failure(new Die(error)); }
+        catch (error) { this.node = defect<Error>(error); }
       }
     } else if (frame is Fold) {
       try {
         if (outcome is Succeed) {
           this.node = frame.success(outcome.value);
         } else if (outcome.cause.length == 1) {
-          let reason = outcome.cause[0];
-          if (reason is FailedValue) { this.node = frame.failed(reason.value); }
+          let reason = outcome.cause.reason(0);
+          if (reason is Fail<Payload>) { this.node = frame.failed(reason.error); }
         }
-      } catch (error) { this.node = failure(new Die(error)); }
+      } catch (error) { this.node = defect<Error>(error); }
     } else if (frame is OnExit) {
       // Install the combining frame before calling user code, not just before
       // running the program it returns.
       this.frames.push(new RestoreExit(outcome, this.mask));
       this.mask += 1;
       try { this.node = frame.release(outcome); }
-      catch (error) { this.node = failure(new Die(error)); }
+      catch (error) { this.node = defect<Error>(error); }
     } else {
-      this.node = combine(frame.body, outcome);
       this.mask = frame.mask;
+      try { this.node = combineFinalizer(frame.body, outcome); }
+      catch (error) { this.node = defect<Error>(error); }
     }
   }
 }

@@ -1,0 +1,124 @@
+import {suite, test} from 'zena:test';
+import {Die, Fail, Interrupt, Reason, appendInterrupt, causeFromReasons, causeOf, combine,
+  dieReason, electDefects, failReason, mapFail, payload, reasonEquals} from '../src/internal/outcome.zena';
+
+final class Domain {
+  code: i32;
+  new(this.code);
+}
+
+final class Value {
+  code: i32;
+  new(this.code);
+  operator ==(other: Value): boolean { return this.code == other.code; }
+}
+
+final class Uncomparable {
+  operator ==(other: Uncomparable): boolean { throw new Error('interrupt append compared a payload'); }
+}
+
+function check(ok: boolean, message: String): void {
+  if (!ok) { console.log('FAIL ' + message); throw new Error(message); }
+}
+
+function snapshotsAndDuplicates(): void {
+  let first = failReason<i32>(7);
+  let second = failReason<i32>(9);
+  let sameValueDie = dieReason<i32>(7);
+  let incoming = new GrowableArray<Reason<i32>>();
+  incoming.push(first);
+  incoming.push(failReason<i32>(7));
+  incoming.push(second);
+  let left = causeFromReasons<i32>(incoming);
+  incoming[0] = failReason<i32>(88);
+  incoming.pop();
+
+  let right = combine<i32>(causeOf<i32>(failReason<i32>(9)), causeOf<i32>(sameValueDie));
+  let combined = combine<i32>(left, right);
+  check(combined.length == 3 && combined.reason(0) === first && combined.reason(1) === second &&
+    combined.reason(2) === sameValueDie, 'raw combine did not keep first representatives or preserve kinds');
+  check(left.length == 3 && left.reason(0) === first && left.reason(2) === second &&
+    right.length == 2 && right.reason(1) === sameValueDie, 'input cause changed');
+  let empty = causeFromReasons<i32>(new GrowableArray<Reason<i32>>());
+  check(combine<i32>(left, empty) === left && combine<i32>(empty, left) === left, 'pinned empty fast path');
+}
+
+function payloadEquality(): void {
+  let ref = new Domain(3);
+  let first = causeOf<Domain>(failReason<Domain>(ref));
+  let same = causeOf<Domain>(failReason<Domain>(ref));
+  let other = causeOf<Domain>(failReason<Domain>(new Domain(3)));
+  check(combine<Domain>(first, same) === first && combine<Domain>(first, other).length == 2, 'reference identity');
+  check(reasonEquals<Value>(failReason<Value>(new Value(3)), failReason<Value>(new Value(3))), 'declared value equality');
+  let base = 'x';
+  check(reasonEquals<String>(failReason<String>(base + base), failReason<String>('xx')), 'String value equality');
+
+  let original = new Error('close');
+  check(reasonEquals<i32>(dieReason<Error>(original), dieReason<Error>(original)) &&
+    !reasonEquals<i32>(dieReason<Error>(original), dieReason<Error>(new Error('close'))), 'native Error identity');
+  let slot = payload<i32>(1);
+  check(!slot.same(payload<boolean>(true)) && !slot.same(payload<i64>(1)), 'boxed primitive type collision');
+  if (let (true, _) = slot.read<i64>()) { throw new Error('wrong payload type decoded'); }
+  let refs = payload<Domain>(ref);
+  if (let (true, _) = refs.read<Value>()) { throw new Error('different class payload type decoded'); }
+  let widened = payload<Domain | Value>(ref);
+  if (let (true, _) = widened.read<Domain>()) { throw new Error('union payload read through an arm'); }
+  if (let (true, originalRef) = widened.read<Domain | Value>()) { check(originalRef === ref, 'reference union changed'); }
+  else { throw new Error('union payload did not decode'); }
+}
+
+function mappingAndElection(): void {
+  let first = new Domain(31);
+  let second = new Domain(41);
+  let broken = new Error('close');
+  let die = dieReason<Error>(broken);
+  let interrupt = new Interrupt.identified(0);
+  let input = new GrowableArray<Reason<Domain>>();
+  input.push(failReason<Domain>(first));
+  input.push(interrupt);
+  input.push(failReason<Domain>(second));
+  input.push(die);
+  let original = causeFromReasons<Domain>(input);
+  var calls = 0;
+  let mapped = mapFail<Domain, i32>(original, (error: Domain): i32 => { calls += 1; return error.code; });
+  let n = mapped.reason(0);
+  let m = mapped.reason(2);
+  check(calls == 2 && mapped.length == 4 && n is Fail<i32> && n.error == 31 && m is Fail<i32> && m.error == 41 &&
+    mapped.reason(1) === interrupt && mapped.reason(3) === die, 'map-all-Fail reordered, skipped, or elected a reason');
+
+  let elected = electDefects<Domain>(original);
+  let p = elected.reason(0);
+  let q = elected.reason(2);
+  check(p is Die && p.defect.same(payload<Domain>(first)) && q is Die && q.defect.same(payload<Domain>(second)) &&
+    elected.reason(1) === interrupt && elected.reason(3) === die && original.reason(0) is Fail<Domain>, 'lost promoted domain identity');
+  let promoted = electDefects<i32>(mapped).reason(2);
+  if (!(promoted is Die)) { throw new Error('mapped Fail was not elected'); }
+  if (let (true, value) = promoted.defect.read<i32>()) { check(value == 41, 'promoted primitive changed'); }
+  else { throw new Error('promoted primitive did not decode'); }
+  if (let (true, originalError) = die.defect.read<Error>()) { check(originalError === broken, 'native error changed'); }
+  else { throw new Error('native error did not decode'); }
+}
+
+function interruptIdentity(): void {
+  let uncomparable = failReason<Uncomparable>(new Uncomparable());
+  let input = new GrowableArray<Reason<Uncomparable>>();
+  input.push(uncomparable);
+  input.push(failReason<Uncomparable>(new Uncomparable()));
+  let original = causeFromReasons<Uncomparable>(input);
+  let unknown = new Interrupt();
+  let zero = new Interrupt.identified(0);
+  let extended = appendInterrupt<Uncomparable>(appendInterrupt<Uncomparable>(original, unknown), zero);
+  check(original.length == 2 && extended.length == 4 && extended.reason(0) === uncomparable &&
+    extended.reason(2) === unknown && extended.reason(3) === zero, 'interrupt append altered payloads or order');
+  check(appendInterrupt<Uncomparable>(extended, new Interrupt()) === extended &&
+    appendInterrupt<Uncomparable>(extended, new Interrupt.identified(0)) === extended, 'duplicate interrupt appended');
+  check(reasonEquals<Uncomparable>(zero, new Interrupt.identified(0)) && !reasonEquals<Uncomparable>(zero, unknown),
+    'identified interrupt does not compare by identity key');
+}
+
+export let tests = suite('private outcome algebra', () => {
+  test('snapshots caller input and combines ordered unique reasons without election', () => snapshotsAndDuplicates());
+  test('uses preview equality at payload type and retains native Error identity', () => payloadEquality());
+  test('maps every Fail and elects without losing domain or primitive payloads', () => mappingAndElection());
+  test('appends identified and anonymous interrupts without payload equality', () => interruptIdentity());
+});

@@ -18,6 +18,7 @@ await mkdir(join(dir, 'src/internal'), { recursive: true });
 await mkdir(join(dir, 'test'));
 await copyFile(join(pkg, 'test/kernel-async_test.zena'), join(dir, 'test/kernel-async_test.zena'));
 await copyFile(join(pkg, 'test/effect-run_test.zena'), join(dir, 'test/effect-run_test.zena'));
+await copyFile(join(pkg, 'src/internal/outcome.zena'), join(dir, 'src/internal/outcome.zena'));
 const kernel = await readFile(join(pkg, 'src/internal/kernel.zena'), 'utf8');
 await writeFile(join(dir, 'src/internal/kernel.zena'), kernel);
 await writeFile(join(dir, 'wrong.zena'), `import {Effect, succeed} from './src/internal/kernel.zena';
@@ -47,7 +48,7 @@ for (const wrong of ['String, String, null', 'i32, i32, null', 'i32, String, Str
 console.log('negative: preview rejects mismatched Effect A, E and R');
 
 // Simulate a throw escaping its combining frame, without touching returned Die.
-const correct = 'try { this.node = frame.release(outcome); }\n      catch (error) { this.node = failure(new Die(error)); }';
+const correct = 'try { this.node = frame.release(outcome); }\n      catch (error) { this.node = defect<Error>(error); }';
 assert.ok(kernel.includes(correct), 'mutation no longer identifies the construction boundary');
 await writeFile(join(dir, 'src/internal/kernel.zena'), kernel.replace(correct, correct.replace('catch (error) {', 'catch (error) { this.frames.pop(); this.mask -= 1;')));
 const broken = await rejected(['test', '--single', 'test/kernel-async_test.zena']);

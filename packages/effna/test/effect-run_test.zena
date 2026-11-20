@@ -2,8 +2,9 @@ import {Completer, currentScope, scheduleMicrotask} from 'zena:async';
 import {Result, Unmanaged, adopt, disown} from 'zena:core';
 import {Descriptor, DescriptorFlags, resolvePreopen} from 'zena:fs';
 import {suite, test} from 'zena:test';
-import {AsyncHandoff, Die, Effect, Failure, Interrupt, Success, NativeDone, NativeRegistration, NativeWait,
+import {AsyncHandoff, Effect, NativeDone, NativeRegistration, NativeWait,
   flatMap, fromCallback, fromNative, onExit, runSyncAttempt, sync} from '../src/internal/kernel.zena';
+import {Die, Failure, Interrupt, Success, payload} from '../src/internal/outcome.zena';
 
 type Resume = (answer: Result<String, String>) => boolean;
 enum Mode { Inline, Delayed, Interrupted }
@@ -147,7 +148,7 @@ async function handedOff(interrupt: boolean): Future<void> {
     if (!(exit is Failure<String>)) { throw new Error('interrupted handoff became success'); }
     check(exit.cause.length == 2 && exit.cause.reason(0) is Interrupt, 'interrupted handoff lost ordered causes');
     let second = exit.cause.reason(1);
-    check(second is Die && second.error == f.broken, 'interrupted handoff lost close defect');
+    check(second is Die && second.defect.same(payload<Error>(f.broken)), 'interrupted handoff lost close defect');
   } else {
     check(f.offer('delayed') && !f.offer('duplicate'), 'first delayed offer did not win once');
     await turn();

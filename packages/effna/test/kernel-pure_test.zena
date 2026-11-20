@@ -1,5 +1,6 @@
 import {suite, test} from 'zena:test';
-import {Effect, Failure, Success, Fail, Die, SyncExit, succeed, fail, sync, suspend, flatMap, fold, runSyncAttempt} from '../src/internal/kernel.zena';
+import {Effect, SyncExit, die, succeed, fail, failCause, sync, suspend, flatMap, fold, onExit, runSyncAttempt} from '../src/internal/kernel.zena';
+import {Exit, Failure, Success, Fail, Die, causeOf, combine, failReason, payload} from '../src/internal/outcome.zena';
 
 final class Service {
   label: String;
@@ -68,7 +69,7 @@ async function reuseAndDecode(): Future<void> {
   let died = (await expectInline(fold(defect, pass, recover), service)).exit;
   if (!(died is Failure<String>)) { throw new Error('defect became success'); }
   let diedReason = died.cause.reason(0);
-  check(diedReason is Die && diedReason.error == broken && recoveries == 1, 'fold caught a defect as E');
+  check(diedReason is Die && diedReason.defect.same(payload<Error>(broken)) && recoveries == 1, 'fold caught a defect as E');
 }
 
 async function deepBinds(): Future<void> {
@@ -81,7 +82,60 @@ async function deepBinds(): Future<void> {
   check(lazy.exit is Success<i32> && (lazy.exit as Success<i32>).value == 100000 && lazy.nativeWaits == 0, 'dynamic depth');
 }
 
+async function cleanupElects(throwsAtConstruction: boolean): Future<void> {
+  let problem = new Service('domain');
+  let broken = new Error('close');
+  var releases = 0;
+  var observed = 0;
+  let prior = causeOf<Service>(failReason<Service>(problem));
+  let inner = onExit(failCause<i32, Service, null>(prior), (exit: Exit<i32, Service>): Effect<null, Service, null> => {
+    releases += 1;
+    if (!(exit is Failure<Service>)) { throw new Error('release did not see body failure'); }
+    let first = exit.cause.reason(0);
+    check(first is Fail<Service> && first.error === problem, 'release did not see original typed failure');
+    if (throwsAtConstruction) { throw broken; }
+    return die<null, Service, null>(broken);
+  });
+  let outer = onExit(inner, (exit: Exit<i32, Service>): Effect<null, Service, null> => {
+    observed += 1;
+    check(electedCleanup(exit, problem, broken), 'outer release lost elected cause');
+    return succeed<null, Service, null>(null);
+  });
+  let done = (await expectInline(outer, null)).exit;
+  check(electedCleanup(done, problem, broken) && releases == 1 && observed == 1, 'wrong terminal cause or release count');
+  check(prior.length == 1 && prior.reason(0) is Fail<Service>, 'cleanup changed input cause');
+}
+
+function electedCleanup(exit: Exit<i32, Service>, domain: Service, broken: Error): boolean {
+  if (!(exit is Failure<Service>) || exit.cause.length != 2) { return false; }
+  let first = exit.cause.reason(0);
+  let second = exit.cause.reason(1);
+  return first is Die && first.defect.same(payload<Service>(domain)) &&
+    second is Die && second.defect.same(payload<Error>(broken));
+}
+
+async function typedCleanup(): Future<void> {
+  let body = fail<i32, i32, null>(7);
+  let released = combine<i32>(causeOf<i32>(failReason<i32>(7)), causeOf<i32>(failReason<i32>(9)));
+  let two = onExit(body, (_: Exit<i32, i32>): Effect<null, i32, null> => failCause<null, i32, null>(released));
+  let result = (await expectInline(two, null)).exit;
+  if (!(result is Failure<i32>) || result.cause.length != 2) { throw new Error('cleanup did not dedupe typed reasons'); }
+  let first = result.cause.reason(0);
+  let second = result.cause.reason(1);
+  check(first is Fail<i32> && first.error == 7 && second is Fail<i32> && second.error == 9, 'ordered typed reasons were changed');
+
+  let defect = new Error('body');
+  let electValue = onExit(die<i32, i32, null>(defect), (_: Exit<i32, i32>): Effect<null, i32, null> => fail<null, i32, null>(19));
+  let other = (await expectInline(electValue, null)).exit;
+  if (!(other is Failure<i32>) || other.cause.length != 2) { throw new Error('missing promoted value'); }
+  let promoted = other.cause.reason(1);
+  check(promoted is Die && promoted.defect.same(payload<i32>(19)), 'cleanup lost promoted primitive type');
+}
+
 export let tests = suite('private kernel: pure evaluation', () => {
   test('reuses a graph with i32 -> String -> boolean frames, folding typed failure only', () => reuseAndDecode());
   test('100000 prebuilt and dynamic binds each finish with zero native waits', () => deepBinds());
+  test('a returned release defect elects a typed body failure', () => cleanupElects(false));
+  test('a release construction throw elects a typed body failure', () => cleanupElects(true));
+  test('two failed exits dedupe typed reasons and can promote a value-type error', () => typedCleanup());
 });

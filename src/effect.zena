@@ -1,5 +1,5 @@
-import {Result} from 'zena:core';
-import {checkCancellation} from 'zena:async';
+import {Box, Result} from 'zena:core';
+import {Completer, TaskGroup, checkCancellation} from 'zena:async';
 import {Clock, liveClock, sleep} from 'rektide:effna/clock';
 import {Schedule} from 'rektide:effna/schedule';
 import {Effect} from './internal/effect-type.zena';
@@ -127,5 +127,82 @@ export function retry<A, E, R>(program: Effect<A, E, R>, policy: Schedule,
       else { throw new Error('unreachable attempt result'); }
     }
     throw new Error('unreachable retry loop');
+  };
+}
+
+/** The deadline requested interruption; it does not imply effects rolled back. */
+export final class TimeoutError {
+  delayMs: i32;
+  new(this.delayMs);
+}
+
+enum Contender { Work, Timer }
+
+class TimeoutRun {
+  work = new TaskGroup();
+  timer = new TaskGroup();
+  first = new Completer<Contender>();
+
+  settled(side: Contender): void {
+    if (this.first.future.isCompleted) { return; }
+    this.first.complete(side);
+    if (side == Contender.Work) { this.timer.cancel(); }
+    else { this.work.cancel(); }
+  }
+
+  async drain(): Future<void> {
+    // Joins may throw the group's first error. Read the winning raw future
+    // instead after both joins; a loser's outcome must not replace it.
+    try { await this.work.join(); } catch (_) {}
+    try { await this.timer.join(); } catch (_) {}
+  }
+}
+
+class ContenderResult<A, E> {
+  var result: Box<Result<A, E>>? = null;
+}
+
+async function contend<A, E, R>(program: Effect<A, E, R>, env: R, output: ContenderResult<A, E>,
+    state: TimeoutRun, side: Contender): Future<void> {
+  try {
+    checkCancellation();
+    let running = program(env);
+    // Register this wrapper so even a synchronous throw is a Future outcome.
+    // Wait for the actual effect future, not just a cancelled observer.
+    for (var once = true; once; once = false) shielded { output.result = new Box<Result<A, E>>(await running); }
+  } finally { state.settled(side); }
+}
+
+/** Interrupt on deadline, then await both owned contenders through settlement. */
+export function timeout<A, E extends anyref, R>(program: Effect<A, E, R>, delayMs: i32,
+    clockFor: ((env: R) => Clock)? = null): Effect<A, E | TimeoutError, R> {
+  let wait = sleep<null>(delayMs);
+  return async (env: R): Future<Result<A, E | TimeoutError>> => {
+    checkCancellation();
+    if (delayMs < 0) { throw new Error('sleep delay must be non-negative'); }
+    let clock = if (clockFor == null) liveClock else clockFor(env);
+    let state = new TimeoutRun();
+    let workResult = new ContenderResult<A, E>();
+    let timerResult = new ContenderResult<null, null>();
+    let work = state.work.spawn(() => contend<A, E, R>(program, env, workResult, state, Contender.Work));
+    let timer = state.timer.spawn(() => contend<null, null, Clock>(wait, clock, timerResult, state, Contender.Timer));
+    var first = Contender.Work;
+    try { first = await state.first.future; } finally {
+      state.work.cancel();
+      state.timer.cancel();
+      for (var once = true; once; once = false) shielded { await state.drain(); }
+    }
+    checkCancellation();
+    if (first == Contender.Timer) {
+      // Timer defects/cancellation remain native; only a successful sleep
+      // means the deadline elapsed.
+      await timer;
+      return (false, new TimeoutError(delayMs));
+    }
+    await work;
+    let result = (workResult.result as Box<Result<A, E>>).value;
+    if (let (true, value) = result) { return (true, value); }
+    if (let (false, error) = result) { return (false, error); }
+    throw new Error('unreachable timeout result');
   };
 }

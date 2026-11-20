@@ -1,0 +1,165 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Clock, TestClock} from 'rektide:effna/clock';
+import {Effect, TimeoutError, timeout} from 'rektide:effna/effect';
+import {acquireRelease, Scope, scoped} from 'rektide:effna/scope';
+
+class Rejected {}
+type Answer = Result<i32, Rejected>;
+type Timed = Result<i32, Rejected | TimeoutError>;
+
+function timed(program: Effect<i32, Rejected, Clock>): Effect<i32, Rejected | TimeoutError, Clock> {
+  return timeout<i32, Rejected, Clock>(program, 10, (clock: Clock) => clock);
+}
+
+class Trial {
+  park = new Completer<void>();
+  release = new Completer<void>();
+  faults = new GrowableArray<Error>();
+  var trace = '';
+
+  run(): Effect<i32, Rejected, Clock> {
+    return scoped<i32, Rejected, Clock>((scope: Scope) => async (clock: Clock): Future<Answer> => {
+      let acquire: Effect<String, Rejected, Clock> = async (_: Clock): Future<Result<String, Rejected>> => {
+        this.trace += 'open;';
+        return (true, 'resource');
+      };
+      await acquireRelease<String, Rejected, Clock>(scope, acquire, async (_: String, _: Clock): Future<void> => {
+        this.trace += 'releasing;';
+        await this.release.future;
+        this.trace += 'released;';
+      })(clock);
+      try {
+        this.trace += 'parked;';
+        await this.park.future;
+        this.trace += 'resumed;';
+      } cancel { this.trace += 'cancelled;'; }
+      return (true, 42);
+    }, this.faults);
+  }
+}
+
+export let tests = suite('Owned Effect timeout', () => {
+  test('work wins and the underlying timer is unlinked before success', async (): Future<void> => {
+    let time = new TestClock();
+    let gate = new Completer<void>();
+    var runs = 0;
+    let source: Effect<i32, Rejected, Clock> = async (_: Clock): Future<Answer> => {
+      runs += 1;
+      await gate.future;
+      return (true, 42);
+    };
+    let run = timed(source);
+    equal(runs, 0);
+    let running = run(time.clock());
+    equal(runs, 1);
+    equal(time.pending(), 1);
+    gate.complete();
+    if (let (true, value) = await running) { equal(value, 42); }
+    else { throw new Error('source did not win'); }
+    equal(time.pending(), 0);
+    equal(time.advanceTo(10), 0);
+  });
+
+  test('deadline interrupts the actual scoped work and waits for release', async (): Future<void> => {
+    let time = new TestClock();
+    let trial = new Trial();
+    let running = timed(trial.run())(time.clock());
+    drainMicrotasks();
+    equal(trial.trace, 'open;parked;');
+    equal(time.advanceTo(9), 0);
+    equal(time.advanceTo(10), 1);
+    drainMicrotasks();
+    equal(trial.trace, 'open;parked;cancelled;releasing;');
+    equal(running.isCompleted, false);
+    trial.park.complete();
+    trial.release.complete();
+    if (let (false, issue) = await running) {
+      if (issue is TimeoutError) { equal(issue.delayMs, 10); }
+      else { throw new Error('wrong failure'); }
+    } else { throw new Error('deadline did not fail'); }
+    equal(trial.trace, 'open;parked;cancelled;releasing;released;');
+    equal(time.pending(), 0);
+  });
+
+  test('caller cancellation stays native before the deadline and during timeout cleanup', async (): Future<void> => {
+    for (let deadlineFirst in [false, true]) {
+      let time = new TestClock();
+      let trial = new Trial();
+      let run = timed(trial.run());
+      let owner = new TaskGroup();
+      var actual: Future<Timed>? = null;
+      let wrapper = owner.spawn(async (): Future<void> => {
+        let work = run(time.clock());
+        actual = work;
+        shielded { await work; }
+      });
+      let running = actual as Future<Timed>;
+      drainMicrotasks();
+      equal(trial.trace, 'open;parked;');
+      if (deadlineFirst) {
+        equal(time.advanceTo(10), 1);
+        drainMicrotasks();
+        equal(trial.trace, 'open;parked;cancelled;releasing;');
+      }
+      owner.cancel();
+      drainMicrotasks();
+      equal(trial.trace, 'open;parked;cancelled;releasing;');
+      equal(running.isCompleted, false);
+      equal(time.pending(), 0);
+      trial.release.complete();
+      await owner.join();
+      equal(wrapper.isCompleted, true);
+      let observer = new TaskGroup();
+      var cancelled = false;
+      observer.spawn(async (): Future<void> => {
+        try { await running; } cancel { cancelled = true; }
+      });
+      await observer.join();
+      equal(cancelled, true);
+      equal(trial.trace, 'open;parked;cancelled;releasing;released;');
+    }
+  });
+
+  test('typed failures and synchronous native throws preserve identity', async (): Future<void> => {
+    let time = new TestClock();
+    let rejected = new Rejected();
+    let failure: Effect<i32, Rejected, Clock> = async (_: Clock): Future<Answer> => (false, rejected);
+    if (let (false, issue) = await timed(failure)(time.clock())) {
+      if (issue is Rejected) { equal(issue == rejected, true); }
+      else { throw new Error('wrong failure'); }
+    } else { throw new Error('expected a typed failure'); }
+    equal(time.pending(), 0);
+
+    let fault = new Error('work threw');
+    let defect: Effect<i32, Rejected, Clock> = (_: Clock): Future<Answer> => { throw fault; };
+    var caught = false;
+    try { await timed(defect)(time.clock()); } catch (e) { caught = e == fault; }
+    equal(caught, true);
+    equal(time.pending(), 0);
+  });
+
+  test('a deadline stays the winner even if shielded work later succeeds', async (): Future<void> => {
+    let time = new TestClock();
+    let gate = new Completer<void>();
+    var finished = false;
+    let source: Effect<i32, Rejected, Clock> = async (_: Clock): Future<Answer> => {
+      shielded {
+        await gate.future;
+        finished = true;
+        return (true, 42);
+      }
+    };
+    let running = timed(source)(time.clock());
+    equal(time.advanceTo(10), 1);
+    drainMicrotasks();
+    equal(running.isCompleted, false);
+    equal(finished, false);
+    gate.complete();
+    if (let (false, issue) = await running) { equal(issue is TimeoutError, true); }
+    else { throw new Error('late success replaced the deadline'); }
+    equal(finished, true);
+  });
+});

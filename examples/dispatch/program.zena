@@ -1,4 +1,7 @@
-import {Effect, flatMapUnion, provideFrom} from 'rektide:effna/effect';
+import {checkCancellation} from 'zena:async';
+import {Result} from 'zena:core';
+import {Effect, flatMapUnion, provideFrom, TimeoutError, timeout} from 'rektide:effna/effect';
+import {Clock} from 'rektide:effna/clock';
 import {Outbox, Refused, dispatch} from './outbox.zena';
 import {Journal, Unrecorded, record} from './journal.zena';
 
@@ -10,4 +13,38 @@ export function sendRecorded(address: String): Effect<i32, DeliveryIssue, Ports>
   let send = provideFrom<i32, Refused, Outbox, Ports>(dispatch(address), (p: Ports) => p.outbox);
   return flatMapUnion<i32, i32, Refused, Unrecorded, Ports>(send, (receipt: i32) =>
     provideFrom<i32, Unrecorded, Journal, Ports>(record(receipt), (p: Ports) => p.journal));
+}
+
+export final class JournalTimedOut {
+  receipt: i32;
+  deadline: TimeoutError;
+  new(this.receipt, this.deadline);
+}
+
+export type TimedPorts = {outbox: Outbox, journal: Journal, clock: Clock};
+export type TimedDeliveryIssue = Refused | Unrecorded | JournalTimedOut;
+
+/** Bound the journal wait, not the send. Preserve the accepted receipt for repair. */
+export function sendRecordedWithin(address: String, journalMs: i32): Effect<i32, TimedDeliveryIssue, TimedPorts> {
+  return async (ports: TimedPorts): Future<Result<i32, TimedDeliveryIssue>> => {
+    // Validate before dispatch so bad configuration cannot leave a delivered
+    // notice without even attempting to journal it.
+    if (journalMs < 0) { throw new Error('journal delay must be non-negative'); }
+    let sent = await dispatch(address)(ports.outbox);
+    if (let (false, refused) = sent) { return (false, refused); }
+    if (let (true, receipt) = sent) {
+      let bounded = timeout<i32, Unrecorded, Journal>(record(receipt), journalMs, (_: Journal) => ports.clock);
+      let running = bounded(ports.journal);
+      // Preserve the timeout's cleanup guarantee at this outer boundary.
+      var written: Result<i32, Unrecorded | TimeoutError>? = null;
+      shielded { written = await running; }
+      checkCancellation();
+      if (let (true, id) = written) { return (true, id); }
+      if (let (false, issue) = written) {
+        if (issue is TimeoutError) { return (false, new JournalTimedOut(receipt, issue)); }
+        if (issue is Unrecorded) { return (false, issue); }
+      }
+    }
+    throw new Error('unreachable dispatch outcome');
+  };
 }

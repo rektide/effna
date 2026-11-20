@@ -1,0 +1,172 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, fail, flatMap, flatMapUnion, succeed, sync} from 'rektide:effna/effect';
+import {Defect, Failure, Interrupted, awaitExit} from 'rektide:effna/exit';
+import {provideScoped} from 'rektide:effna/scope';
+import {SettlementGate, expectSettlement, startOwned} from './support/settlement.zena';
+
+class BeforeFault {}
+class AfterFault {}
+type Issue = BeforeFault | AfterFault;
+
+class Service {
+  var releases = 0;
+  var usedWhileLive = false;
+  async release(): Future<void> { this.releases += 1; }
+}
+
+class Sequencing {
+  atSecond: boolean;
+  gate = new SettlementGate();
+  resumeFirst = new Completer<void>();
+  service = new Service();
+  var starts = 0;
+  var factories = 0;
+  var firstDone = false;
+  new(this.atSecond);
+
+  use(s: Service): void { s.usedWhileLive = s == this.service && s.releases == 0; }
+
+  async first(s: Service): Future<Result<i32, BeforeFault>> {
+    if (this.atSecond) { await this.resumeFirst.future; }
+    else {
+      let holding = this.gate.hold(() => this.use(s));
+      shielded { await holding; }
+    }
+    this.firstDone = true;
+    return (true, 23);
+  }
+
+  then<E>(value: i32): Effect<i32, E, Service> {
+    this.factories += 1;
+    equal(value, 23);
+    return async (s: Service): Future<Result<i32, E>> => {
+      this.starts += 1;
+      let holding = this.gate.hold(() => this.use(s));
+      shielded { await holding; }
+      return (true, value + 1);
+    };
+  }
+}
+
+async function checkLifetime<E>(f: Sequencing, body: Effect<i32, E, Service>): Future<void> {
+  let faults = new GrowableArray<Error>();
+  let program = provideScoped<i32, E, Service, null>(body,
+    sync<Service, E, null>(() => f.service), (s: Service, _: null) => s.release(), faults);
+  let owner = new TaskGroup();
+  let running = startOwned<i32, E, null>(owner, program, null);
+  if (f.atSecond) {
+    drainMicrotasks();
+    equal(f.firstDone, false);
+    equal(f.gate.entered.future.isCompleted, false);
+    equal(running.isCompleted, false);
+    f.resumeFirst.complete();
+  }
+  await expectSettlement<i32, E>(owner, running, f.gate, () => f.service.releases);
+  equal(f.service.usedWhileLive, true);
+  equal(f.service.releases, 1);
+  equal(faults.length, 0);
+  equal(f.firstDone, f.atSecond);
+  let expected = if (f.atSecond) 1 else 0;
+  equal(f.factories, expected);
+  equal(f.starts, expected);
+}
+
+function checkShared(atSecond: boolean): Future<void> {
+  let f = new Sequencing(atSecond);
+  return checkLifetime<BeforeFault>(f,
+    flatMap<i32, i32, BeforeFault, Service>((s: Service) => f.first(s), (n: i32) => f.then<BeforeFault>(n)));
+}
+
+function checkDistinct(atSecond: boolean): Future<void> {
+  let f = new Sequencing(atSecond);
+  return checkLifetime<Issue>(f,
+    flatMapUnion<i32, i32, BeforeFault, AfterFault, Service>((s: Service) => f.first(s), (n: i32) => f.then<AfterFault>(n)));
+}
+
+async function cancelBeforeContinuation(): Future<void> {
+  let owner = new TaskGroup();
+  let resumeFirst = new Completer<void>();
+  var firstDone = false;
+  var factories = 0;
+  let first = async (_: null): Future<Result<i32, BeforeFault>> => {
+    // Model a source that can still finish successfully while being cancelled.
+    shielded {
+      await resumeFirst.future;
+      firstDone = true;
+      return (true, 3);
+    }
+  };
+  let then = (value: i32): Effect<i32, BeforeFault, null> => {
+    factories += 1;
+    return succeed<i32, BeforeFault, null>(value);
+  };
+  let running = owner.spawn(() => flatMap<i32, i32, BeforeFault, null>(first, then)(null));
+  let report = awaitExit<i32, BeforeFault>(running);
+  drainMicrotasks();
+  equal(firstDone, false);
+  owner.cancel();
+  drainMicrotasks();
+  let settledEarly = running.isCompleted;
+  resumeFirst.complete();
+  let exit = await report;
+  await owner.join();
+  equal(firstDone, true);
+  equal(settledEarly, false);
+  equal(factories, 0);
+  equal(exit is Interrupted, true);
+}
+
+export let tests = suite('callable sequencing', () => {
+  test('a direct provider body stays live through operand cleanup', () => {
+    let f = new Sequencing(false);
+    return checkLifetime<BeforeFault>(f, (s: Service) => f.first(s));
+  });
+  test('flatMap holds its first operand through native cancellation', () =>
+    checkShared(false));
+  test('flatMap holds its second operand after a suspended first success', () =>
+    checkShared(true));
+  test('flatMapUnion holds its first operand through native cancellation', () =>
+    checkDistinct(false));
+  test('flatMapUnion holds its second operand after a suspended first success', () =>
+    checkDistinct(true));
+  test('flatMap does not build a continuation after cancellation and late source success', () =>
+    cancelBeforeContinuation());
+
+  test('flatMapUnion short circuits and retains the typed failure from either side', async () => {
+    let before = new BeforeFault();
+    let after = new AfterFault();
+    let first = fail<i32, BeforeFault, null>(before);
+    let blocked = flatMapUnion<i32, i32, BeforeFault, AfterFault, null>(first, (_: i32) => {
+      throw new Error('unexpected continuation');
+    });
+    let continued = flatMapUnion<i32, i32, BeforeFault, AfterFault, null>(succeed<i32, BeforeFault, null>(1),
+      (_: i32) => fail<i32, AfterFault, null>(after));
+    let a = await awaitExit<i32, Issue>(blocked(null));
+    let b = await awaitExit<i32, Issue>(continued(null));
+    equal(a is Failure<Issue> && a.error == before, true);
+    equal(b is Failure<Issue> && b.error == after, true);
+  });
+
+  test('flatMap captures eager synchronous throws with native identity', async () => {
+    let fault = new Error('bind throw');
+    for (let atSecond in [false, true]) {
+      var calls = 0;
+      let bad: Effect<i32, BeforeFault, null> = (_: null): Future<Result<i32, BeforeFault>> => {
+        calls += 1;
+        throw fault;
+      };
+      var first: Effect<i32, BeforeFault, null> = bad;
+      if (atSecond) { first = succeed<i32, BeforeFault, null>(1); }
+      let program = flatMap<i32, i32, BeforeFault, null>(first, (_: i32) => bad);
+      equal(calls, 0);
+      let raw = program(null);
+      if (!atSecond) { equal(calls, 1); }
+      let outcome = await awaitExit<i32, BeforeFault>(raw);
+      equal(calls, 1);
+      equal(outcome is Defect && outcome.error == fault, true);
+    }
+  });
+});

@@ -37,26 +37,47 @@ export function map<A, B, E, R>(effect: Effect<A, E, R>, f: (a: A) => B): Effect
   };
 }
 
+/** Sequence in the caller's cancellation scope, joining an active operand before settling. */
 export function flatMap<A, B, E, R>(first: Effect<A, E, R>, then: (a: A) => Effect<B, E, R>): Effect<B, E, R> {
   return async (env: R): Future<Result<B, E>> => {
-    let result = await first(env);
-    if (let (true, value) = result) { return await then(value)(env); }
-    if (let (false, error) = result) { return (false, error); }
+    let runningFirst = first(env);
+    // An ordinary await keeps the continuation in the original scope. Only
+    // shield the drain if cancellation overtook the operand's settlement:
+    // preview.1 can leave the ambient scope shielded after suspending in one.
+    let before = try { await runningFirst } finally {
+      for (var pending = !runningFirst.isCompleted; pending; pending = false) shielded { await runningFirst; }
+    };
+    if (let (true, value) = before) {
+      checkCancellation();
+      let runningNext = then(value)(env);
+      try { return await runningNext; } finally {
+        for (var pending = !runningNext.isCompleted; pending; pending = false) shielded { await runningNext; }
+      }
+    }
+    if (let (false, error) = before) { return (false, error); }
     throw new Error('unreachable result');
   };
 }
 
 /** Sequence effects with a shared environment and distinct reference-valued
  * errors. Returned errors retain their identity; throws and cancellation
- * stay on their native channels. Use flatMap for a shared value-type error.
+ * stay on their native channels. Like flatMap, this joins an active operand
+ * before settling. Use flatMap for a shared value-type error.
  */
 export function flatMapUnion<A, B, E extends anyref, F extends anyref, R>(first: Effect<A, E, R>,
     then: (a: A) => Effect<B, F, R>): Effect<B, E | F, R> {
   return async (env: R): Future<Result<B, E | F>> => {
-    let before = await first(env);
+    let runningFirst = first(env);
+    let before = try { await runningFirst } finally {
+      for (var pending = !runningFirst.isCompleted; pending; pending = false) shielded { await runningFirst; }
+    };
     if (let (false, error) = before) { return (false, error); }
     if (let (true, value) = before) {
-      let after = await then(value)(env);
+      checkCancellation();
+      let runningNext = then(value)(env);
+      let after = try { await runningNext } finally {
+        for (var pending = !runningNext.isCompleted; pending; pending = false) shielded { await runningNext; }
+      };
       if (let (false, error) = after) { return (false, error); }
       if (let (true, next) = after) { return (true, next); }
     }

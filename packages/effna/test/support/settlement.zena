@@ -1,0 +1,66 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Box, Result} from 'zena:core';
+import {Interrupted, awaitExit} from 'rektide:effna/exit';
+import {Effect} from 'rektide:effna/effect';
+
+class Run<A, E> {
+  var running: Box<Future<Result<A, E>>>? = null;
+}
+
+async function recordRun<A, E, R>(raw: Run<A, E>, body: Effect<A, E, R>, env: R): Future<void> {
+  let running = body(env);
+  raw.running = new Box<Future<Result<A, E>>>(running);
+  shielded { await running; }
+}
+
+/** Register only a void member: preview.1 cannot spawn a generic Result union. */
+export function startOwned<A, E, R>(owner: TaskGroup, body: Effect<A, E, R>, env: R): Future<Result<A, E>> {
+  let raw = new Run<A, E>();
+  owner.spawn(() => recordRun<A, E, R>(raw, body, env));
+  return (raw.running as Box<Future<Result<A, E>>>).value;
+}
+
+/** Park a real operand; only native cancellation enters its gated cleanup. */
+export class SettlementGate {
+  entered = new Completer<void>();
+  parked = new Completer<void>();
+  finish = new Completer<void>();
+  var cleaning = false;
+  var finished = false;
+
+  async hold(lastUse: () => void): Future<void> {
+    this.entered.complete();
+    try { await this.parked.future; } cancel {
+      for (var once = true; once; once = false) shielded {
+        this.cleaning = true;
+        await this.finish.future;
+        lastUse();
+        this.finished = true;
+      }
+    }
+  }
+}
+
+/** Observe the actual API future from outside its cancelled owner. */
+export async function expectSettlement<A, E>(owner: TaskGroup, running: Future<Result<A, E>>,
+    gate: SettlementGate, releases: () => i32): Future<void> {
+  let observer = awaitExit<A, E>(running);
+  await gate.entered.future;
+  owner.cancel();
+  drainMicrotasks();
+  let entered = gate.cleaning;
+  let releasedEarly = releases();
+  let settledEarly = running.isCompleted || observer.isCompleted;
+  // Unblock even a mutant that suppressed cancellation, then assert the cut.
+  gate.finish.complete();
+  gate.parked.complete();
+  let outcome = await observer;
+  await owner.join();
+  if (!entered) { throw new Error('parked operand did not enter native cancellation cleanup'); }
+  if (releasedEarly != 0 || settledEarly) {
+    throw new Error(`operand cleanup still parked: released=${i32ToString(releasedEarly)}, settled=${settledEarly}`);
+  }
+  equal(gate.finished, true);
+  equal(outcome is Interrupted, true);
+}

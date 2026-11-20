@@ -5,8 +5,10 @@ description: A separate package uses Effna to scope real file descriptors and ex
 resource: /doc/consumer/ndjson.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
+updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-20 }
 sources:
+  - resource: "opencode://ses_e04ef9b56ffeT48CT5h0Xdd4z7"
+    title: Reproduced early descriptor close through sequencing and checked native cancellation in both operand positions
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
     title: Cancelled the checker during release, traced its real descriptor, and compared the same cut with pinned Effect
   - resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu"
@@ -17,6 +19,8 @@ sources:
     title: Standalone package setup, fixture checks, and open/read/close verification
   - resource: /integration/ndjson/faults-probe.zena
     title: Typed validation failure and native cancellation, each with a fault after real descriptor release
+  - resource: /integration/ndjson/sequence-probe.zena
+    title: Final read with the real descriptor in the unwind of a cancelled flatMapUnion operand
   - resource: https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/stdlib/zena/fs/component.zena
     title: Zena preview descriptor opening, reading, and ownership
 ---
@@ -71,6 +75,32 @@ are not process-exit cleanup. The missing path returned `ENOENT` with no
 descriptor to release. The fault probe also confirmed one close before each
 of its reports. These are host file-descriptor observations, not claims about
 zhakram's component resource tables or arbitrary host failures.
+
+## Cancellation during a composed read
+
+The [sequencing probe](../../integration/ndjson/sequence-probe.zena) uses the
+checker's `openInput`, `provideScoped`, and `flatMapUnion`. It parks the read
+operand and cancels its owner, then holds native cancellation cleanup at a gate
+before the operand's final use of `Input`. On the original implementation the
+provider joined the bind as promised, but the bind had already stopped waiting
+for the operand. The host trace showed `close` **before** the final-read marker,
+with no read from that descriptor.
+
+The repaired bind starts each operand in the caller's cancellation scope. If
+cancellation interrupts the wait while that operand is still running, the
+bind shields the drain before it settles. With cleanup parked the provider and
+the independent observer now both stay pending. Opening the gate lets the
+operand read the exact fixture text. The trace requires the final-read marker,
+a nonempty read on that descriptor, exactly one close, then the observer's
+native interruption report. Validation never starts. This is a controlled
+cancellation cut, not a test of a production filesystem read timing out.
+
+[Callable tests](../../packages/effna/test/sequence_test.zena) also reproduce
+early release in both `flatMap` variants, from either operand position; the
+same direct body passes. The second-operand cut starts after a first operand
+that really suspends and returns successfully. The probe does not cover
+detached work or wrappers that publish their own outcome before their work
+settles.
 
 ## Cause: retain both facts, but make them easier to observe together
 

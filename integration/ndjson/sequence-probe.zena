@@ -1,0 +1,65 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {Result} from 'zena:core';
+import {Effect, flatMapUnion, mapError, provideFrom} from 'rektide:effna/effect';
+import {Interrupted, awaitExit} from 'rektide:effna/exit';
+import {provideScoped} from 'rektide:effna/scope';
+import {Problem} from './check.zena';
+import {Input, InputProblem, closeInput, openInput} from './input.zena';
+import {RecordProblem, validate} from './validate.zena';
+
+export async function main(): Future<void> {
+  let entered = new Completer<void>();
+  let parked = new Completer<void>();
+  let lastUse = new Completer<void>();
+  let cleaned = new Completer<void>();
+  var cleaning = false;
+  var releaseCount = 0;
+  var validators = 0;
+  var text = '';
+  var readError: Error? = null;
+  let read: Effect<String, InputProblem, Input> = async (input: Input): Future<Result<String, InputProblem>> => {
+    entered.complete();
+    try { await parked.future; } cancel {
+      for (var once = true; once; once = false) shielded {
+        cleaning = true;
+        await lastUse.future;
+        console.log('NDJSON_FINAL_READ');
+        try { text = await input.read(); } catch (e) { readError = e; }
+        cleaned.complete();
+      }
+    }
+    throw new Error('expected cancellation at the parked read operand');
+  };
+  let check = flatMapUnion<String, i32, InputProblem, RecordProblem, Input>(read, (content: String) => {
+    validators += 1;
+    return provideFrom<i32, RecordProblem, null, Input>(validate(content), (_: Input) => null);
+  });
+  let acquire = mapError<Input, InputProblem, Problem, String>(openInput, (e: InputProblem): Problem => e);
+  let faults = new GrowableArray<Error>();
+  let program = provideScoped<i32, Problem, Input, String>(check, acquire, async (input: Input, path: String): Future<void> => {
+    releaseCount += 1;
+    await closeInput(input, path);
+  }, faults);
+  let owner = new TaskGroup();
+  let running = owner.spawn(() => program('fixtures/passes.ndjson'));
+  let observer = awaitExit<i32, Problem>(running);
+  await entered.future;
+  owner.cancel();
+  drainMicrotasks();
+  if (!cleaning) { throw new Error('read operand did not receive native cancellation'); }
+  let releasedEarly = releaseCount != 0;
+  let settledEarly = running.isCompleted || observer.isCompleted;
+  lastUse.complete();
+  await cleaned.future;
+  let outcome = await observer;
+  await owner.join();
+  if (releasedEarly || settledEarly) {
+    throw new Error(`settled=${settledEarly}, closed=${releasedEarly} before final read; read: ${readError?.message ?? 'ok'}`);
+  }
+  if (readError != null) { throw readError; }
+  if (text != '{"id":"ada"}\n{"id":"grace"}\n' || releaseCount != 1 || validators != 0 ||
+      faults.length != 0 || !(outcome is Interrupted)) {
+    throw new Error('expected fixture text before one release and native interruption, without validation');
+  }
+  console.log('NDJSON_INTERRUPTED_AFTER_CLOSE');
+}

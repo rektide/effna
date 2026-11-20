@@ -42,15 +42,25 @@ trace() {
 # Match the same successful descriptor at open, read and close, then
 # require the guest's stdout report after that specific close.
 verify_file() {
-  awk -v path="$2" -v report="$3" '
+  awk -v path="$2" -v report="$3" -v before_read="${4:-}" '
+    / <unfinished \.\.\.>$/ {
+      pending[$1] = $0; sub(/ <unfinished \.\.\.>$/, "", pending[$1]); next
+    }
+    /^[0-9]+ +<\.\.\. [^ ]+ resumed>/ {
+      if (!($1 in pending)) { next }
+      tid = $1; sub(/^[0-9]+ +<\.\.\. [^ ]+ resumed>/, "")
+      $0 = pending[tid] $0; delete pending[tid]
+    }
     /openat2?\(/ && index($0, "\"" path "\"") && / = [0-9]+</ {
       opens++; fd = $0; sub(/^.* = /, "", fd); sub(/>.*/, ">", fd)
     }
-    fd && / (read|pread64)\(/ && index($0, "(" fd ",") && / = [1-9]/ { reads++ }
+    fd && / (read|pread64)\(/ && index($0, "(" fd ",") && / = [1-9]/ { reads++; read_at = NR }
     fd && / close\(/ && index($0, "(" fd ")") && / = 0$/ { closes++; closed_at = NR }
+    before_read != "" && / write\(1</ && index($0, before_read) { markers++; marked_at = NR }
     / write\(1</ && index($0, report) { reports++; reported_at = NR }
     END {
-      if (opens != 1 || !reads || closes != 1 || reports != 1 || closed_at >= reported_at) {
+      if (opens != 1 || !reads || closes != 1 || reports != 1 || read_at >= closed_at || closed_at >= reported_at ||
+          (before_read != "" && (markers != 1 || marked_at >= read_at))) {
         print "Missing host evidence for " path ": open/read/close/report = " opens+0 "/" reads+0 "/" closes+0 "/" reports+0
         exit 1
       }
@@ -83,3 +93,6 @@ verify_file "$scratch/faults.strace" fixtures/passes.ndjson 'native interruption
 # must contain exactly one open and close of the descriptor under test.
 trace "$scratch/late-cancel.strace" faults-probe.zena late-cancel
 verify_file "$scratch/late-cancel.strace" fixtures/rejects.ndjson 'late owner cancellation + release fault:'
+
+trace "$scratch/sequence.strace" sequence-probe.zena
+verify_file "$scratch/sequence.strace" fixtures/passes.ndjson 'NDJSON_INTERRUPTED_AFTER_CLOSE' 'NDJSON_FINAL_READ'

@@ -1,0 +1,71 @@
+import {Effect, Failure, Success, Fail, Die, succeed, fail, sync, suspend, flatMap, fold, runSyncExit} from './kernel.zena';
+
+final class Service {
+  label: String;
+  new(this.label);
+}
+
+function check(ok: boolean, message: String): void {
+  if (!ok) { throw new Error(message); }
+}
+
+function increment(n: i32): Effect<i32, String, Service> {
+  return succeed<i32, String, Service>(n + 1);
+}
+
+// A callback *builds* the next bind after suspension. This function never
+// evaluates itself recursively; the next call is under a new Suspend node.
+function dynamic(n: i32): Effect<i32, String, Service> {
+  if (n == 0) { return succeed<i32, String, Service>(0); }
+  return suspend<i32, String, Service>((_: Service): Effect<i32, String, Service> =>
+    flatMap<i32, i32, String, Service>(dynamic(n - 1), increment));
+}
+
+export function main(): void {
+  let service = new Service('socket');
+  var runs = 0;
+  let head = sync<i32, String, Service>((_: Service): i32 => { runs += 1; return 41; });
+  let middle = flatMap<i32, String, String, Service>(head, (n: i32): Effect<String, String, Service> =>
+    sync<String, String, Service>((env: Service): String => {
+      check(n == 41, 'first heterogeneous bind got the wrong input');
+      return env.label + ':42';
+    }));
+  let tail = flatMap<String, boolean, String, Service>(middle, (text: String): Effect<boolean, String, Service> =>
+    succeed<boolean, String, Service>(text == 'socket:42'));
+  check(runs == 0, 'construction ran the thunk');
+  let first = runSyncExit(tail, service).exit;
+  let second = runSyncExit(tail, new Service('pipe')).exit;
+  check(first is Success<boolean> && first.value && second is Success<boolean> && !second.value && runs == 2,
+    'heterogeneous continuation stack or per-run service');
+
+  var successes = 0;
+  var recoveries = 0;
+  let failed = flatMap<i32, String, String, Service>(fail<i32, String, Service>('missing'),
+    (_: i32): Effect<String, String, Service> => { successes += 1; return succeed<String, String, Service>('wrong'); });
+  let missing = runSyncExit(failed, service).exit;
+  if (!(missing is Failure<String>)) { throw new Error('typed failure became success'); }
+  let reason = missing.cause.reason(0);
+  check(reason is Fail<String> && reason.error == 'missing' && successes == 0, 'typed short-circuit');
+  let recover = (e: String): Effect<String, String, Service> => {
+    recoveries += 1;
+    return succeed<String, String, Service>('recovered:' + e);
+  };
+  let pass = (s: String): Effect<String, String, Service> => succeed<String, String, Service>(s);
+  let recovered = runSyncExit(fold(failed, pass, recover), service).exit;
+  check(recovered is Success<String> && recovered.value == 'recovered:missing', 'fold did not see E');
+  let broken = new Error('thunk');
+  let defect = flatMap<i32, String, String, Service>(head, (_: i32): Effect<String, String, Service> => { throw broken; });
+  let died = runSyncExit(fold(defect, pass, recover), service).exit;
+  if (!(died is Failure<String>)) { throw new Error('defect became success'); }
+  let diedReason = died.cause.reason(0);
+  check(diedReason is Die && diedReason.error == broken && recoveries == 1, 'fold caught a defect as E');
+  console.log('reused i32 -> String -> boolean; typed failure only');
+
+  var chain = succeed<i32, String, Service>(0);
+  for (var i = 0; i < 100000; i += 1) { chain = flatMap<i32, i32, String, Service>(chain, increment); }
+  let pure = runSyncExit(chain, service);
+  let lazy = runSyncExit(dynamic(100000), service);
+  check(pure.exit is Success<i32> && (pure.exit as Success<i32>).value == 100000 && pure.nativeWaits == 0, 'pure depth');
+  check(lazy.exit is Success<i32> && (lazy.exit as Success<i32>).value == 100000 && lazy.nativeWaits == 0, 'dynamic depth');
+  console.log('100000 pure binds; 100000 dynamic suspended binds; zero native waits');
+}

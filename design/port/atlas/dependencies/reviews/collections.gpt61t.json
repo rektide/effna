@@ -1,0 +1,74 @@
+{
+  "effna-collections-sequence": {
+    "trace": "Chunk.splitAt returns take and drop; each normalizes the count, returns empty/original at endpoints, and creates slices or subtrees inside. append delegates to appendAll, which shares unchanged branches and constructs/rebalances concat nodes instead of updating the original. Preserve element order and persistent old views.",
+    "evidence": ["packages/effect/src/Chunk.ts#L720-L723", "packages/effect/src/Chunk.ts#L767-L784", "packages/effect/src/Chunk.ts#L826-L843", "packages/effect/src/Chunk.ts#L983-L1022", "packages/effect/src/Chunk.ts#L1992-L1995"],
+    "requires": {},
+    "boundary": "A copied native array can satisfy this acceptance without implementing a balanced rope. Unsafe array-backed constructors can expose mutations through external aliases; the persistent guarantee assumes their backing is not changed."
+  },
+  "effna-collections-iterate": {
+    "trace": "Iterable.map creates an iterator whose next pulls one source item and invokes f only for that item. take tracks its own count and stops pulling after two; NonEmptyIterable.unprepend pulls once and returns that same advanced iterator for the tail. Preserve demand boundaries and iterator identity.",
+    "evidence": ["packages/effect/src/Iterable.ts#L585-L605", "packages/effect/src/Iterable.ts#L1495-L1514", "packages/effect/src/NonEmptyIterable.ts#L86-L95"],
+    "requires": {},
+    "boundary": "Native iterator/closure primitives suffice; the branded nonempty assertion is not runtime proof and unprepend throws if empty. Upstream take does not forward iterator return/cleanup; do not infer a resource-finalization guarantee."
+  },
+  "effna-collections-products": {
+    "trace": "Optic key paths read by walking fields and update by shallow-copying each ancestor then assigning the replacement. OptionalImpl.modify reads through getResult and only replaces on success, otherwise returns the original. at checks own-property existence on both read and replace, preventing creation of a missing key.",
+    "evidence": ["packages/effect/src/Optic.ts#L348-L374", "packages/effect/src/Optic.ts#L980-L1005", "packages/effect/src/Optic.ts#L1052-L1073", "packages/effect/src/Optic.ts#L1202-L1211"],
+    "requires": {},
+    "boundary": "A copy-on-write nested setter and a missing-focus branch suffice, rather than the entire optic or schema API. optionalKey has different semantics from at and can add a property; acceptance must choose a genuinely missing-failing focus."
+  },
+  "effna-collections-hash": {
+    "trace": "HashMap remove hashes the key and descends a persistent tree. CollisionNode locates the exact key with Equal.equals even when hashes coincide; it returns a new leaf for the survivor or copies the entries on removal unless an authorized edit token permits mutation. removeHash returns a new immutable map/root, retaining the old one.",
+    "evidence": ["packages/effect/src/internal/hashMap.ts#L230-L235", "packages/effect/src/internal/hashMap.ts#L308-L335", "packages/effect/src/internal/hashMap.ts#L402-L438", "packages/effect/src/internal/hashMap.ts#L1124-L1154"],
+    "requires": {},
+    "boundary": "Compatible hash and equality are necessary for key behavior (the relevant subset of effna-values-identity), but the latter's tagged data and all its protocols are not necessary; copy-on-write collision buckets suffice without a HAMT."
+  },
+  "effna-collections-mutable": {
+    "trace": "MutableHashMap keeps a native backing map and hash-to-key buckets. set changes the same object; object keys use a hash bucket and getRefKey compares equality to choose the existing reference or append a distinct colliding key. get first checks direct identity, otherwise hashes and searches its bucket. An alias observes mutation without overwriting the other unequal key.",
+    "evidence": ["packages/effect/src/MutableHashMap.ts#L148-L152", "packages/effect/src/MutableHashMap.ts#L267-L285", "packages/effect/src/MutableHashMap.ts#L444-L478"],
+    "requires": {},
+    "boundary": "Native mutable map plus equality-aware collision buckets suffice. This implementation is independent of effna-collections-hash's persistent tree; effna-values-identity supplies a reusable hash/equality protocol but only its smaller key-comparison mechanism is needed."
+  },
+  "effna-collections-trie": {
+    "trace": "Trie.insert descends a ternary character tree. remove locates the key and replaces the terminal node with one omitting value but retaining left, mid and right children; it then path-copies ancestors and prunes only childless valueless nodes. Therefore a longer descendant and the old trie survive prefix removal.",
+    "evidence": ["packages/effect/src/internal/trie.ts#L173-L207", "packages/effect/src/internal/trie.ts#L465-L519", "packages/effect/src/internal/trie.ts#L523-L570"],
+    "requires": {},
+    "boundary": "A persistent radix tree or copied native string map can satisfy this case; generic hash collections are not a prerequisite. Empty string has a separate root value."
+  },
+  "effna-collections-graph": {
+    "trace": "Graph.dijkstra validates endpoints and nonnegative costs, uses CSR outgoing edges and a minimum heap, and relaxes a neighbor when a cheaper distance is found. It retains predecessors to reconstruct the path; identical existing endpoints return Some distance zero and no edges, while an unreachable target returns None. Preserve nonnegative-weight precondition and absence distinct from zero.",
+    "evidence": ["packages/effect/src/Graph.ts#L6412-L6458", "packages/effect/src/Graph.ts#L6460-L6505", "packages/effect/src/Graph.ts#L6507-L6525"],
+    "requires": {"effna-values-optional": "The public shortest-path result distinguishes an unreachable existing target as None from a successful zero-distance path as Some."},
+    "boundary": "Graph topology and weighted adjacency are needed, but the full snapshot/mutation lifecycle of effna-collections-graph-edit is not. A simple priority queue or linear minimum selection suffices; missing vertices throw rather than returning disconnected."
+  },
+  "effna-collections-ring": {
+    "trace": "HashRing.addMany generates weighted virtual points from hashes of node key and replica index, then sorts points deterministically. get hashes input and binary-searches nearby positions; remove filters only the removed node's points. Since surviving points stay in place, keys formerly owned by survivors retain their nearest point except tie-sensitive details.",
+    "evidence": ["packages/effect/src/HashRing.ts#L135-L170", "packages/effect/src/HashRing.ts#L173-L185", "packages/effect/src/HashRing.ts#L258-L270", "packages/effect/src/HashRing.ts#L317-L324", "packages/effect/src/HashRing.ts#L409-L436"],
+    "requires": {},
+    "boundary": "The hash and stable node-key primitives suffice; neither a persistent hash map nor a cryptographic hash is required. Upstream selects the nearest position in linear hash space, not simply the clockwise successor of a wrapped ring; do not assume the usual successor algorithm. Acceptance's 'not all' is weaker than preserving every unaffected owner."
+  },
+  "effna-collections-patch": {
+    "trace": "JsonPatch.get recursively escapes each object key into a pointer token. apply tokenizes by splitting on slash before unescaping ~1 to slash, resolves parent and copies the edited container and ancestors for each operation. Consequently a key containing slash remains one segment and applying the generated operations reconstructs the target.",
+    "evidence": ["packages/effect/src/JsonPointer.ts#L44-L46", "packages/effect/src/JsonPointer.ts#L81-L83", "packages/effect/src/JsonPatch.ts#L184-L196", "packages/effect/src/JsonPatch.ts#L220-L235", "packages/effect/src/JsonPatch.ts#L287-L295", "packages/effect/src/JsonPatch.ts#L308-L316", "packages/effect/src/JsonPatch.ts#L327-L361", "packages/effect/src/JsonPatch.ts#L369-L403"],
+    "requires": {},
+    "boundary": "Native JSON containers, string escaping and copy-on-write path updates suffice. This is the string pointer inside JSON Patch, not the URI-fragment parser. A generic optic or text diff is not required."
+  },
+  "effna-collections-diff": {
+    "trace": "TextDiff.lines tokenizes preserving line endings, interns tokens and computes matching blocks; editScript emits ordered Delete, Insert and Equal runs. applyText verifies each consumed run against the input and joins inserts/equalities; invert swaps delete and insert runs within changes, retaining equals. This allows both forward and inverse application.",
+    "evidence": ["packages/effect/src/TextDiff.ts#L293-L306", "packages/effect/src/TextDiff.ts#L435-L453", "packages/effect/src/TextDiff.ts#L477-L498", "packages/effect/src/TextDiff.ts#L716-L716", "packages/effect/src/TextDiff.ts#L752-L786"],
+    "requires": {},
+    "boundary": "A line tokenizer, edit runs and validation suffice, independent of JSON patches. Upstream applyText reports a Result (effna-values-result), but a native error channel can provide the acceptance; generic apply checks length but not item equality, unlike applyText. Finite maxEdits can yield a valid nonminimal script."
+  },
+  "effna-collections-graph-edit": {
+    "trace": "toSnapshot allocates indexed node and edge records, including each parallel edge separately. beginMutation clones node/edge maps and adjacency arrays; removeNodeInternal gathers incoming and outgoing edge IDs, removes their other adjacency references and deletes edges and node. endMutation finalizes; fromSnapshot validates endpoints and hydrates indexed topology, so the old snapshot round-trips independently of topology mutation.",
+    "evidence": ["packages/effect/src/Graph.ts#L461-L511", "packages/effect/src/Graph.ts#L552-L566", "packages/effect/src/Graph.ts#L718-L724", "packages/effect/src/Graph.ts#L755-L767", "packages/effect/src/Graph.ts#L2700-L2708", "packages/effect/src/Graph.ts#L2757-L2797", "packages/effect/src/internal/graph.ts#L163-L202"],
+    "requires": {},
+    "boundary": "Native maps, edge IDs and copied adjacency suffice; graph pathfinding (effna-collections-graph) is not required. Snapshot records are new but node/edge payloads are not deep-cloned, so subsequent payload mutation is outside this topology guarantee."
+  },
+  "effna-collections-ordering": {
+    "trace": "Chunk.sort converts to an array and delegates to Array.sort, which copies the iterable before native sort with the supplied order. Chunk.zip delegates to zipWith and Array.zipWith, which builds pairs only to min(lengths). The original chunk is not sorted in place.",
+    "evidence": ["packages/effect/src/Chunk.ts#L1917-L1923", "packages/effect/src/Chunk.ts#L2377-L2384", "packages/effect/src/Chunk.ts#L2408-L2414", "packages/effect/src/Array.ts#L2163-L2173", "packages/effect/src/Array.ts#L2334-L2351"],
+    "requires": {},
+    "boundary": "An input comparator, copy-and-sort and index loop suffice; effna-values-ordering can derive richer product orders but a manually supplied comparator meets this case. Array.zipWith eagerly materializes both inputs and is not the lazy iterable zip."
+  }
+}

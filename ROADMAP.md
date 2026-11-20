@@ -52,6 +52,15 @@ reported, cleanup should finish, and the CLI needs an explicit exit-status
 policy. This answers a downstream question before committing Effna to a
 shared reporting API.
 
+For the callable core, qualify each **composition that holds a borrowed
+service** at the caller, rather than inferring safety from `provideScoped`
+alone. One confirmed gap is `mapError` in [the callable implementation](packages/effna/src/effect.zena).
+With a scoped lease, cancellation, and an error-translated operation parked
+in cleanup, the provider released the lease before the operation's final use.
+The error translator itself never ran. [The dispatch build](examples/dispatch-build.zena)
+uses this wrapper around a delivery that borrows transport clients. See
+`effna-program-map-error-drain` for the failing order and regression criteria.
+
 1. **Can `Future<Result<A,E>>` carry enough failure information?** Today a typed body failure plus a thrown release error is preserved in `ScopeCleanupError`; interruption plus release faults requires a caller-owned sink. Exercise both in the second consumer and compare with upstream `Exit`/`Cause`. Prefer the current representation while the caller can recover all required information. If it forces the application to reconstruct causes or loses one, decide on a common outcome representation before adding more cleanup combinators.
 2. **How should independently authored services compose?** `flatMapUnion` combines reference-valued errors. Environments are explicit records; a Layer graph can share a recipe by identity. Record the actual wiring required by the second application. Introduce keyed Context/provision if it removes repeated manual wiring across consumers; verify unsatisfied requirements at compile time. Keep explicit records if they do the job better on Zena.
 

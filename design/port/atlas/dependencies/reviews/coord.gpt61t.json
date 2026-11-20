@@ -1,0 +1,56 @@
+{
+  "effna-coord-refs": {
+    "trace": "SynchronizedRef.makeUnsafe pairs a backing Ref with a one-permit semaphore. modifyEffect takes that permit, reads inside a suspended effect and writes only in Effect.map on success. withPermit masks acquisition/release and restores the user effect, releasing on exit, so a failing first modifier leaves the old value for the next admitted modifier. Plain Ref.modify instead performs its synchronous read/compute/write in one effect step.",
+    "evidence": ["packages/effect/src/SynchronizedRef.ts#L69-L74", "packages/effect/src/SynchronizedRef.ts#L320-L333", "packages/effect/src/Ref.ts#L473-L481", "packages/effect/src/Semaphore.ts#L372-L388"],
+    "requires": {"effna-coord-permits": "The pinned effectful modifier serializes its read, effect and success-only commit using a one-permit withPermit, whose release-on-failure lets the next writer proceed."},
+    "boundary": "A native async mutex with cancellation-safe release and a cell suffices, without exposing the entire weighted semaphore API. This is not a multi-object transaction, and it cannot undo mutation performed inside the user's callback on a mutable referenced object."
+  },
+  "effna-coord-publish-state": {
+    "trace": "SubscriptionRef.make initializes an unbounded PubSub with replay one, publishes the initial state, and serializes writers using a semaphore. Successful modifyEffect calls setUnsafe, which assigns state and publishes synchronously in the same step. changes creates a Stream.fromPubSub; subscription creates its live cursor and replay window together, and take drains that window before live items. Subscription racing a commit therefore observes the replayed old value plus live update, or the new replayed value, without a gap between subscription and observation.",
+    "evidence": ["packages/effect/src/SubscriptionRef.ts#L116-L124", "packages/effect/src/SubscriptionRef.ts#L166-L166", "packages/effect/src/SubscriptionRef.ts#L259-L262", "packages/effect/src/SubscriptionRef.ts#L521-L538", "packages/effect/src/Stream.ts#L1225-L1225", "packages/effect/src/Channel.ts#L1669-L1670", "packages/effect/src/PubSub.ts#L1259-L1269", "packages/effect/src/PubSub.ts#L1327-L1344", "packages/effect/src/PubSub.ts#L1690-L1705", "packages/effect/src/PubSub.ts#L2963-L2974"],
+    "requires": {"effna-coord-fanout": "The pinned implementation supplies the snapshot and later updates through replay-one PubSub subscription and a live per-subscriber cursor."},
+    "boundary": "An atomic register-and-snapshot operation plus per-subscriber update queues is an alternative; bounded lag/backpressure is not required here because this PubSub is unbounded. changes constructs a lazy stream: the subscription boundary is when it runs, not when changes is called. effna-coord-refs overlaps writer serialization but is not called by this implementation."
+  },
+  "effna-coord-deferred": {
+    "trace": "Deferred.await checks the stored effect or registers its resume callback; cancellation removes only that callback. fail delegates through done to the one-shot completion path. doneUnsafe refuses a second completion, stores the first effect, detaches the entire waiter array before resuming it, and makes later awaiters run the stored failure. Detaching before callbacks prevents reentrant cleanup from skipping waiters.",
+    "evidence": ["packages/effect/src/Deferred.ts#L124-L128", "packages/effect/src/Deferred.ts#L180-L193", "packages/effect/src/Deferred.ts#L363-L366", "packages/effect/src/Deferred.ts#L400-L403", "packages/effect/src/Deferred.ts#L881-L895"],
+    "requires": {},
+    "boundary": "A one-shot cell holding an exit and a cancellable waiter set is sufficient. completeWith can store an effect rather than a memoized exit, but the requested fail path stores an Exit failure."
+  },
+  "effna-coord-latch": {
+    "trace": "Latch.release calls scheduleUnsafe only when closed; scheduleUnsafe moves the current waiter list into a scheduled list and clears the live list without changing _isOpen. await checks _isOpen and otherwise registers in the new list, with cancellation cleanup in either list. Thus a newcomer remains blocked even if released old waiters have not yet run; open explicitly sets the flag before scheduling.",
+    "evidence": ["packages/effect/src/Latch.ts#L164-L164", "packages/effect/src/Latch.ts#L267-L267", "packages/effect/src/internal/effect.ts#L5933-L5964", "packages/effect/src/internal/effect.ts#L5977-L6004"],
+    "requires": {},
+    "boundary": "A closed/open bit plus detachable cancellable waiter set is sufficient; release is a notification for current waiters, not a permit transfer or permanent opening."
+  },
+  "effna-coord-permits": {
+    "trace": "Semaphore.takePermits queues a waiter and registers exit cleanup; cancellation removes it and triggers another eligibility scan. A wake merely signals readiness: on resumption the waiter rechecks firstAvailableWaiter and increments taken only at acquisition. withPermits wraps the holder in an on-exit release under an interruption mask. On failure the single held permit is subtracted once and the next live fitting waiter can acquire it, without reserving it twice during wakeup.",
+    "evidence": ["packages/effect/src/Semaphore.ts#L241-L288", "packages/effect/src/Semaphore.ts#L291-L305", "packages/effect/src/Semaphore.ts#L328-L353", "packages/effect/src/Semaphore.ts#L372-L388"],
+    "requires": {},
+    "boundary": "Native cancellation-aware semaphore or a protected counter and waiter set suffices. Weighted requests may overtake an earlier request that does not fit; strict FIFO is not guaranteed. Manual release is separate and must not be combined with automatic withPermits release."
+  },
+  "effna-coord-queue": {
+    "trace": "offer tries offerUnsafe; a full suspend queue registers an ordered offer entry whose cancellation cleanup deletes it. take removes the buffered item then releaseCapacity moves the next entry's message into the queue before resuming that producer, so a cancelled earlier producer cannot be admitted and wakeup is not the transfer point. For a full positive-capacity queue, sliding evicts the oldest and admits the new message, whereas dropping returns false and retains the existing item.",
+    "evidence": ["packages/effect/src/Queue.ts#L692-L705", "packages/effect/src/Queue.ts#L749-L771", "packages/effect/src/Queue.ts#L1513-L1514", "packages/effect/src/Queue.ts#L1647-L1665", "packages/effect/src/Queue.ts#L2087-L2103", "packages/effect/src/Queue.ts#L2126-L2164"],
+    "requires": {},
+    "boundary": "A bounded buffer and cancellation-safe admission waitlist suffice without a public semaphore. Taker wakeups are readiness notifications and retry, while a pending offer is admitted into the buffer before its producer resumes."
+  },
+  "effna-coord-end": {
+    "trace": "end calls failCauseUnsafe with Done; if messages or previously parked offers remain it enters Closing and wakes batch takers. takeN delegates to takeBetween; canTake lowers the minimum to one while closing and takeBetweenUnsafe returns the remainder, finalizing after the last accepted item is delivered. shutdownUnsafe instead clears buffered messages, finalizes immediately and resumes pending producers as unoffered. Preserve the difference between draining termination and abrupt discard.",
+    "evidence": ["packages/effect/src/Queue.ts#L1006-L1022", "packages/effect/src/Queue.ts#L1067-L1067", "packages/effect/src/Queue.ts#L1228-L1238", "packages/effect/src/Queue.ts#L1415-L1418", "packages/effect/src/Queue.ts#L1461-L1470", "packages/effect/src/Queue.ts#L2039-L2055", "packages/effect/src/Queue.ts#L2067-L2071", "packages/effect/src/Queue.ts#L2126-L2138"],
+    "requires": {"effna-coord-queue": "Closing and shutdown operate on the queue's buffered messages, pending offers and takeBetween waiters; the acceptance requires draining that same admission state."},
+    "boundary": "A queue state machine can implement this without separate public overflow strategies. In the pinned code, offers already parked before end remain in Closing and can be admitted as capacity becomes free; new offers are refused. Shutdown of a Closing queue retains its existing terminal exit rather than always using interruption."
+  },
+  "effna-coord-fanout": {
+    "trace": "PubSub.publish invokes the bounded backing store and delegates a full result to BackPressureStrategy, which queues the publisher and retries when space appears. Each stored message records subscriber count; polling decrements only that subscriber's share and frees the slot only when the count reaches zero. Closing the slow subscription's scope invokes unsubscribe, decrements its outstanding shares, and calls onPubSubEmptySpaceUnsafe to admit pending publishers. A still-unread fast subscriber's share keeps its copy alive.",
+    "evidence": ["packages/effect/src/PubSub.ts#L1079-L1100", "packages/effect/src/PubSub.ts#L1259-L1292", "packages/effect/src/PubSub.ts#L1731-L1757", "packages/effect/src/PubSub.ts#L1838-L1853", "packages/effect/src/PubSub.ts#L1885-L1899", "packages/effect/src/PubSub.ts#L2583-L2627"],
+    "requires": {},
+    "boundary": "Per-subscriber cursors or independent queues and shared bounded admission suffice; a work-stealing queue alone cannot implement multicast. If the fast reader has already consumed a particular item it will not receive it again; the guarantee is no loss of its unread shares. Replay is a separate bounded history and is not exercised by this acceptance."
+  },
+  "effna-coord-partitions": {
+    "trace": "PartitionedSemaphore keeps free permits, total outstanding demand and keyed waiter sets. take may reserve the currently free portion and park with entry.permits equal to the remainder; releaseUnsafe allocates pending permits across partition iterator entries, retaining a partially satisfied entry. On interruption callback cleanup removes that entry, subtracts its unsatisfied demand and returns permits minus entry.permits through releaseUnsafe, allowing live requests to progress. The reentrancy guard accumulates releases rather than recursively double-granting.",
+    "evidence": ["packages/effect/src/PartitionedSemaphore.ts#L142-L207", "packages/effect/src/PartitionedSemaphore.ts#L209-L277", "packages/effect/src/PartitionedSemaphore.ts#L279-L298"],
+    "requires": {},
+    "boundary": "A native allocator with keyed wait queues and explicit partial-reservation rollback suffices; ordinary effna-coord-permits uses a different all-at-once acquisition algorithm and is not called here. The partitions share one total capacity, not independent capacities. Requests exceeding capacity wait forever."
+  }
+}

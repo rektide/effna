@@ -1,0 +1,14 @@
+{
+  "effna-chat-dispatch": {
+    "trace": "ChatTest.deliver calls the provided ChatHandler with a normalized event. ChatHandler.layer drops the bot's own MessageCreated events by default and otherwise invokes the consumer in a fresh scope. To reply, consumer code passes event.thread to Chat.post; Chat routes by thread.platform to the registered adapter, and the fake adapter validates and stores the message under that thread. Preserve the whole thread address through delivery and reply and apply the consumer's event predicate before its business handler.",
+    "evidence": ["packages/effect/src/chat/ChatHandler.ts#L79-L101", "packages/effect/src/chat/ChatTest.ts#L641-L669", "packages/effect/src/chat/ChatTest.ts#L851-L868", "packages/effect/src/chat/Chat.ts#L75-L94", "packages/effect/src/chat/Chat.ts#L107-L115", "packages/effect/src/chat/ChatEvent.ts#L36-L48"],
+    "requires": {},
+    "boundary": "The pinned ChatHandler is one consumer-provided callback, not a general built-in registered event-pattern dispatcher. Apart from its self-message filter, nonmatching-event selection must be implemented by the consumer; do not claim automatic filtering. Interactions use a separate handler interface."
+  },
+  "effna-chat-render": {
+    "trace": "ChatInteraction.button creates a tagged Button retaining its declared id and encoded optional value. Slack's message body sends the supplied Markdown as a markdown block and actions as a separate actions block; its escaper recognizes inline code spans and passes them through while treating outside text under its mention-safety rules. The Slack actions encoder places each button id in action_id, and inbound interaction decoding reads that action_id. Preserve code boundaries, appropriate literal escaping and the identifier across the platform mapping.",
+    "evidence": ["packages/effect/src/chat/ChatUi.ts#L40-L57", "packages/effect/src/chat/ChatInteraction.ts#L825-L849", "packages/chat/slack/src/internal/escape.ts#L89-L111", "packages/chat/slack/src/internal/escape.ts#L136-L183", "packages/chat/slack/src/internal/text.ts#L204-L228", "packages/chat/slack/src/internal/actions.ts#L61-L86", "packages/chat/slack/src/internal/interactions.ts#L203-L208"],
+    "requires": {},
+    "boundary": "Common ChatMarkdown handles streamed posting and fence splitting, not a general rich-text AST renderer or universal escape function. Literal formatting must already be escaped as valid Markdown or be produced by an adapter-specific conversion; Slack richText.escapeMarkdown provides one literal-text conversion (packages/chat/slack/src/internal/richText.ts#L132-L175). Vendor rendering and capabilities differ, so portable identical appearance is not established."
+  }
+}

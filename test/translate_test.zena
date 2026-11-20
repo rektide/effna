@@ -1,0 +1,173 @@
+import {equal} from 'zena:assert';
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, catchIf, mapError, provideFrom, succeed} from 'rektide:effna/effect';
+import {expectCancelledAt} from './support/cancellation.zena';
+import {expectFailure, expectSuccess} from './support/result.zena';
+
+// Observe the already-returned future. Neither a Result nor cancellation can
+// stand in for the expected exception, and no test assertion is caught here.
+async function expectNativeFailure<T>(raw: Future<T>, fault: Error): Future<void> {
+  let observer = new TaskGroup();
+  var seen: Error? = null;
+  observer.spawn(async (): Future<void> => {
+    try { await raw; } cancel {} catch (e) { seen = e; }
+  });
+  await observer.join();
+  equal(seen == fault, true);
+}
+
+class Refused {}
+class Unrecorded {}
+type Issue = Refused | Unrecorded;
+
+export let tests = suite('effect boundaries', () => {
+  test('translate the local rejection only on failure; select fresh inputs for each run', async () => {
+    var selections = 0;
+    var translations = 0;
+    let half = async (n: i32): Future<Result<i32, i32>> => {
+      if (n % 2 == 1) { return (false, n); }
+      return (true, n >> 1);
+    };
+    let normalized = mapError<i32, i32, String, i32>(half, (odd: i32) => {
+      translations += 1;
+      return `odd:${odd}`;
+    });
+    let run = provideFrom<i32, String, i32, String>(normalized, (s: String) => {
+      selections += 1;
+      return s.length;
+    });
+    equal(selections, 0);
+    equal(expectSuccess<i32, String>(await run('ab')), 1);
+    equal(translations, 0);
+    equal(expectFailure<i32, String>(await run('abc')), 'odd:3');
+    equal(translations, 1);
+    equal(selections, 2);
+  });
+
+  test('a broken service selector yields a failed future rather than a domain rejection', async () => {
+    let fault = new Error('invalid configuration');
+    var selections = 0;
+    var starts = 0;
+    var predicates = 0;
+    let source = async (_: String): Future<Result<i32, Issue>> => {
+      starts += 1;
+      return (true, 1);
+    };
+    let needs = provideFrom<i32, Issue, String, null>(source, (_: null): String => {
+      selections += 1;
+      throw fault;
+    });
+    equal(selections, 0);
+    let raw = needs(null); // A synchronous throw here must fail the test.
+    let recovered = catchIf<i32, Issue, null>((_: null) => raw, (_: Issue) => {
+      predicates += 1;
+      return true;
+    }, (_: Issue) => succeed<i32, Issue, null>(2));
+    await expectNativeFailure(recovered(null), fault);
+    equal(selections, 1);
+    equal(starts, 0);
+    equal(predicates, 0);
+  });
+
+  test('provideFrom also captures a synchronous throw starting the supplied effect', async () => {
+    let fault = new Error('cannot start service');
+    let source = (_: i32): Future<Result<i32, String>> => { throw fault; };
+    let run = provideFrom<i32, String, i32, i32>(source, (env: i32) => env);
+    let raw = run(7);
+    await expectNativeFailure(raw, fault);
+  });
+
+  test('mapError does not translate a synchronous source throw or a rejected future', async () => {
+    let syncFault = new Error('synchronous source fault');
+    let asyncFault = new Error('rejected source future');
+    let rejected = async (): Future<Result<i32, Error>> => { throw asyncFault; };
+    let source = (mode: boolean): Future<Result<i32, Error>> => {
+      if (mode) { throw syncFault; }
+      return rejected();
+    };
+    var translations = 0;
+    let run = mapError<i32, Error, String, boolean>(source, (_: Error) => {
+      translations += 1;
+      return 'incorrectly translated';
+    });
+    let thrown = run(true);
+    await expectNativeFailure(thrown, syncFault);
+    let failed = run(false);
+    await expectNativeFailure(failed, asyncFault);
+    equal(translations, 0);
+  });
+
+  test('a throwing mapError translator fails with the original native error', async () => {
+    let fault = new Error('translator fault');
+    let source = async (_: null): Future<Result<i32, String>> => (false, 'typed rejection');
+    var translations = 0;
+    let run = mapError<i32, String, Error, null>(source, (_: String): Error => {
+      translations += 1;
+      throw fault;
+    });
+    equal(translations, 0);
+    let raw = run(null);
+    await expectNativeFailure(raw, fault);
+    equal(translations, 1);
+  });
+
+  test('provideFrom and mapError preserve native cancellation without translation', async () => {
+    var unwound = 0;
+    var translations = 0;
+    // Observe each API's own future, not a waiter that merely awaits it.
+    for (let translate in [false, true]) {
+      await expectCancelledAt<Result<i32, String>>((park: () => Future<void>): Future<Result<i32, String>> => {
+        let source: Effect<i32, String, i32> = async (_: i32): Future<Result<i32, String>> => {
+          try { await park(); } finally { unwound += 1; }
+          return (false, 'unexpected gate release');
+        };
+        let provided = provideFrom<i32, String, i32, null>(source, (_: null) => 7);
+        if (!translate) { return provided(null); }
+        let mapped = mapError<i32, String, String, null>(provided, (e: String) => {
+          translations += 1;
+          return e;
+        });
+        return mapped(null);
+      });
+    }
+    equal(unwound, 2);
+    equal(translations, 0);
+  });
+
+  test('cancellation from an independently owned source reaches the mapped future', async () => {
+    let worker = new TaskGroup();
+    let gate = new Completer<void>();
+    var translations = 0;
+    var exited = false;
+    let source = (_: i32): Future<Result<i32, String>> => worker.spawn(async (): Future<Result<i32, String>> => {
+      try { await gate.future; } finally { exited = true; }
+      return (false, 'late failure');
+    });
+    let provided = provideFrom<i32, String, i32, null>(source, (_: null) => 7);
+    let run = mapError<i32, String, String, null>(provided, (e: String) => {
+      translations += 1;
+      return e;
+    });
+    let raw = run(null);
+    let observer = new TaskGroup();
+    var channel = 'pending';
+    observer.spawn(async (): Future<void> => {
+      try { await raw; channel = 'returned'; }
+      cancel { channel = 'cancelled'; }
+      catch (_) { channel = 'threw'; }
+    });
+    // Only the source scope is cancelled; cancellation of the mapped frame's
+    // own scope cannot mask accidental conversion to a Result or Error.
+    worker.cancel();
+    await worker.join();
+    drainMicrotasks();
+    let beforeRelease = channel;
+    gate.complete();
+    await observer.join();
+    equal(beforeRelease, 'cancelled');
+    equal(exited, true);
+    equal(translations, 0);
+  });
+});

@@ -1,0 +1,20 @@
+{
+  "effna-cli-parse": {
+    "trace": "Command.runWith lexes argv, extracts globals from the tree, recursively parses the selected command, and rejects globals outside the active lineage. withSubcommands parses parent context and child configuration before its effectful handle dispatches to the selected child. Parser and typed parse errors return before that child handler; active setting values are parsed and supplied as services before the program executes.",
+    "evidence": ["packages/effect/src/cli/Command.ts#L1096-L1125", "packages/effect/src/cli/Command.ts#L2111-L2156", "packages/effect/src/cli/Command.ts#L2200-L2229", "packages/effect/src/cli/internal/parser.ts#L53-L85", "packages/effect/src/cli/internal/help.ts#L34-L78"],
+    "requires": {},
+    "boundary": "Native token scanning, typed validation and an explicit dispatch boundary suffice without help or prompts. A malformed required child value fails before dispatch. Caution: runWith constructs commandImpl.handle before parsing setting values; a root handler with eager construction-time side effects could run before a malformed global setting is rejected, although the selected subcommand dispatch is wrapped in an effect."
+  },
+  "effna-cli-help": {
+    "trace": "runWith resolves the parsed command path and handles an action flag before executing command handlers. Help follows that lineage, obtains the selected command's help, inherited shared flags and active global flags, excluding hidden flags. Completion generation instead recursively constructs command descriptors from local config and inherited shared context flags, then renders a shell script without invoking the command handler.",
+    "evidence": ["packages/effect/src/cli/Command.ts#L2139-L2146", "packages/effect/src/cli/Command.ts#L2158-L2167", "packages/effect/src/cli/Command.ts#L2195-L2198", "packages/effect/src/cli/internal/help.ts#L34-L78", "packages/effect/src/cli/internal/help.ts#L149-L194", "packages/effect/src/cli/internal/completions/descriptor.ts#L107-L133", "packages/effect/src/cli/internal/completions/descriptor.ts#L153-L174", "packages/effect/src/cli/GlobalFlag.ts#L233-L254"],
+    "requires": {},
+    "boundary": "Acceptance discrepancy: completion descriptors propagate contextConfig shared flags, but do not read command globalFlags or built-ins; the --completions action uses that descriptor directly. Thus inherited actual GlobalFlag entries are not established by this implementation. Shell-specific generators need separate scope inspection to prove sibling isolation. Command tree/lineage is a partial relationship to effna-cli-parse, not a need to execute its full parser for direct generation."
+  },
+  "effna-cli-prompt": {
+    "trace": "Prompt.Select builds a loop from an initial selection index and handlers. Up/down changes that index with wraparound; enter submits the chosen value unless disabled. runLoop renders, takes terminal input, advances state or submits, and always displays cursorShow in its ensuring finalizer. Prompt.run scopes terminal input and maps input termination to QuitError, not a default choice.",
+    "evidence": ["packages/effect/src/cli/Prompt.ts#L1255-L1269", "packages/effect/src/cli/Prompt.ts#L1301-L1311", "packages/effect/src/cli/Prompt.ts#L1526-L1547", "packages/effect/src/cli/Prompt.ts#L1549-L1593", "packages/effect/src/cli/Prompt.ts#L3531-L3546", "packages/effect/src/cli/Prompt.ts#L3639-L3662"],
+    "requires": {},
+    "boundary": "A scripted input source, state machine and guaranteed cursor cleanup suffice. Prompt itself explicitly ensures cursorShow and scopes readInput; restoration of raw terminal mode depends on the concrete terminal implementation/finalizer and is not proven by this source. Cancellation is input termination/interruption, not an ordinary select-process key."
+  }
+}

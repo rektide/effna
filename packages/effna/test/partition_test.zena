@@ -1,6 +1,6 @@
 import {suite, test} from 'zena:test';
 import {equal} from 'zena:assert';
-import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {Completer, TaskGroup, drainMicrotasks, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
 import {Effect} from 'rektide:effna/effect';
 import {Report, partition} from 'rektide:effna/collection';
@@ -35,6 +35,81 @@ async function expectThrow(future: Future<BatchReport>, expected: Error): Future
   await observer.join();
   equal(channel, 'threw');
   equal(error, expected);
+}
+
+function watchBatch(observer: TaskGroup, batch: Future<BatchReport>, record: (event: String) => void): void {
+  observer.spawn(async (): Future<void> => {
+    try { await batch; record('returned;'); }
+    cancel { record('cancelled;'); }
+    catch (_) { record('threw;'); }
+  });
+}
+
+async function expectCleanupBeforeCancelled(active: i32): Future<void> {
+  let finishFirst = new Completer<void>();
+  let entered = new Completer<void>();
+  let park = new Completer<void>();
+  let finishCleanup = new Completer<void>();
+  var trace = '';
+  let run = partition<i32, i32, String, i32>([1, 2, 3], (n: i32): Effect<i32, String, i32> => {
+    trace += `each:${n};`;
+    return async (env: i32): Future<Answer> => {
+      trace += `start:${n}:${env};`;
+      if (active == 2 && n == 1) {
+        await finishFirst.future;
+        trace += 'end:1;';
+        return (false, 'ordinary');
+      }
+      if (n == active) {
+        entered.complete();
+        try {
+          await park.future;
+          trace += 'resumed;';
+        } finally {
+          for (var once = true; once; once = false) shielded {
+            trace += 'cleaning;';
+            await finishCleanup.future;
+            trace += 'cleaned;';
+          }
+        }
+      }
+      return (true, n);
+    };
+  });
+  let owner = new TaskGroup();
+  // Register and observe the actual batch, not a wrapper waiting for it.
+  let batch = owner.spawn(() => run(20));
+  let observer = new TaskGroup();
+  watchBatch(observer, batch, (event: String) => { trace += event; });
+  drainMicrotasks();
+  let initially = trace;
+  finishFirst.complete();
+  drainMicrotasks();
+  let reachedActive = entered.future.isCompleted && !batch.isCompleted;
+  let beforeCancel = trace;
+
+  owner.cancel();
+  drainMicrotasks();
+  let pendingWhileCleaning = !batch.isCompleted;
+  let whileCleaning = trace;
+  finishCleanup.complete();
+  // Also free work that failed to receive cancellation, so the proof fails
+  // on the captured cuts rather than leaving an item parked.
+  park.complete();
+  drainMicrotasks();
+  let observed = observer.join();
+  let joined = owner.join();
+  equal(observed.isCompleted && joined.isCompleted, true, 'both groups drained after opening the gates');
+  await observed;
+  await joined;
+
+  let expectedPark = if (active == 1) 'each:1;start:1:20;' else 'each:1;start:1:20;end:1;each:2;start:2:20;';
+  equal(initially, 'each:1;start:1:20;', 'only item one starts before its gate opens');
+  equal(reachedActive, true, 'the selected item parked before cancellation');
+  equal(beforeCancel, expectedPark);
+  equal(whileCleaning, expectedPark + 'cleaning;', 'the active item is unwinding, with no batch outcome yet');
+  equal(pendingWhileCleaning, true, 'the actual batch stays pending through cleanup');
+  equal(trace, expectedPark + 'cleaning;cleaned;cancelled;', 'cleanup precedes native cancellation; no later factory runs');
 }
 
 export let tests = suite('collection.partition', () => {
@@ -146,6 +221,56 @@ export let tests = suite('collection.partition', () => {
     });
     drainMicrotasks();
     equal(trace, 'each:1;start:1;each:2;start:2;exit:2;');
+  });
+
+  test('waits for the first active item to finish cleanup before publishing cancellation',
+    () => expectCleanupBeforeCancelled(1));
+
+  test('cancels and drains item two after item one actually suspended',
+    () => expectCleanupBeforeCancelled(2));
+
+  test('does not invoke the next factory when cancellation arrives after the prior item settles', async (): Future<void> => {
+    let finishFirst = new Completer<void>();
+    let owner = new TaskGroup();
+    let observer = new TaskGroup();
+    var trace = '';
+    var first: Future<Answer>? = null;
+    var cancelledAfterFirst = false;
+    let run = partition<i32, i32, String, null>([1, 2], (n: i32): Effect<i32, String, null> => {
+      trace += `each:${n};`;
+      if (n == 2) { return async (_: null): Future<Answer> => (true, 2); }
+      return (_: null): Future<Answer> => {
+        let running = (async (): Future<Answer> => {
+          await finishFirst.future;
+          // Queue the request before returning, ahead of the batch's resume.
+          scheduleMicrotask(() => {
+            let settled = first;
+            cancelledAfterFirst = settled != null && settled.isCompleted;
+            trace += 'request;';
+            owner.cancel();
+          });
+          trace += 'end:1;';
+          return (true, 1);
+        })();
+        first = running;
+        return running;
+      };
+    });
+    let batch = owner.spawn(() => run(null));
+    watchBatch(observer, batch, (event: String) => { trace += event; });
+    drainMicrotasks();
+    let before = trace;
+    finishFirst.complete();
+    drainMicrotasks();
+    let observed = observer.join();
+    let joined = owner.join();
+    equal(observed.isCompleted && joined.isCompleted, true, 'both groups drained');
+    await observed;
+    await joined;
+
+    equal(before, 'each:1;');
+    equal(cancelledAfterFirst, true, 'cancellation was requested after the item future settled');
+    equal(trace, 'each:1;end:1;request;cancelled;');
   });
 
   test('returns empty buckets without invoking the factory for empty input', async (): Future<void> => {

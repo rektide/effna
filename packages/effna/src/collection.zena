@@ -1,3 +1,4 @@
+import {checkCancellation} from 'zena:async';
 import {Effect} from './effect.zena';
 
 export class Report<A, E> {
@@ -5,15 +6,30 @@ export class Report<A, E> {
   fails = new GrowableArray<E>();
 }
 
-/** Run in input order and collect typed outcomes. A native error stops the batch. */
+/** Collect typed outcomes in input order. A native error stops the batch.
+ * Publish cancellation only after the active item settles.
+ */
 export function partition<T, A, E, R>(items: Array<T>, each: (item: T) => Effect<A, E, R>): (env: R) => Future<Report<A, E>> {
   return async (env: R): Future<Report<A, E>> => {
     let report = new Report<A, E>();
     for (let item in items) {
-      let outcome = await each(item)(env);
-      if (let (true, value) = outcome) { report.passes.push(value); }
-      if (let (false, reason) = outcome) { report.fails.push(reason); }
+      checkCancellation();
+      let running = each(item)(env);
+      try {
+        let outcome = await running;
+        if (let (true, value) = outcome) { report.passes.push(value); }
+        if (let (false, reason) = outcome) { report.fails.push(reason); }
+      } cancel {
+        // Cancelling our await can wake it before the actual item has settled.
+        // Shield only this terminal drain, never later factory calls or items.
+        if (!running.isCompleted) {
+          for (var once = true; once; once = false) shielded {
+            try { await running; } catch (_) { /* Keep the batch's cancellation. */ }
+          }
+        }
+      }
     }
+    checkCancellation();
     return report;
   };
 }

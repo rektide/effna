@@ -1,0 +1,50 @@
+{
+  "effna-services-lookup": {
+    "trace": "Context.get aliases getUnsafe, which looks up service.key; a missing Reference obtains its cached default, while a missing required key throws serviceNotFoundError regardless of similarly shaped values. provideService uses updateContext to install an override and register an on-exit restoration before evaluating the body, so recovery outside it sees the previous context and its default again.",
+    "evidence": ["packages/effect/src/Context.ts#L1037-L1049", "packages/effect/src/Context.ts#L1083-L1101", "packages/effect/src/internal/effect.ts#L2281-L2295", "packages/effect/src/internal/effect.ts#L2429-L2433"],
+    "requires": {"effna-fiber-context": "Dynamic service override restoration must occur on failure before outer recovery observes the prior environment."},
+    "boundary": "Keys are identified by their string key, not by service shape or necessarily object identity. Missing required services throw at this low-level lookup; the interpreter converts that throw to a defect."
+  },
+  "effna-services-build": {
+    "trace": "Layer.unwrap flatMaps an effect producing a layer into that layer's build. provideWith builds the dependency using the shared memo map and scope, supplies its context to the target build, then projects output: provide uses identity on the target output; provideMerge merges dependency and target contexts. fromBuild forks a layer scope and on failure closes it before returning failure, releasing successful acquisitions in that scope.",
+    "evidence": ["packages/effect/src/Layer.ts#L360-L371", "packages/effect/src/Layer.ts#L1205-L1207", "packages/effect/src/Layer.ts#L1361-L1379", "packages/effect/src/Layer.ts#L1490-L1493", "packages/effect/src/Layer.ts#L1609-L1617", "packages/effect/src/Layer.ts#L1698-L1711"],
+    "requires": {"effna-scope-nested": "A failed branch closes its child layer scope before propagating failure, releasing resources acquired there.", "effna-services-lookup": "Dependency contexts are supplied to the target build and either hidden or merged into its output."},
+    "boundary": "Memoization is the upstream composition choice, but the single-branch build and failure case can be implemented with smaller scope/context primitives; the diamond sharing guarantee is separately effna-services-memo."
+  },
+  "effna-services-memo": {
+    "trace": "MemoMap keys by Layer instance. On first build it creates an entry with a deferred and private scope, counts and registers an observer in the consumer scope, publishes the entry and builds once; an exit handler completes the deferred even when the initiating build is interrupted. Later consumers increment their own scope observer and await the same deferred. A scope finalizer decrements the count; only the last deletes the entry and closes the acquisition scope. Layer.build forks or creates a memo map from current context.",
+    "evidence": ["packages/effect/src/Layer.ts#L245-L274", "packages/effect/src/Layer.ts#L410-L466", "packages/effect/src/Layer.ts#L600-L603", "packages/effect/src/Layer.ts#L717-L725"],
+    "requires": {"effna-scope-drain": "Each observer's scope finalizer decrements the shared count and the last closes the shared acquisition scope."},
+    "boundary": "Fresh build isolation means no inherited shared CurrentMemoMap or explicitly supplied shared map: build forks a current map and can reuse entries in its parent. Also the initiating build itself performs acquisition; interrupting that builder can complete the shared deferred with interruption, unlike merely cancelling a later waiter."
+  },
+  "effna-services-launch": {
+    "trace": "effectDiscard constructs an effectContext layer whose effect produces empty Context; launch runs build followed by never under scoped. After build completes the launch remains suspended, and interruption exits scoped so its scope close runs registered finalizers before the launch completes.",
+    "evidence": ["packages/effect/src/Layer.ts#L1133-L1134", "packages/effect/src/Layer.ts#L2255-L2256", "packages/effect/src/internal/effect.ts#L4220-L4239", "packages/effect/src/internal/effect.ts#L4035-L4057"],
+    "requires": {"effna-services-build": "launch builds the effectDiscard layer before entering the never effect.", "effna-scope-drain": "The enclosing scope must await release when interrupted before launch terminates."},
+    "boundary": "The layer's build effect must return after arranging the worker; an effectDiscard wrapping a never-returning acquisition remains in build rather than reaching launch's own never."
+  },
+  "effna-services-dynamic": {
+    "trace": "LayerMap.make creates an RcMap whose keyed lookup builds the selected layer with a captured memo map in the entry scope. Its contextEffect delegates to RcMap.get and invalidate to RcMap.invalidate. RcMap removes the keyed entry immediately on invalidation; outstanding borrowers retain it until their final release, while a later get creates a new entry for that key.",
+    "evidence": ["packages/effect/src/LayerMap.ts#L184-L211", "packages/effect/src/RcMap.ts#L346-L399", "packages/effect/src/RcMap.ts#L638-L651"],
+    "requires": {"effna-scope-lease": "Keyed ref-counted scopes keep an invalidated old entry alive for existing borrowers while removing it from future RcMap lookup.", "effna-services-build": "Each keyed lookup builds the selected layer into the entry's scope."},
+    "boundary": "Important identity caveat: LayerMap reuses a memo map; if lookup returns the same Layer instance, an old still-borrowed memoized layer may be shared by the fresh RcMap entry. RcMap entry invalidation alone does not prove a distinct service generation for that case; test acceptance against actual layer identity/fresh semantics."
+  },
+  "effna-services-managed": {
+    "trace": "ManagedRuntime.make creates a memo map, owner scope and separate layer/fiber subscopes. contextEffect starts buildFiber only when absent, then all callers await it and successful context is cached. disposeEffect marks disposal uninterruptibly, replaces contextEffect with a defect, clears cachedContext, closes the owner scope and completes a deferred; later disposers await it. Run methods use cached context or the contextEffect bridge, so post-disposal access cannot rebuild normally.",
+    "evidence": ["packages/effect/src/ManagedRuntime.ts#L325-L345", "packages/effect/src/ManagedRuntime.ts#L359-L393", "packages/effect/src/ManagedRuntime.ts#L401-L428", "packages/effect/src/ManagedRuntime.ts#L450-L453"],
+    "requires": {"effna-services-build": "The shared build fiber constructs the layer into layerScope using buildWithMemoMap.", "effna-scope-nested": "Disposal closes owned scopes, interrupts managed fibers and waits for their resource releases.", "effna-fiber-observe": "Concurrent callers await the same build fiber rather than constructing independently."},
+    "boundary": "An explicitly passed memo map may share builds outside this runtime; default make allocates a fresh one. Disposal also has self-deadlock exemptions for managed disposing fibers, not just a simple global boolean."
+  },
+  "effna-services-batch": {
+    "trace": "Effect.request creates a callback entry and addEntry queues it in a resolver/batch-key pending batch, retaining a completion callback per requester. RequestResolver.withCache preCheck indexes equal request values: the first entry goes to the resolver, subsequent equal entries join its pending array, and first completion fans the same Exit to each. A custom runAll must associate backend results with entries, including completing a missing id as an explicit failure; batch onExit defects any entry the resolver forgot to complete so nobody hangs.",
+    "evidence": ["packages/effect/src/internal/request.ts#L43-L52", "packages/effect/src/internal/request.ts#L117-L151", "packages/effect/src/internal/request.ts#L158-L198", "packages/effect/src/RequestResolver.ts#L1196-L1244", "packages/effect/src/RequestResolver.ts#L1246-L1255", "packages/effect/src/Request.ts#L472-L478"],
+    "requires": {"effna-fiber-async": "Each request suspends with a callback and completes or removes its own waiting entry on interruption."},
+    "boundary": "Deduplication is not automatic in plain batching; withCache is an optional equality-based wrapper. fromFunctionBatched associates results by position, not id, so out-of-order responses require explicit key matching in a custom resolver. Uncompleted entries become defects, not automatically a domain-specific not-found."
+  },
+  "effna-services-recover": {
+    "trace": "Layer.catchTag wraps self.build with effect.catchTag and builds a matching fallback using the same memo map and scope. Ordinary fromBuild establishes a child scope and closes it in onExit before the failed build returns, so the catch observes failure after branch cleanup. An unmatched tag bypasses the handler and propagates.",
+    "evidence": ["packages/effect/src/Layer.ts#L360-L371", "packages/effect/src/Layer.ts#L1993-L2013", "packages/effect/src/internal/effect.ts#L3046-L3055"],
+    "requires": {"effna-services-build": "Recovery wraps the layer build and uses the same build scope/memo map for its fallback.", "effna-scope-nested": "The failed ordinary build's child scope closes before its failure reaches the fallback."},
+    "boundary": "The cleanup guarantee follows the fromBuild wrapper of the failing branch; fromBuildUnsafe deliberately omits that wrapper, so it cannot be assumed for arbitrary custom unsafe layers. Shared memoized dependencies can remain live while other observers own them."
+  }
+}

@@ -8,6 +8,8 @@ generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-19
 sources:
+  - resource: "opencode://ses_e07eeef43ffe7Pq54HADElYJiS"
+    title: Distinguished this native worker observer from the opt-in interpreted Program exit
   - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
     title: Tested worker versus observer cancellation and replaced the dispatch supervisor's cancellation flag with Exit
   - resource: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Fiber.ts#L198-L230
@@ -23,6 +25,8 @@ sources:
 # Observing worker exits in Effna
 
 `awaitExit<A, E>(worker)` from `rektide:effna/exit` takes an **already-started** `Future<Result<A, E>>`. It returns `Future<Exit<A, E>>` with four cases: `Success<A>.value`, `Failure<E>.error`, `Defect.error` (a thrown Zena `Error`), or `Interrupted` (native cancellation, no payload). Values and errors are the original payloads. This is an observer like Effect 4.1.4's `Fiber.await`, not an `Effect.exit` combinator, a worker launcher, or a replacement for joining its task group.
+
+For an [interpreted `Program`](program.md), use `rektide:effna/program` instead. Its separate two-way `Exit` has `Success.value` or `Failure.cause`, which can retain multiple reasons from the same run, including release defects. Do not interchange these types or use the native worker observer to inspect a `Future<program.Exit>`.
 
 Run the observer outside the group you plan to cancel. Cancelling only the observer stops its wait natively and does not report `Interrupted` or cancel the independent worker. A peer observer can still read the worker's eventual exit. Zena delivers both kinds of cancellation through `cancel`, so the helper checks its own scope before publishing `Interrupted` to a separate future. The helper still unwinds natively and does not outlive the observer as detached work.
 

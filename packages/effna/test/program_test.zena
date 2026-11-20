@@ -3,7 +3,8 @@ import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
 import {AsyncHandoff, Cause, Die, Exit, Fail, Failure, Interrupt, Program, Success, SyncAttempt, SyncExit,
-  causeOf, failCause, failReason, flatMap, fromFutureResult, onExit, runSyncAttempt, succeed, sync} from 'rektide:effna/program';
+  causeOf, combine, failCause, failReason, flatMap, flatMapWiden, foldCause, fromFutureResult, map,
+  mapError, mapFail, onExit, runFutureExit, runSyncAttempt, succeed, sync} from 'rektide:effna/program';
 
 async function finish<A, E>(attempt: SyncAttempt<A, E>): Future<Exit<A, E>> {
   if (attempt is SyncExit<A, E>) { return attempt.exit; }
@@ -57,6 +58,28 @@ export let tests = suite('public interpreted programs', () => {
     equal(exit.cause.length, 1);
     let reason = exit.cause.reason(0);
     equal(reason is Fail<String> && reason.error == 'missing', true);
+  });
+
+  test('maps a complete cause and widens independently typed program errors', async (): Future<void> => {
+    let input = map<i32, String, i32, null>(succeed<i32, i32, null>(42), (value: i32): String => `${value}`);
+    let p = flatMapWiden<String, String, i32, String, String, null>(input, (text: String): Program<String, String, null> =>
+      failCause<String, String, null>(combine<String>(causeOf<String>(failReason<String>(text)),
+        causeOf<String>(failReason<String>('missing')))),
+      (error: i32): String => `input:${error}`, (error: String): String => `lookup:${error}`);
+    let changed = mapError<String, String, String, null>(p, (error: String): String => `run:${error}`);
+    let captured = foldCause<String, Cause<String>, String, String, null>(changed,
+      (_: String): Program<Cause<String>, String, null> => { throw new Error('expected failure'); },
+      (cause: Cause<String>): Program<Cause<String>, String, null> =>
+        succeed<Cause<String>, String, null>(mapFail<String, String>(cause, (error: String): String => `seen:${error}`)));
+
+    let answer = await runFutureExit(captured, null);
+    if (!(answer is Success<Cause<String>>)) { throw new Error('expected to capture the cause'); }
+    let cause = answer.value;
+    equal(cause.length, 2);
+    let first = cause.reason(0);
+    let second = cause.reason(1);
+    equal(first is Fail<String> && first.error == 'seen:run:lookup:42', true);
+    equal(second is Fail<String> && second.error == 'seen:run:lookup:missing', true);
   });
 
   test('keeps typed failures, native throws, and native cancellation distinct', async (): Future<void> => {

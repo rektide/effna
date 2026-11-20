@@ -11,6 +11,8 @@ updated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-20
 sources:
+  - resource: "opencode://ses_e07eeef43ffe7Pq54HADElYJiS"
+    title: Exposed the opt-in interpreted Program and ported the one-retry example without changing the default entry
   - resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu"
     title: Relocated the core into a Zena workspace, verified standalone imports, and fixed private runner handoff
   - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
@@ -41,6 +43,8 @@ sources:
 
 See the [development roadmap](ROADMAP.md) for the supported-core target, cross-language comparison work, and the next downstream adoption milestone.
 
+**Compose an interpreted program:** import `Program<A,E,R>` and its combinators from [`rektide:effna/program`](doc/program.md). Build a lazy description, then use `runFutureExit` to see its success or the full failure cause after cleanup. Try `zena run examples/retry.zena`. The default package entry and the existing callable libraries have not switched to `Program`.
+
 **Run a long-lived application:** `startIn` from `rektide:effna/layer` builds one service graph for independent submissions. Shutdown rejects new work, interrupts all admitted workers, and waits for cleanup before releasing shared resources. See the [application guide](doc/application.md) or run `zena run examples/dispatch-application.zena`.
 
 Two examples exercise the library across modules: [share an owned mailer between senders](examples/notice-build.zena) with `provideScoped`, or [retry a refused delivery on a virtual clock](examples/notice-retry.zena). The [application guide](doc/effect-path.md) explains where to place retry when an attempt owns a connection.
@@ -65,7 +69,11 @@ With [Zena 0.0.2-preview.1](conformance/README.md#one-time-setup), run `zena tes
 
 The [root manifest](zena-package.json) lists workspace members and delegates `test` to the core and examples. It is not the library. The [core manifest](packages/effna/zena-package.json) defines `rektide:effna`, its `effect` entry and lowercase public subpaths, the sources to ship, and the package-local test target. Examples, [conformance](conformance/README.md), and the [NDJSON checker](doc/consumer/ndjson.md) import the same public package by name. Point a consumer's `dependencies` path at `packages/effna`, relative to that consumer's own manifest (see the [examples manifest](examples/zena-package.json)); there is no registry install or root source tree.
 
-The [private interpreter](packages/effna/src/internal/kernel.zena) is exercised by package-local tests, not by the callable public API. Its sync attempt returns either an inline exit or a live fiber that retains the same run and its release frames. The fiber's owner must await it, or interrupt and await it to drain. See the [handoff contract and limits](design/execution/slice/kernel-builder0.gpt62s.md#sync-attempt-and-live-handoff).
+| Import | What it exposes |
+| --- | --- |
+| `rektide:effna` or `rektide:effna/effect` | Callable `Effect<A,E,R>`: call it with the environment to start a `Future<Result<A,E>>`. Existing collection, scheduling, queue, scope, layer and other callable libraries still use this path. |
+| [`rektide:effna/program`](doc/program.md) | Opt-in `Program<A,E,R>`: compose descriptions, then run them explicitly. Its two-way `Exit` carries a `Cause` on failure. The underlying interpreter is not an importable subpath. |
+| [`rektide:effna/exit`](doc/exit.md) | Observe a native worker future that has already started. Its four-way `Exit` is not `program.Exit`. |
 
 [Effect-TS/effect](https://github.com/Effect-TS/effect) is the reference for effna. [luffect](https://github.com/rektide/luffect) got us interested and gives us a useful second implementation to compare. The question here is which promises of Effect we can give a programmer using ordinary [Zena](https://zena-lang.dev/).
 
@@ -81,7 +89,7 @@ The same worker uses [`scoped` and `acquireRelease`](doc/scope.md) from `rektide
 
 The first lookup reports `busy` once and succeeds on retry.
 
-[The example](examples/retry.zena) calls the library's `retryOnce` on a lazy `Effect`: each attempt receives the caller's environment and returns either a success or an expected error. Zena's `zena:task` retry catches exceptions; to it, a returned `(false, 'busy')` is an ordinary completed value. Our `retryOnce` retries that returned error instead. It installs no exception or cancellation handler.
+[The example](examples/retry.zena) lifts a lazy native lookup with `fromFutureResult`. `catchIf` selects the expected `busy` failure and returns the original description for one fresh attempt in the same run. The second attempt is outside the handler, so even another `busy` would not retry. A throw or interruption does not trigger a retry. The callable `retryOnce` and [scheduled retry](doc/retry.md) are separate APIs and have not moved.
 
 Run with Zena `0.0.2-preview.1`:
 

@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "effna",
+  "project_id": "08cc2d28-3dc6-4871-9536-d0bb7f25d1ac"
+}

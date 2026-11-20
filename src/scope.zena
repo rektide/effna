@@ -100,11 +100,17 @@ export final class Scope {
 
 /** A worker owned by a Scope. Observing its exit does not cancel it. */
 export final class ScopedWorker<A, E> {
-  #running: Future<Result<A, E>>;
+  // Preview.1 also materializes a default constructor in some downstream
+  // specializations; give its private slot a default without exposing one.
+  var #observe: (() => Future<Exit<A, E>>)? = null;
 
-  new [workerHandle](running: Future<Result<A, E>>) : #running = running;
+  new [workerHandle](observe: () => Future<Exit<A, E>>) { this.#observe = observe; }
 
-  awaitExit(): Future<Exit<A, E>> { return awaitExit<A, E>(this.#running); }
+  awaitExit(): Future<Exit<A, E>> {
+    let observe = this.#observe;
+    if (observe == null) { throw new Error('uninitialized worker'); }
+    return observe();
+  }
 }
 
 async function stopWorker(group: TaskGroup): Future<void> {
@@ -154,7 +160,7 @@ export function forkIn<A, E, R>(scope: Scope, program: Effect<A, E, R>): Effect<
     child.spawn(() => ownWorker<A, E, R>(started, scope, entry, program, env));
     checkCancellation();
     let running = (started.running as Box<Future<Result<A, E>>>).value;
-    return (true, new ScopedWorker<A, E>.[workerHandle](running));
+    return (true, new ScopedWorker<A, E>.[workerHandle](() => awaitExit<A, E>(running)));
   };
 }
 

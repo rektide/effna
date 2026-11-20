@@ -1,0 +1,144 @@
+import {Completer, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, sync} from 'rektide:effna/effect';
+import {Defect, Exit, Failure, Interrupted, Success} from 'rektide:effna/exit';
+import {AdmissionClosed, Application, effect, merge, resource, startIn} from 'rektide:effna/layer';
+import {Scope, scoped} from 'rektide:effna/scope';
+
+class StartupError {}
+type Answer = Result<null, StartupError>;
+
+export let tests = suite('Managed application', () => {
+  test('startup failure returns the original typed failure only after partial cleanup', async (): Future<void> => {
+    let failed = new StartupError();
+    let release = new Completer<void>();
+    var trace = '';
+    let sink = new GrowableArray<Error>();
+    let owner = scoped<null, StartupError, null>((scope: Scope) => async (_: null): Future<Answer> => {
+      let first = resource<i32, StartupError, null>(sync<i32, StartupError, null>(() => 1),
+        async (_: i32, _: null): Future<void> => { trace += 'release;'; await release.future; trace += 'released;'; });
+      let reject: Effect<i32, StartupError, null> = async (_: null): Future<Result<i32, StartupError>> => (false, failed);
+      let root = merge<i32, i32, StartupError, null>(first, effect<i32, StartupError, null>(reject));
+      let startup = await startIn<(i32, i32), StartupError, null>(scope, root, null, sink);
+      if (startup is Failure<StartupError>) { equal(startup.error == failed, true); }
+      else { throw new Error('startup must fail'); }
+      trace += 'reported;';
+      return (true, null);
+    }, sink)(null);
+    drainMicrotasks();
+    equal(trace, 'release;');
+    equal(owner.isCompleted, false);
+    release.complete();
+    await owner;
+    equal(trace, 'release;released;reported;');
+  });
+
+  test('dispose decides admission before awaiting, and all calls wait for the same release', async (): Future<void> => {
+    let gate = new Completer<void>();
+    let parked = new Completer<void>();
+    let published = new Completer<Application<i32>>();
+    let ownerGate = new Completer<void>();
+    var trace = '';
+    let sink = new GrowableArray<Error>();
+    let owner = scoped<null, StartupError, null>((scope: Scope) => async (_: null): Future<Answer> => {
+      let root = resource<i32, StartupError, null>(sync<i32, StartupError, null>(() => { trace += 'build;'; return 42; }),
+        async (_: i32, _: null): Future<void> => { trace += 'disconnect;'; });
+      let startup = await startIn<i32, StartupError, null>(scope, root, null, sink);
+      if (startup is Success<Application<i32>>) { published.complete(startup.value); }
+      else { throw new Error('startup did not succeed'); }
+      await ownerGate.future;
+      return (true, null);
+    }, sink)(null);
+    let app = await published.future;
+    let immediate = await app.submit<i32, String>(sync<i32, String, i32>(() => 7));
+    if (immediate is Success<i32>) { equal(immediate.value, 7); }
+    else { throw new Error('expected success'); }
+    let work: Effect<i32, String, i32> = async (service: i32): Future<Result<i32, String>> => {
+      equal(service, 42);
+      trace += 'admitted;';
+      try { await parked.future; return (true, service); } finally {
+        for (var once = true; once; once = false) shielded {
+          trace += 'cleaning;';
+          await gate.future;
+          trace += 'cleaned;';
+        }
+      }
+    };
+    let running = app.submit<i32, String>(work);
+    let first = app.dispose();
+    let repeat = app.dispose();
+    let late = await app.submit<i32, String>(work);
+    equal(late is AdmissionClosed, true);
+    drainMicrotasks();
+    equal(trace, 'build;admitted;cleaning;');
+    equal(first.isCompleted || repeat.isCompleted || running.isCompleted, false);
+    gate.complete();
+    equal((await running) is Interrupted, true);
+    await first;
+    await repeat;
+    await app.dispose();
+    ownerGate.complete();
+    await owner;
+    equal(trace, 'build;admitted;cleaning;cleaned;disconnect;');
+  });
+
+  test('owner closing during startup interrupts publication but awaits registered release', async (): Future<void> => {
+    let acquiring = new Completer<void>();
+    let acquired = new Completer<void>();
+    let release = new Completer<void>();
+    let observation = new Completer<Future<Exit<Application<i32>, StartupError>>>();
+    let sink = new GrowableArray<Error>();
+    var trace = '';
+    let owner = scoped<null, StartupError, null>((scope: Scope) => async (_: null): Future<Answer> => {
+      let acquire: Effect<i32, StartupError, null> = async (_: null): Future<Result<i32, StartupError>> => {
+        acquiring.complete();
+        await acquired.future;
+        return (true, 42);
+      };
+      let root = resource<i32, StartupError, null>(acquire, async (_: i32, _: null): Future<void> => {
+        trace += 'releasing;';
+        await release.future;
+        trace += 'released;';
+      });
+      observation.complete(startIn<i32, StartupError, null>(scope, root, null, sink));
+      await acquiring.future;
+      return (true, null);
+    }, sink)(null);
+    let startup = await observation.future;
+    drainMicrotasks();
+    equal(owner.isCompleted || startup.isCompleted, false);
+    acquired.complete();
+    drainMicrotasks();
+    equal(trace, 'releasing;');
+    equal(owner.isCompleted || startup.isCompleted, false);
+    release.complete();
+    equal((await startup) is Interrupted, true);
+    await owner;
+    equal(trace, 'releasing;released;');
+  });
+
+  test('dispose replays the same teardown defect without retrying release', async (): Future<void> => {
+    let fault = new Error('disconnect failed');
+    let sink = new GrowableArray<Error>();
+    var calls = 0;
+    let owner = scoped<null, StartupError, null>((scope: Scope) => async (_: null): Future<Answer> => {
+      let root = resource<i32, StartupError, null>(sync<i32, StartupError, null>(() => 0),
+        async (_: i32, _: null): Future<void> => { calls += 1; throw fault; });
+      let startup = await startIn<i32, StartupError, null>(scope, root, null, sink);
+      if (startup is Success<Application<i32>>) {
+        let app = startup.value;
+        var first: Error? = null;
+        try { await app.dispose(); } catch (error) { first = error; }
+        var second: Error? = null;
+        try { await app.dispose(); } catch (error) { second = error; }
+        equal(first != null && first == second, true);
+        equal(calls, 1);
+      } else if (startup is Defect) { throw startup.error; }
+      else { throw new Error('startup did not succeed'); }
+      return (true, null);
+    }, sink)(null);
+    await owner;
+  });
+});

@@ -1,0 +1,97 @@
+import {Completer, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {TestClock} from 'rektide:effna/clock';
+import {Effect, provideFrom, sync} from 'rektide:effna/effect';
+import {Interrupted, Success} from 'rektide:effna/exit';
+import {AdmissionClosed, Application, effect, merge, provide, resource, startIn} from 'rektide:effna/layer';
+import {Scope, scoped} from 'rektide:effna/scope';
+import {Outbox} from './dispatch/outbox.zena';
+import {Journal, Unrecorded} from './dispatch/journal.zena';
+import {TimedPorts, TimedDeliveryIssue, sendRecordedWithin} from './dispatch/program.zena';
+import {Transport} from './dispatch/transport.zena';
+
+type Clients = (Outbox, Journal);
+
+export async function main(): Future<void> {
+  let time = new TestClock();
+  let transport = new Transport();
+  let published = new Completer<Application<Clients>>();
+  let ownerDone = new Completer<void>();
+  let parked = new Completer<void>();
+  let cleanup = new Completer<void>();
+  let faults = new GrowableArray<Error>();
+  var opens = 0;
+  var trace = '';
+  let connection = resource<Transport, String, null>(sync<Transport, String, null>(() => {
+    opens += 1;
+    return transport;
+  }), async (t: Transport, _: null): Future<void> => {
+    t.disconnect();
+    trace += 'disconnect;';
+  });
+  let outbox: Effect<Outbox, String, Transport> = async (t: Transport): Future<Result<Outbox, String>> => (true, t.outbox());
+  let journal: Effect<Journal, String, Transport> = async (t: Transport): Future<Result<Journal, String>> => {
+    let live = t.journal();
+    let append = async (receipt: i32): Future<Result<i32, Unrecorded>> => {
+      if (receipt == 1) { return await live.append(receipt); }
+      trace += 'journal parked;';
+      try { await parked.future; return await live.append(receipt); } finally {
+        for (var once = true; once; once = false) shielded {
+          trace += 'cleaning;';
+          await cleanup.future;
+          equal(t.closed, false, 'disconnect cannot precede last use');
+          trace += 'last use;';
+        }
+      }
+    };
+    return (true, {append: append});
+  };
+  let graph = merge<Outbox, Journal, String, null>(
+    provide<Outbox, Transport, String, null>(effect<Outbox, String, Transport>(outbox), connection),
+    provide<Journal, Transport, String, null>(effect<Journal, String, Transport>(journal), connection));
+  let owner = scoped<null, String, null>((scope: Scope) => async (_: null): Future<Result<null, String>> => {
+    let startup = await startIn<Clients, String, null>(scope, graph, null, faults);
+    if (startup is Success<Application<Clients>>) { published.complete(startup.value); }
+    else { throw new Error('dispatch startup failed'); }
+    await ownerDone.future;
+    return (true, null);
+  }, faults)(null);
+
+  let app = await published.future;
+  let submit = (name: String) => app.submit<i32, TimedDeliveryIssue>(
+    provideFrom<i32, TimedDeliveryIssue, TimedPorts, Clients>(sendRecordedWithin(name, 100), (clients: Clients): TimedPorts => {
+      let (outbox, journal) = clients;
+      return {outbox, journal, clock: time.clock()};
+    }));
+  let first = await submit('ada');
+  if (first is Success<i32>) { equal(first.value, 1); }
+  else { throw new Error('first dispatch did not succeed'); }
+
+  // A later caller reaches the same graph, not a new run of the layer.
+  let second = submit('ben');
+  drainMicrotasks();
+  equal(opens, 1);
+  equal(transport.accepted, 2);
+  equal(transport.recorded, 1);
+  equal(trace, 'journal parked;');
+
+  let disposing = app.dispose();
+  let repeat = app.dispose();
+  equal((await submit('cy')) is AdmissionClosed, true);
+  drainMicrotasks();
+  equal(trace, 'journal parked;cleaning;');
+  equal(transport.closed, false);
+  equal(disposing.isCompleted || repeat.isCompleted || second.isCompleted, false);
+  cleanup.complete();
+  equal((await second) is Interrupted, true);
+  await disposing;
+  await repeat;
+  ownerDone.complete();
+  await owner;
+  equal(trace, 'journal parked;cleaning;last use;disconnect;');
+  equal(transport.accepted, 2);
+  equal(transport.recorded, 1);
+  equal(time.pending(), 0);
+  console.log('two submissions shared one transport; late admission rejected; one disconnect after the worker’s last use');
+}

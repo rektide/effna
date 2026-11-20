@@ -1,7 +1,8 @@
-import {checkCancellation} from 'zena:async';
+import {CancelScope, Completer, TaskGroup, checkCancellation, currentScope} from 'zena:async';
 import {Box, Result} from 'zena:core';
 import {Effect} from 'rektide:effna/effect';
-import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
+import {Exit, Success, Failure, Defect, Interrupted} from 'rektide:effna/exit';
+import {Scope, ScopedWorker, acquireRelease, forkIn, scoped} from 'rektide:effna/scope';
 
 class RecipeKey {}
 
@@ -113,6 +114,11 @@ export function merge<L, S, E, R>(left: Layer<L, E, R>, right: Layer<S, E, R>): 
  */
 export function runScoped<A, S, E, R>(layer: Layer<S, E, R>, use: Effect<A, E, S>,
     cancelledReleases: GrowableArray<Error>): Effect<A, E, R> {
+  return runInBuildScope<A, S, E, R>(layer, (_: Scope) => use, cancelledReleases);
+}
+
+function runInBuildScope<A, S, E, R>(layer: Layer<S, E, R>, use: (scope: Scope) => Effect<A, E, S>,
+    cancelledReleases: GrowableArray<Error>): Effect<A, E, R> {
   return scoped<A, E, R>((scope: Scope) => async (env: R): Future<Result<A, E>> => {
     let building = layer.[resolve](new Build(scope), env);
     var result: Result<S, E>? = null;
@@ -120,9 +126,98 @@ export function runScoped<A, S, E, R>(layer: Layer<S, E, R>, use: Effect<A, E, S
     if (let (false, error) = result) { return (false, error); }
     if (let (true, services) = result) {
       checkCancellation();
-      let running = use(services);
+      let running = use(scope)(services);
       shielded { return await running; }
     }
     throw new Error('unreachable layer build');
   }, cancelledReleases);
+}
+
+/** This operation never started: application shutdown already closed admission. */
+export final class AdmissionClosed {}
+
+symbol application;
+
+/** One started service graph, owned by the Scope supplied to startIn. */
+export final class Application<S> {
+  #services: S;
+  #scope: Scope;
+  #hostScope: CancelScope;
+  #stop: Completer<void>;
+  #closed: () => Future<void>;
+
+  new [application](services: S, scope: Scope, hostScope: CancelScope, stop: Completer<void>, closed: () => Future<void>) :
+    #services = services, #scope = scope, #hostScope = hostScope, #stop = stop, #closed = closed;
+
+  submit<A, E>(program: Effect<A, E, S>): Future<Exit<A, E> | AdmissionClosed> {
+    return submitWork<A, E, S>(program, this.#services, this.#scope, this.#hostScope, this.#stop);
+  }
+
+  /** Close admission now. Any number of callers may await the same shutdown. */
+  dispose(): Future<void> {
+    if (!this.#stop.future.isCompleted) { this.#stop.complete(); }
+    return this.#closed();
+  }
+}
+
+async function submitWork<A, E, S>(program: Effect<A, E, S>, services: S, scope: Scope,
+    hostScope: CancelScope, stop: Completer<void>): Future<Exit<A, E> | AdmissionClosed> {
+  checkCancellation();
+  if (stop.future.isCompleted || hostScope.isCancelled) { return new AdmissionClosed(); }
+  // No suspension between the admission check and fork registration.
+  let launched = await forkIn<A, E, S>(scope, program)(services);
+  if (let (true, worker) = launched) {
+    let exit = await worker.awaitExit();
+    if (exit is Success<A>) { return exit; }
+    if (exit is Failure<E>) { return exit; }
+    if (exit is Defect) { return exit; }
+    if (exit is Interrupted) { return exit; }
+  }
+  throw new Error('unreachable application submission');
+}
+
+class Startup<S, E> {
+  ready = new Completer<Exit<Application<S>, E>>();
+  stop = new Completer<void>();
+  var host: ScopedWorker<null, E>? = null;
+
+  async closed(): Future<void> {
+    let host = this.host as ScopedWorker<null, E>;
+    let exit = await host.awaitExit();
+    if (exit is Defect) { throw exit.error; }
+  }
+}
+
+async function reportStartup<S, E>(state: Startup<S, E>, host: ScopedWorker<null, E>): Future<void> {
+  let exit = await host.awaitExit();
+  if (state.ready.future.isCompleted) { return; }
+  if (exit is Failure<E>) { state.ready.complete(exit); }
+  else if (exit is Defect) { state.ready.complete(exit); }
+  else if (exit is Interrupted) { state.ready.complete(exit); }
+  else { state.ready.complete(new Defect(new Error('application stopped before publication'))); }
+}
+
+/** Build eagerly once, publishing the application or the startup exit. The
+ * owner closes it even if the starter never receives its published handle.
+ */
+export async function startIn<S, E, R>(owner: Scope, layer: Layer<S, E, R>, env: R,
+    cancelledReleases: GrowableArray<Error>): Future<Exit<Application<S>, E>> {
+  let state = new Startup<S, E>();
+  let serve = (scope: Scope): Effect<null, E, S> => async (services: S): Future<Result<null, E>> => {
+    let app = new Application<S>.[application](services, scope, currentScope(), state.stop, () => state.closed());
+    state.ready.complete(new Success<Application<S>>(app));
+    await state.stop.future;
+    return (true, null);
+  };
+  let graph = runInBuildScope<null, S, E, R>(layer, serve, cancelledReleases);
+  let launched = await forkIn<null, E, R>(owner, graph)(env);
+  if (let (true, host) = launched) {
+    state.host = host;
+    // Startup failures are only published after partial-build teardown.
+    // Stop this observer after publication; it never owns the graph host.
+    let watcher = new TaskGroup();
+    watcher.spawn(() => reportStartup<S, E>(state, host));
+    try { return await state.ready.future; } finally { watcher.cancel(); }
+  }
+  throw new Error('unreachable application startup');
 }

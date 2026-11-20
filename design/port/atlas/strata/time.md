@@ -56,15 +56,15 @@ Effna: Partial/adapted. Count cap and spacing with a manual clock; no general st
 
 ## effna-time-retry
 
-**Drive retry, repeat and fallback plans from outcomes.**
+**Drive retry on failure and repeat on success.**
 
-4.1.4 operation boundary: [Effect](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts), [Schedule](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Schedule.ts), [ExecutionPlan](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/ExecutionPlan.ts).
+4.1.4 operation boundary: [Effect](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts), [Schedule](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Schedule.ts).
 
-Upstream witness: [Effect.test.ts](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Effect.test.ts).
+Upstream witness: [Effect.test.ts — does not retry typed failures accompanied by finalizer defects](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Effect.test.ts#L1895).
 
 Effna: Partial/adapted. Fresh attempts after typed failure and teardown between scoped attempts; not provider plans. Evidence: [test/retry_test.zena](https://github.com/rektide/effna/blob/9db1d51a7e7be75519a1dbfa5af8950fd2392584/test/retry_test.zena), [test/scoped-retry_test.zena](https://github.com/rektide/effna/blob/9db1d51a7e7be75519a1dbfa5af8950fd2392584/test/scoped-retry_test.zena).
 
-**Acceptance:** Retry a typed transient failure twice under a capped plan, then switch provider; a defect must not consume ordinary retry attempts. Repeat runs on success instead.
+**Acceptance:** Retry a typed transient failure under recurs(2): exactly three attempts including the first and the last failure survives. A failure accompanied by a finalizer defect must not consume ordinary retries. Repeat runs on success instead.
 
 ## effna-time-deadline
 

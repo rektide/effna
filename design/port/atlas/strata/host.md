@@ -101,3 +101,27 @@ Upstream witness: [workers/Worker.test.ts](https://github.com/Effect-TS/effect/b
 Effna: Absent as a public Effna capability at 9db1d51a (package manifest and src/ audit).
 
 **Acceptance:** Issue simultaneous requests to one worker, reply in reverse, and verify correct recipients. Terminate the worker with a request outstanding; it must settle.
+
+## effna-host-resolver
+
+**Resolve normalized host endpoints through injectable network services.**
+
+4.1.4 operation boundary: [net/AddressResolver](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/net/AddressResolver.ts), [net/Dns](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/net/Dns.ts), [net/Host](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/net/Host.ts).
+
+Upstream witness: [net/AddressResolver.test.ts — reports invalid string endpoints as NetAddressError](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/net/AddressResolver.test.ts#L40).
+
+Effna: Absent as a public Effna capability at 9db1d51a (package manifest and src/ audit).
+
+**Acceptance:** Give a resolver a hostname and port and preserve the port across resolution. An invalid string endpoint must report NetAddressError rather than trigger lookup.
+
+## effna-host-keepalive
+
+**Keep a main process alive for unfinished Effect work.**
+
+4.1.4 operation boundary: [Runtime](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Runtime.ts).
+
+Upstream witness: [EffectKeepAlive.test.ts — makeRunMain keeps process alive until completion](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/EffectKeepAlive.test.ts#L4).
+
+Effna: Absent as a public Effna capability at 9db1d51a (package manifest and src/ audit).
+
+**Acceptance:** Run a main whose only remaining work is asynchronous, then complete it and require teardown. Where host timers are unavailable, initialization must not itself crash the program.

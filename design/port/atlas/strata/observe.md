@@ -125,3 +125,27 @@ Upstream witness: [observability/PrometheusMetrics.test.ts](https://github.com/E
 Effna: Absent as a public Effna capability at 9db1d51a (package manifest and src/ audit).
 
 **Acceptance:** Record a counter under two distinct labels including a quote; scrape and parse the output, verifying escaped labels and independent samples.
+
+## effna-observe-metric-export
+
+**Maintain per-series checkpoints across delta metric exports.**
+
+4.1.4 operation boundary: [observability/OtlpMetrics](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/observability/OtlpMetrics.ts).
+
+Upstream witness: [observability/OtlpMetrics.test.ts — retains delta checkpoints after a failed export](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/observability/OtlpMetrics.test.ts#L8).
+
+Effna: Absent as a public Effna capability at 9db1d51a (package manifest and src/ audit).
+
+**Acceptance:** Fail the transport for one batch, add more samples, then export successfully. Its delta must still include unacknowledged measurements; reverse completion order must not regress the checkpoint.
+
+## effna-observe-log-export
+
+**Encode log records with event time and propagated span context.**
+
+4.1.4 operation boundary: [observability/OtlpLogger](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/observability/OtlpLogger.ts).
+
+Upstream witness: [observability/OtlpLogger.test.ts — keeps event time separate from observed time](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/observability/OtlpLogger.test.ts#L70).
+
+Effna: Absent as a public Effna capability at 9db1d51a (package manifest and src/ audit).
+
+**Acceptance:** Emit a log under nested spans at one time and batch it later. Check event time separately from observation time, and correlate it to the nearest propagating span.

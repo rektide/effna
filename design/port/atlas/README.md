@@ -13,7 +13,7 @@ sources:
 
 # What would it take to reimplement Effect?
 
-**29 epics and 186 behavior tickets.** To follow a user operation to its owner, use the [guide crosswalk](guide.md). To look up an import or see why a package is excluded, use the [coverage ledger](coverage.md). For the interpreter, start with [a single fiber's path from construction to exit](audit.md#one-run-through-the-kernel).
+**29 epics and 196 behavior tickets.** To follow a user operation to its owner, use the [guide crosswalk](guide.md). To look up an import or see why a package is excluded, use the [coverage ledger](coverage.md). For the interpreter, start with [a single fiber's path from construction to exit](audit.md#one-run-through-the-kernel).
 
 Each link below opens an epic and its children. The Beads epic ID is `effna-` plus the link label; each child heading is its complete Beads ID. For example, `bd children effna-scope` lists the lifetime contracts and `bd show effna-scope-acquire` opens the acquisition race case.
 

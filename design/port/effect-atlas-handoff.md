@@ -7,11 +7,14 @@ status: ready
 generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-19 }
 sources:
   - { resource: "opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0", title: User redirects planning from application milestones to a comprehensive two-pass Effect decomposition }
+  - { resource: "opencode://ses_e08bcc178ffedVnH9dAJj9hwEj", title: Linked the delivered pass-one atlas and dependency investigation brief }
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/LLMS.md", title: Verified upstream agent guide and its topical headings at the current Effna pin }
   - { resource: /design/port/luffect0.gpt61t.md, title: Historical Luffect foundation sequence and evidence of upstream drift }
 ---
 
 # Fresh-session prompt: What is Effect, and what would it take to reimplement it?
+
+**Pass-one result:** [Effect 4.1.4 architecture and Beads tree](atlas/README.md), [coverage ledger](atlas/coverage.md), and [pass-two investigation brief](atlas/pass-two.md). The commission below records the scope against which to review them.
 
 Work in `~/src/effna`. Your mission is to produce a source-grounded architectural outline of **Effect itself**, expressed as real epics and tickets for a Zena reimplementation. A reader should be able to walk the epic tree to learn what Effect is, drill into a ticket to see what must be built, and find the upstream evidence that explains why. The project needs this map before it can responsibly choose a build order. You own **pass one: identify the work**. Pass two will use subagents to determine dependencies between those tickets.
 

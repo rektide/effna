@@ -77,3 +77,15 @@ Upstream witness: [TxReentrantLock.test.ts](https://github.com/Effect-TS/effect/
 Effna: Absent as a public Effna capability at 9db1d51a (package manifest and src/ audit).
 
 **Acceptance:** Take the write lock twice on the same fiber; a competing writer cannot enter after only one release. Interrupted waiters must leave counts unchanged.
+
+## effna-stm-tx-queue
+
+**Retry bounded offers without consuming a one-shot input twice.**
+
+4.1.4 operation boundary: [TxQueue](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/TxQueue.ts).
+
+Upstream witness: [TxQueue.test.ts — offerAll preserves a one-shot iterable across retries and runs](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/TxQueue.test.ts#L253).
+
+Effna: Absent as a public Effna capability at 9db1d51a (package manifest and src/ audit).
+
+**Acceptance:** Offer a one-shot iterable to a bounded queue inside a transaction, force a retry, then release capacity. Each input appears once and in order; an aborted attempt publishes nothing.

@@ -1,5 +1,5 @@
 // Pure outcome algebra for the interpreted program, not the callable exports.
-import {equals, Result} from 'zena:core';
+import {Result} from 'zena:core';
 
 symbol create;
 symbol key;
@@ -12,7 +12,9 @@ final class TypedSlot<T> extends Slot {
   value: T;
   new(this.value) : super();
   same(other: Slot): boolean {
-    return other is TypedSlot<T> && equals<T>(this.value, other.value);
+    // The generic == operator also specializes for never. Preview's
+    // equals<never> intrinsic fails during lowering even on dead paths.
+    return other is TypedSlot<T> && this.value == other.value;
   }
 }
 
@@ -128,7 +130,24 @@ export function eraseFailures<E>(cause: Cause<E>): Cause<Payload> {
   return new Cause<Payload>.[create](reasons);
 }
 
-// In preview.1 equals<T> compares primitives and String by value, ordinary
+/** Decode a kernel-transport cause without comparing or repacking its keys.
+ * In particular there is nothing to construct for a defect in Cause<never>.
+ * The only decoder is a checked read at the source's original type. */
+export function readFailures<E>(cause: Cause<Payload>): Cause<E> {
+  let reasons = new GrowableArray<Reason<E>>();
+  for (var i = 0; i < cause.length; i += 1) {
+    let reason = cause.reason(i);
+    if (reason is Fail<Payload>) {
+      let original = reason.error;
+      if (let (true, value) = original.read<E>()) {
+        reasons.push(new Fail<E>.[create](value, original));
+      } else { throw new Error('kernel: failure reached the wrong decoder'); }
+    } else { reasons.push(reason); }
+  }
+  return new Cause<E>.[create](reasons);
+}
+
+// In preview.1 == compares primitives and String by value, ordinary
 // classes (including native Error) by identity, and classes with a custom
 // operator by that operator. Use only total, pure equality operators here.
 // This is not Effect/JS's general deep equality across types and containers.
@@ -171,6 +190,17 @@ export function appendInterrupt<E>(cause: Cause<E>, interrupt: Interrupt): Cause
     reasons.push(reason);
   }
   reasons.push(interrupt);
+  return new Cause<E>.[create](reasons);
+}
+
+/** Cut typed reasons when an active interrupt skips a recovery boundary. */
+export function dropFails<E>(cause: Cause<E>): Cause<E> {
+  let reasons = new GrowableArray<Reason<E>>();
+  for (var i = 0; i < cause.length; i += 1) {
+    let reason = cause.reason(i);
+    if (!(reason is Fail<E>)) { reasons.push(reason); }
+  }
+  if (reasons.length == cause.length) { return cause; }
   return new Cause<E>.[create](reasons);
 }
 

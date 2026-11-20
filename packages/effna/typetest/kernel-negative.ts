@@ -47,6 +47,23 @@ for (const wrong of ['String, String, null', 'i32, i32, null', 'i32, String, Str
 }
 console.log('negative: preview rejects mismatched Effect A, E and R');
 
+await writeFile(join(dir, 'wrong-outcome.zena'), `import {Cause, Payload, causeOf, failReason} from './src/internal/outcome.zena';
+export function main(): void {
+  let cause = causeOf<i32>(failReason<i32>(42));
+  let wrong: Cause<String> = cause;
+  let raw = new Cause<i32>();
+  let rawPayload = new Payload();
+  let reason = failReason<i32>(24);
+  reason.error = 42;
+}
+`);
+const outcomeTypes = await rejected(['run', 'wrong-outcome.zena']);
+assert.ok(outcomeTypes.includes("'Cause<i32>' is not assignable to 'Cause<String>'"), outcomeTypes);
+// The constructor diagnostic occurs once for Cause and once for Payload.
+assert.equal(outcomeTypes.split('\n').filter((line) => /constructor/i.test(line) && line.includes('Error:')).length, 2, outcomeTypes);
+assert.ok(/read.?only|immutable/i.test(outcomeTypes), outcomeTypes);
+console.log('negative: typed immutable outcomes cannot be forged from raw storage');
+
 // Simulate a throw escaping its combining frame, without touching returned Die.
 const correct = 'try { this.node = frame.release(outcome); }\n      catch (error) { this.node = defect<Error>(error); }';
 assert.ok(kernel.includes(correct), 'mutation no longer identifies the construction boundary');

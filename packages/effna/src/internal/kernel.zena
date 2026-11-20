@@ -2,7 +2,7 @@
 import {Completer, TaskGroup, checkCancellation, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
 import {Cause, Die, Exit, Fail, Failure, Interrupt, Payload, Success, appendInterrupt, causeOf, combine,
-  dieReason, electDefects, eraseFailures, failReason, mapFail} from './outcome.zena';
+  dieReason, dropFails, electDefects, eraseFailures, failReason, mapFail, readFailures} from './outcome.zena';
 
 symbol create;
 symbol raw;
@@ -46,7 +46,7 @@ function unpackError<E>(error: Payload): E {
 
 function decode<A, E>(outcome: Outcome): Exit<A, E> {
   if (outcome is Succeed) { return new Success<A>(unpack<A>(outcome.value)); }
-  return new Failure<E>(mapFail<Payload, E>(outcome.cause, (error: Payload): E => unpackError<E>(error)));
+  return new Failure<E>(readFailures<E>(outcome.cause));
 }
 
 final class Sync extends Node {
@@ -65,10 +65,10 @@ final class Bind extends Node {
   new(this.source, this.next) : super();
 }
 
-final class Fold extends Node {
+final class ContinueCause extends Node {
   source: Node;
   success: (value: anyref) => Node;
-  failed: (error: Payload) => Node;
+  failed: (cause: Cause<Payload>) => Node;
   new(this.source, this.success, this.failed) : super();
 }
 
@@ -99,7 +99,7 @@ final class RestoreExit {
   new(this.body, this.mask);
 }
 
-type Frame = Bind | Fold | OnExit | RestoreExit;
+type Frame = Bind | ContinueCause | OnExit | RestoreExit;
 
 /** Constructible only by this module; A, E and R are the types at its boundary. */
 export final class Effect<A, E, R> {
@@ -136,11 +136,78 @@ export function flatMap<A, B, E, R>(p: Effect<A, E, R>, next: (value: A) => Effe
   return new Effect<B, E, R>.[create](new Bind(p.[raw](), (value: anyref): Node => next(unpack<A>(value)).[raw]()));
 }
 
+export function map<A, B, E, R>(p: Effect<A, E, R>, transform: (value: A) => B): Effect<B, E, R> {
+  return flatMap<A, B, E, R>(p, (value: A): Effect<B, E, R> => succeed<B, E, R>(transform(value)));
+}
+
+// This is a single cause-continuation instruction. The typed constructor for
+// each operation decides what to decode and what to pass through untouched.
+function continueCause<A, B, E, F, R>(p: Effect<A, E, R>,
+    success: (value: anyref) => Node, failed: (cause: Cause<Payload>) => Node): Effect<B, F, R> {
+  return new Effect<B, F, R>.[create](new ContinueCause(p.[raw](), success, failed));
+}
+
+export function foldCause<A, B, E, F, R>(p: Effect<A, E, R>,
+    success: (value: A) => Effect<B, F, R>, failed: (cause: Cause<E>) => Effect<B, F, R>): Effect<B, F, R> {
+  return continueCause<A, B, E, F, R>(p,
+    (value: anyref): Node => success(unpack<A>(value)).[raw](),
+    (cause: Cause<Payload>): Node => failed(readFailures<E>(cause)).[raw]());
+}
+
+function recoverTyped<E>(cause: Cause<Payload>, recover: (error: E) => Node?): Node {
+  var first: Fail<Payload>? = null;
+  for (var i = 0; i < cause.length; i += 1) {
+    let reason = cause.reason(i);
+    if (reason is Die) { return new FailCause(electDefects<Payload>(cause)); }
+    if (first == null && reason is Fail<Payload>) { first = reason; }
+  }
+  let found = first;
+  if (found != null) {
+    let resumed = recover(unpackError<E>(found.error));
+    if (resumed != null) { return resumed; }
+  }
+  return new FailCause(cause);
+}
+
 export function fold<A, B, E, R>(p: Effect<A, E, R>,
     success: (value: A) => Effect<B, E, R>, failed: (error: E) => Effect<B, E, R>): Effect<B, E, R> {
-  return new Effect<B, E, R>.[create](new Fold(p.[raw](),
+  return continueCause<A, B, E, E, R>(p,
     (value: anyref): Node => success(unpack<A>(value)).[raw](),
-    (error: Payload): Node => failed(unpackError<E>(error)).[raw]()));
+    (cause: Cause<Payload>): Node => recoverTyped<E>(cause, (error: E): Node? => failed(error).[raw]()));
+}
+
+export function catchIf<A, E, R>(p: Effect<A, E, R>,
+    predicate: (error: E) => boolean, recover: (error: E) => Effect<A, E, R>): Effect<A, E, R> {
+  return continueCause<A, A, E, E, R>(p,
+    (value: anyref): Node => new Succeed(value),
+    (cause: Cause<Payload>): Node => recoverTyped<E>(cause, (error: E): Node? =>
+      if (predicate(error)) recover(error).[raw]() else null));
+}
+
+export function mapError<A, E, F, R>(p: Effect<A, E, R>, transform: (error: E) => F): Effect<A, F, R> {
+  return continueCause<A, A, E, F, R>(p,
+    (value: anyref): Node => new Succeed(value),
+    (cause: Cause<Payload>): Node => new FailCause(eraseFailures<F>(
+      mapFail<Payload, F>(cause, (error: Payload): F => transform(unpackError<E>(error)))));
+}
+
+/** Inject both branches into the same declared error type, including when
+ * preview cannot form a union (for example i32 and a reference type). */
+export function flatMapWiden<A, B, E, F, G, R>(p: Effect<A, E, R>, next: (value: A) => Effect<B, F, R>,
+    injectSource: (error: E) => G, injectNext: (error: F) => G): Effect<B, G, R> {
+  return flatMap<A, B, G, R>(mapError<A, E, G, R>(p, injectSource),
+    (value: A): Effect<B, G, R> => mapError<B, F, G, R>(next(value), injectNext));
+}
+
+export function exit<A, E, R>(p: Effect<A, E, R>): Effect<Exit<A, E>, never, R> {
+  return foldCause<A, Exit<A, E>, E, never, R>(p,
+    (value: A): Effect<Exit<A, E>, never, R> => succeed<Exit<A, E>, never, R>(new Success<A>(value)),
+    (cause: Cause<E>): Effect<Exit<A, E>, never, R> => succeed<Exit<A, E>, never, R>(new Failure<E>(cause)));
+}
+
+export function fromExit<A, E, R>(outcome: Exit<A, E>): Effect<A, E, R> {
+  if (outcome is Success<A>) { return succeed<A, E, R>(outcome.value); }
+  return failCause<A, E, R>(outcome.cause);
 }
 
 export function onExit<A, E, R>(p: Effect<A, E, R>, release: (exit: Exit<A, E>) => Effect<null, E, R>): Effect<A, E, R> {
@@ -300,7 +367,7 @@ final class Run {
     } else if (node is Bind) {
       this.frames.push(node);
       this.node = node.source;
-    } else if (node is Fold) {
+    } else if (node is ContinueCause) {
       this.frames.push(node);
       this.node = node.source;
     } else if (node is OnExit) {
@@ -328,13 +395,17 @@ final class Run {
         try { this.node = frame.next(outcome.value); }
         catch (error) { this.node = defect<Error>(error); }
       }
-    } else if (frame is Fold) {
+    } else if (frame is ContinueCause) {
       try {
         if (outcome is Succeed) {
           this.node = frame.success(outcome.value);
-        } else if (outcome.cause.length == 1) {
-          let reason = outcome.cause.reason(0);
-          if (reason is Fail<Payload>) { this.node = frame.failed(reason.error); }
+        } else if (this.#requested && this.mask == 0) {
+          // A requested interrupt is fiber state; a recorded Interrupt in a
+          // Cause is just data. Bypassing a handler that could change E also
+          // abandons the source's typed failures, before any outer decoder.
+          this.node = new FailCause(dropFails<Payload>(outcome.cause));
+        } else {
+          this.node = frame.failed(outcome.cause);
         }
       } catch (error) { this.node = defect<Error>(error); }
     } else if (frame is OnExit) {

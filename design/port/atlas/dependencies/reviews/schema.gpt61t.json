@@ -1,0 +1,62 @@
+{
+  "effna-schema-shape": {
+    "trace": "Struct and Union create ASTs from member schemas; suspend stores a thunk rather than expanding the recursive definition. Object traversal sends a missing sentinel to the field parser and stepProperty accepts it only for an optional type. Union candidate parsing tries members and fails with AnyOf when none matches; literal discriminator validation rejects a wrong tag. Preserve lazy recursive construction and the missing-versus-present distinction; this does not promise termination on cyclic input values.",
+    "evidence": ["packages/effect/src/Schema.ts#L3608-L3610", "packages/effect/src/Schema.ts#L5032-L5037", "packages/effect/src/Schema.ts#L5232-L5234", "packages/effect/src/SchemaAST.ts#L3247-L3285", "packages/effect/src/SchemaAST.ts#L3911-L3939"],
+    "requires": {"effna-schema-parse": "The acceptance validates the recursive union: object and union parsers interpret its descriptions and reject the discriminator."},
+    "boundary": "The structural AST and lazy thunk can be built without the public parser; validation is the specific cross-capability requirement. Cycle detection for cyclic runtime inputs is not demonstrated."
+  },
+  "effna-schema-parse": {
+    "trace": "decodeUnknownEffect resolves a parser for the AST and carries parse options; sync decoding wraps that operation or uses its compiler adapter. Arrays and objects wrap child failures in Pointer nodes. In all-errors mode wrapPropertyKeyIssue accumulates them in a Composite; otherwise it returns a failure immediately. Successful children do not create issue nodes. Preserve nesting and the first/all control flow, including asynchronous child effects.",
+    "evidence": ["packages/effect/src/SchemaParser.ts#L270-L281", "packages/effect/src/SchemaParser.ts#L566-L574", "packages/effect/src/SchemaAST.ts#L2535-L2548", "packages/effect/src/SchemaAST.ts#L2576-L2612", "packages/effect/src/SchemaAST.ts#L3247-L3258"],
+    "requires": {},
+    "boundary": "Pointer and Composite are the smaller structured issue representation, not necessarily the formatting capability effna-schema-issues. Concurrent parsing is separately selectable; the acceptance does not require a general concurrency subsystem."
+  },
+  "effna-schema-transform": {
+    "trace": "decodeTo links the source and target AST with distinct decode and encode getters; encoding flips the AST so the reverse getter runs and its failure is returned. withDecodingDefaultKey builds an optional encoded input, then uses withDefault; present invalid inputs are still validated rather than caught as defaults. Preserve direction, absence, and getter failures rather than treating a decode as an involution.",
+    "evidence": ["packages/effect/src/Schema.ts#L5730-L5756", "packages/effect/src/Schema.ts#L6079-L6089", "packages/effect/src/SchemaGetter.ts#L883-L889", "packages/effect/src/SchemaParser.ts#L923-L929"],
+    "requires": {"effna-schema-parse": "The round trip and reverse failure require directional execution of the linked AST; decoding and encoding invoke its parser."},
+    "boundary": "Key-level default is absence-only because optionalKey rejects present undefined for a non-undefined schema before the getter. The separate withDecodingDefault accepts absent or undefined; withDefault itself filters undefined."
+  },
+  "effna-schema-refine": {
+    "trace": "Schema.check attaches checks without changing the schema type. collectIssues runs each filter, wraps failures with filter metadata, and stops on first-error or an aborted filter even in all-errors mode. Effectful validation is a separate decoding transformation: SchemaGetter.checkEffect runs a supplied effect at parse time and turns its result into a failure or the unchanged value. Preserve both check ordering and the distinction between synchronous AST filters and effectful getters.",
+    "evidence": ["packages/effect/src/Schema.ts#L5255-L5259", "packages/effect/src/SchemaAST.ts#L5086-L5115", "packages/effect/src/SchemaGetter.ts#L667-L681", "packages/effect/src/Schema.ts#L5738-L5756"],
+    "requires": {"effna-schema-parse": "Comparing all-errors and abort, and executing a service-dependent validation at parse time, requires the parser to run checks and effects with parse options."},
+    "boundary": "Effectful filters in this revision are getters in a transformation, not asynchronous SchemaAST.Filter.run. effna-schema-transform is a partial implementation relationship, not a separate mandatory complete bidirectional/defaults acceptance."
+  },
+  "effna-schema-model": {
+    "trace": "Model configures variants with select as default. GeneratedByDb constructs a field only for select and json. VariantSchema.extract walks shared fields, recursively extracts nested variants, omits a field lacking that variant, and builds a Struct; class construction exposes each extracted variant. Thus select retains the required schema while insert omits the database-generated field. Preserve omission, not merely optionality.",
+    "evidence": ["packages/effect/src/schema/Model.ts#L30-L40", "packages/effect/src/schema/Model.ts#L247-L253", "packages/effect/src/schema/VariantSchema.ts#L243-L277", "packages/effect/src/schema/VariantSchema.ts#L538-L560"],
+    "requires": {"effna-schema-parse": "Rejecting a select input missing a required generated field requires parsing the extracted select Struct."},
+    "boundary": "Struct construction is the smaller common structural substrate (effna-schema-shape); recursive tagged unions and annotations in its full acceptance are not required for this model case."
+  },
+  "effna-schema-derive": {
+    "trace": "Arbitrary.schema delegates to the schema compiler; the runner compiles generation and the compiler applies AST filters to generated samples. The Standard Schema adapter invokes decodeUnknownEffect with all errors by default, formats failures, and supports either an immediate result or a Promise. The issue formatter accumulates Pointer segments into property paths. Preserve constraints during generation and do not drop path segments in adapter conversion.",
+    "evidence": ["packages/effect/src/Arbitrary.ts#L478-L483", "packages/effect/src/internal/arbitrary/runner.ts#L229-L240", "packages/effect/src/internal/arbitrary/schema.ts#L188-L204", "packages/effect/src/internal/schema/standardSchema.ts#L22-L56", "packages/effect/src/SchemaIssue.ts#L1341-L1364"],
+    "requires": {"effna-schema-parse": "The standard adapter validates its input by invoking the schema parser; validation of generated samples likewise needs a validator."},
+    "boundary": "Generator compilation and synchronous filter execution are smaller mechanisms than the whole effna-schema-refine acceptance, which also requires service-dependent effects. Derivation is unstable and may throw for unsupported or unproductive recursive schemas."
+  },
+  "effna-schema-represent": {
+    "trace": "Representation conversion first visits ASTs, allocates identifiers or recursive fallback references, and marks a definition emitted before descending into it. Reviving references creates a slot before resolving its body and returns its wrapper on recursive re-entry. JSON Schema compilation likewise registers definition dependencies before descending and emits $ref for Reference nodes. Preserve shared reference identity and lazy slots through serialization and revival.",
+    "evidence": ["packages/effect/src/internal/schema/toRepresentation.ts#L46-L78", "packages/effect/src/internal/schema/toRepresentation.ts#L196-L210", "packages/effect/src/internal/schema/fromRepresentation.ts#L56-L89", "packages/effect/src/internal/schema/toJsonSchemaDocument.ts#L265-L272", "packages/effect/src/internal/schema/toJsonSchemaDocument.ts#L289-L296", "packages/effect/src/internal/schema/toJsonSchemaDocument.ts#L384-L391"],
+    "requires": {"effna-schema-parse": "The acceptance requires validating the rebuilt recursive schema, which uses the ordinary schema parser."},
+    "boundary": "Recursive product descriptions and references overlap effna-schema-shape, but its tagged union and optional-field acceptance is not a prerequisite. Custom declaration and filter revival may need registered revivers; portability is not guaranteed for arbitrary executable behavior."
+  },
+  "effna-schema-compile": {
+    "trace": "JIT enable installs an AST-specific compiler; it declines unsupported ASTs or environments without dynamic functions. The compiler registry resolves an absent compiled decodeEffect to Interpreter.compile, and fast decoding sends invalid results to the detailed parser with the same options. Object interpretation explicitly checks onExcessProperty and wraps unknown keys. Preserve option semantics in generated code and fallback, and do not retry arbitrary runtime exceptions as validation failures.",
+    "evidence": ["packages/effect/src/schema/SchemaJITCompiler.ts#L21-L50", "packages/effect/src/schema/SchemaJITCompiler.ts#L71-L92", "packages/effect/src/internal/schema/compilerRegistry.ts#L125-L136", "packages/effect/src/internal/schema/compilerRegistry.ts#L155-L167", "packages/effect/src/SchemaAST.ts#L3028-L3065"],
+    "requires": {"effna-schema-parse": "The interpreter is the semantic comparator and runtime fallback when compilation or fast decoding is unavailable."},
+    "boundary": "The fallback path alone does not prove compiled code honors excess-property options; parity needs targeted compiled tests. Compilation itself is optional for a correct interpreter."
+  },
+  "effna-schema-canonical": {
+    "trace": "toCodecJson derives a new AST recursively, including object fields. Its BigInt case selects the string-tree encoding; BigInt.toCodecStringTree links a checked bigint string with bigintFromString. Directional encode produces JSON-compatible strings and decoding restores bigint. Preserve encoded versus decoded type and recursively derive the field, not just the outer object.",
+    "evidence": ["packages/effect/src/Schema.ts#L18330-L18332", "packages/effect/src/internal/schema/toCodec.ts#L12-L17", "packages/effect/src/internal/schema/toCodec.ts#L78-L104", "packages/effect/src/SchemaAST.ts#L2228-L2248", "packages/effect/src/SchemaAST.ts#L5030-L5037"],
+    "requires": {"effna-schema-parse": "The derived codec must execute encoding and decoding to round-trip the bigint field."},
+    "boundary": "The string transformation is a smaller piece related to effna-schema-transform, not its full missing-key defaults acceptance. A JSON-compatible value is not serialized JSON text until a JSON serializer is applied."
+  },
+  "effna-schema-issues": {
+    "trace": "Array and object child failures are nested under Pointer and Composite nodes. makeFormatterStandardSchemaV1 traverses them, concatenating path arrays and flattening at formatting time; makeFormatterDefault traverses the same tree and renders a path string for each leaf. Keep the structured tree until formatting so either projection retains the same nested location.",
+    "evidence": ["packages/effect/src/SchemaAST.ts#L2535-L2543", "packages/effect/src/SchemaAST.ts#L2576-L2612", "packages/effect/src/SchemaAST.ts#L3247-L3254", "packages/effect/src/SchemaIssue.ts#L1303-L1309", "packages/effect/src/SchemaIssue.ts#L1341-L1364", "packages/effect/src/SchemaIssue.ts#L1429-L1458"],
+    "requires": {"effna-schema-parse": "Forcing the nested array/struct failure requires parsing and collecting nested Pointer and Composite issues."},
+    "boundary": "Acceptance asks for a tree-formatted output, but the pinned default formatter renders newline-separated leaf messages with paths, not an explicit visual tree. The internal issue value is a tree; a separate tree renderer would be additional work rather than claimed upstream behavior."
+  }
+}

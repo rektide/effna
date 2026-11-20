@@ -206,8 +206,10 @@ export function exit<A, E, R>(p: Effect<A, E, R>): Effect<Exit<A, E>, never, R> 
 }
 
 export function fromExit<A, E, R>(outcome: Exit<A, E>): Effect<A, E, R> {
-  if (outcome is Success<A>) { return succeed<A, E, R>(outcome.value); }
-  return failCause<A, E, R>(outcome.cause);
+  // Preview.1 does not lower the generic sibling-constructor calls here
+  // in standalone builds; construct the identical terminal nodes directly.
+  if (outcome is Success<A>) { return new Effect<A, E, R>.[create](new Succeed(pack<A>(outcome.value))); }
+  return new Effect<A, E, R>.[create](new FailCause(eraseFailures<E>(outcome.cause)));
 }
 
 export function onExit<A, E, R>(p: Effect<A, E, R>, release: (exit: Exit<A, E>) => Effect<null, E, R>): Effect<A, E, R> {

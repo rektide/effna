@@ -4,6 +4,7 @@ import {Effect, Fiber, SyncExit, catchIf, exit, fail, failCause, flatMap, flatMa
   fromExit, map, mapError, onExit, runSyncAttempt, succeed, suspend, sync} from '../src/internal/kernel.zena';
 import {Cause, Die, Exit, Fail, Failure, Interrupt, Reason, Success, causeFromReasons, dieReason,
   failReason, payload} from '../src/internal/outcome.zena';
+import {runFutureExit} from '../src/internal/run-future.zena';
 
 function check(ok: boolean, message: String): void {
   if (!ok) { console.log('FAIL ' + message); throw new Error(message); }
@@ -155,10 +156,10 @@ async function captureReplay(): Future<void> {
   let open = sync<i32, Missing, null>((_: null): i32 => { acquisitions += 1; return 42; });
   let body = flatMap<i32, String, Missing, null>(open, (_: i32): Effect<String, Missing, null> => fail<String, Missing, null>(domain));
   let guarded = onExit(body, (_: Exit<String, Missing>): Effect<null, Missing, null> => { releases += 1; throw broken; });
-  let captured = await runInline(exit(guarded));
+  let captured: Exit<Exit<String, Missing>, never> = await runFutureExit(exit(guarded), null);
   if (!(captured is Success<Exit<String, Missing>>)) { throw new Error('program failed instead of returning Exit'); }
   let stored = captured.value;
-  let replayed = await runInline(fromExit<String, Missing, null>(stored));
+  let replayed = await runFutureExit(fromExit<String, Missing, null>(stored), null);
   if (!(stored is Failure<Missing>) || !(replayed is Failure<Missing>)) { throw new Error('capture or replay lost failure'); }
   let first = stored.cause.reason(0);
   let second = stored.cause.reason(1);

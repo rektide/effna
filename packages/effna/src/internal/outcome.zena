@@ -3,6 +3,7 @@ import {Result} from 'zena:core';
 
 symbol create;
 symbol key;
+symbol storage;
 
 class Slot {
   same(other: Slot): boolean { return this === other; }
@@ -31,6 +32,8 @@ export final class Payload {
     return (false, null);
   }
 
+  [storage](): Slot { return this.#slot; }
+
   same(other: Payload): boolean { return this === other || this.#slot.same(other.#slot); }
 }
 
@@ -49,13 +52,33 @@ export final class Failure<E> {
 export type Exit<A, E> = Success<A> | Failure<E>;
 
 export final class Fail<E> {
-  error: E;
-  #original: Payload;
-  new [create](error: E, original: Payload) : error = error, #original = original;
-  [key](): Payload { return this.#original; }
+  // In standalone builds preview generates an unused default constructor
+  // for Fail<never> despite the symbol-private constructor. Give that
+  // generated path defaultable storage; only [create] is callable in Zena.
+  #boxed: Payload?;
+  #original: Payload?;
+  new [create](boxed: Payload, original: Payload) : #boxed = boxed, #original = original;
+
+  // Keep E out of the physical layout: Fail<never> is uninhabitable but the
+  // compiler still generates it when a Future returns an Exit<A, never>.
+  error: E { get {
+    let boxed = this.#boxed;
+    if (boxed != null) {
+      if (let (true, value) = boxed.read<E>()) { return value; }
+    }
+    throw new Error('outcome: failure reached the wrong decoder');
+  } }
+  [key](): Payload {
+    let original = this.#original;
+    if (original != null) { return original; }
+    throw new Error('outcome: missing failure payload');
+  }
 }
 
-export function failReason<E>(error: E): Fail<E> { return new Fail<E>.[create](error, payload<E>(error)); }
+export function failReason<E>(error: E): Fail<E> {
+  let boxed = payload<E>(error);
+  return new Fail<E>.[create](boxed, boxed);
+}
 
 export final class Die {
   defect: Payload;
@@ -85,11 +108,18 @@ export type Reason<E> = Fail<E> | Die | Interrupt;
 
 /** The ordered reason sequence is immutable; user payloads are not cloned. */
 export final class Cause<E> {
-  #reasons: GrowableArray<Reason<E>>;
+  // Defaultable for the same backend reason as Fail<never> above.
+  #reasons: GrowableArray<Reason<E>>?;
   new [create](owned: GrowableArray<Reason<E>>) : #reasons = owned;
 
-  length: i32 { get { return this.#reasons.length; } }
-  reason(index: i32): Reason<E> { return this.#reasons[index]; }
+  #sequence(): GrowableArray<Reason<E>> {
+    let reasons = this.#reasons;
+    if (reasons != null) { return reasons; }
+    throw new Error('outcome: missing cause sequence');
+  }
+
+  length: i32 { get { return this.#sequence().length; } }
+  reason(index: i32): Reason<E> { return this.#sequence()[index]; }
 }
 
 export function causeOf<E>(reason: Reason<E>): Cause<E> {
@@ -124,7 +154,7 @@ export function eraseFailures<E>(cause: Cause<E>): Cause<Payload> {
     let reason = cause.reason(i);
     if (reason is Fail<E>) {
       let original = reason.[key]();
-      reasons.push(new Fail<Payload>.[create](original, original));
+      reasons.push(new Fail<Payload>.[create](payload<Payload>(original), original));
     } else { reasons.push(reason); }
   }
   return new Cause<Payload>.[create](reasons);
@@ -139,8 +169,8 @@ export function readFailures<E>(cause: Cause<Payload>): Cause<E> {
     let reason = cause.reason(i);
     if (reason is Fail<Payload>) {
       let original = reason.error;
-      if (let (true, value) = original.read<E>()) {
-        reasons.push(new Fail<E>.[create](value, original));
+      if (original.[storage]() is TypedSlot<E>) {
+        reasons.push(new Fail<E>.[create](original, original));
       } else { throw new Error('kernel: failure reached the wrong decoder'); }
     } else { reasons.push(reason); }
   }

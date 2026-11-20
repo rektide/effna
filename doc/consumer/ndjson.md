@@ -5,7 +5,10 @@ description: A separate package uses Effna to scope real file descriptors and ex
 resource: /doc/consumer/ndjson.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
 sources:
+  - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
+    title: Cancelled the checker during release, traced its real descriptor, and compared the same cut with pinned Effect
   - resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu"
     title: Requalified the isolated checker and the public import boundary after the workspace relocation
   - resource: "opencode://ses_e08c8e396ffeKdME3SnkBPKWuy"
@@ -86,25 +89,20 @@ found both reasons in one `Exit.Failure.cause`: `Die(line failure), Die(release
 fault)` for the typed failure plus release defect, and `Interrupt, Die(release
 fault)` for the cancelled worker. In that first case Effect preserves the body
 payload but **retags it as a defect**; the Effna probe can still distinguish it
-as a typed line rejection. Reproduce using the [pinned Effect checkout](../../conformance/README.md#one-time-setup):
+as a typed line rejection. Run `node conformance/run.ts` for the paired checks;
+the [comparison guide](../../conformance/README.md) explains the expected
+difference between the two runtimes.
 
-```sh
-node --input-type=module <<'JS'
-import * as Effect from './conformance/.deps/effect/packages/effect/src/Effect.ts';
-import * as Fiber from './conformance/.deps/effect/packages/effect/src/Fiber.ts';
-const hold = Effect.acquireRelease(Effect.succeed('file'), () => Effect.die('release fault'));
-const scoped = (body) => Effect.scoped(Effect.flatMap(hold, () => body));
-const typed = await Effect.runPromiseExit(scoped(Effect.fail('line failure')));
-const cancelled = await Effect.runPromise(Effect.gen(function* () {
-  const worker = yield* Effect.forkChild(scoped(Effect.never), {startImmediately: true});
-  yield* Fiber.interrupt(worker);
-  return yield* Fiber.await(worker);
-}));
-for (const result of [typed, cancelled]) {
-  console.log(result.cause.reasons.map((r) => r._tag === 'Die' ? `Die(${r.defect})` : r._tag));
-}
-JS
-```
+**When did shutdown arrive?** There is a third case. Let validation finish
+with the line-2 rejection, then cancel the owner *while the release is parked*,
+before it drops the descriptor and throws. On the preview an independent
+observer still waits for the close. It receives `Defect(ScopeCleanupError)`
+containing the typed rejection and the exact cleanup error. The cancellation
+sink is empty: the body had already settled. At the same cut the pinned Effect
+scope keeps a third reason in its `Exit`: `Die(line failure), Die(release
+fault), Interrupt`. If a CLI needs to report that its operator *requested*
+shutdown, record that request at the controller. Effna's worker exit tells
+whether the body was interrupted, not every request made during teardown.
 
 Keep `Future<Result<A,E>>` for the normal path for now. If the dispatch and file
 consumers both need a uniform supervisor report, test an observation boundary

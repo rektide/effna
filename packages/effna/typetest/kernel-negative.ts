@@ -5,17 +5,21 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 // Use copies so the negative controls never modify the candidate or public code.
-const source = import.meta.dirname;
-const base = resolve(source, '../../../.test-agent/kernel-slice');
+const pkg = resolve(import.meta.dirname, '..');
+const base = resolve(pkg, '../../.test-agent/kernel-slice');
 const zena = process.env.ZENA ?? 'conformance/.deps/zena/zena';
+const exec = zena.includes('/') ? resolve(zena) : zena;
 const run = promisify(execFile);
 await mkdir(base, { recursive: true });
 const dir = await mkdtemp(join(base, 'negative-'));
-await writeFile(join(dir, 'README.md'), 'Generated negative controls for the private kernel. See design/execution/slice/negative.ts.\n');
-await copyFile(join(source, 'async.zena'), join(dir, 'async.zena'));
-const kernel = await readFile(join(source, 'kernel.zena'), 'utf8');
-await writeFile(join(dir, 'kernel.zena'), kernel);
-await writeFile(join(dir, 'wrong.zena'), `import {Effect, succeed} from './kernel.zena';
+await writeFile(join(dir, 'README.md'), 'Generated negative controls. See packages/effna/typetest/kernel-negative.ts.\n');
+await writeFile(join(dir, 'zena-package.json'), '{"name":"kernel-negative"}\n');
+await mkdir(join(dir, 'src/internal'), { recursive: true });
+await mkdir(join(dir, 'test'));
+await copyFile(join(pkg, 'test/kernel-async_test.zena'), join(dir, 'test/kernel-async_test.zena'));
+const kernel = await readFile(join(pkg, 'src/internal/kernel.zena'), 'utf8');
+await writeFile(join(dir, 'src/internal/kernel.zena'), kernel);
+await writeFile(join(dir, 'wrong.zena'), `import {Effect, succeed} from './src/internal/kernel.zena';
 export function main(): void {
   let p = succeed<i32, String, null>(42);
   let wrongA: Effect<String, String, null> = p;
@@ -24,18 +28,18 @@ export function main(): void {
 }
 `);
 
-async function rejected(file: string): Promise<string> {
+async function rejected(args: string[]): Promise<string> {
   try {
-    await run(zena, ['run', join(dir, file)], { encoding: 'utf8', timeout: 30_000 });
+    await run(exec, args, { cwd: dir, encoding: 'utf8', timeout: 30_000 });
   } catch (error) {
     const result = error as { code?: number; stdout?: string; stderr?: string };
     if (result.code !== 1) throw error;
     return (result.stdout ?? '') + (result.stderr ?? '');
   }
-  assert.fail(`negative control ${file} unexpectedly passed`);
+  assert.fail(`negative control ${args.join(' ')} unexpectedly passed`);
 }
 
-const types = await rejected('wrong.zena');
+const types = await rejected(['run', 'wrong.zena']);
 for (const wrong of ['String, String, null', 'i32, i32, null', 'i32, String, String']) {
   assert.ok(types.includes(`'Effect<i32, String, null>' is not assignable to 'Effect<${wrong}>'`), types);
 }
@@ -44,8 +48,8 @@ console.log('negative: preview rejects mismatched Effect A, E and R');
 // Simulate a throw escaping its combining frame, without touching returned Die.
 const correct = 'try { this.node = frame.release(outcome); }\n      catch (error) { this.node = failure(new Die(error)); }';
 assert.ok(kernel.includes(correct), 'mutation no longer identifies the construction boundary');
-await writeFile(join(dir, 'kernel.zena'), kernel.replace(correct, correct.replace('catch (error) {', 'catch (error) { this.frames.pop(); this.mask -= 1;')));
-const broken = await rejected('async.zena');
+await writeFile(join(dir, 'src/internal/kernel.zena'), kernel.replace(correct, correct.replace('catch (error) {', 'catch (error) { this.frames.pop(); this.mask -= 1;')));
+const broken = await rejected(['test', '--single', 'test/kernel-async_test.zena']);
 assert.ok(broken.includes('release:defect; outer:Interrupt,Die(close); observer:Interrupt,Die(close)'), broken);
 assert.ok(broken.includes('FAIL outer lost ordered Interrupt,Die(close)'), broken);
 assert.ok(broken.includes('FAIL observer lost ordered Interrupt,Die(close)'), broken);

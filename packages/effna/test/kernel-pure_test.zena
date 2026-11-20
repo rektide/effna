@@ -1,4 +1,5 @@
-import {Effect, Failure, Success, Fail, Die, succeed, fail, sync, suspend, flatMap, fold, runSyncExit} from './kernel.zena';
+import {suite, test} from 'zena:test';
+import {Effect, Failure, Success, Fail, Die, succeed, fail, sync, suspend, flatMap, fold, runSyncExit} from '../src/internal/kernel.zena';
 
 final class Service {
   label: String;
@@ -21,7 +22,7 @@ function dynamic(n: i32): Effect<i32, String, Service> {
     flatMap<i32, i32, String, Service>(dynamic(n - 1), increment));
 }
 
-export function main(): void {
+function reuseAndDecode(): void {
   let service = new Service('socket');
   var runs = 0;
   let head = sync<i32, String, Service>((_: Service): i32 => { runs += 1; return 41; });
@@ -59,13 +60,19 @@ export function main(): void {
   if (!(died is Failure<String>)) { throw new Error('defect became success'); }
   let diedReason = died.cause.reason(0);
   check(diedReason is Die && diedReason.error == broken && recoveries == 1, 'fold caught a defect as E');
-  console.log('reused i32 -> String -> boolean; typed failure only');
+}
 
+function deepBinds(): void {
+  let service = new Service('socket');
   var chain = succeed<i32, String, Service>(0);
   for (var i = 0; i < 100000; i += 1) { chain = flatMap<i32, i32, String, Service>(chain, increment); }
   let pure = runSyncExit(chain, service);
   let lazy = runSyncExit(dynamic(100000), service);
   check(pure.exit is Success<i32> && (pure.exit as Success<i32>).value == 100000 && pure.nativeWaits == 0, 'pure depth');
   check(lazy.exit is Success<i32> && (lazy.exit as Success<i32>).value == 100000 && lazy.nativeWaits == 0, 'dynamic depth');
-  console.log('100000 pure binds; 100000 dynamic suspended binds; zero native waits');
 }
+
+export let tests = suite('private kernel: pure evaluation', () => {
+  test('reuses a graph with i32 -> String -> boolean frames, folding typed failure only', () => reuseAndDecode());
+  test('100000 prebuilt and dynamic binds each finish with zero native waits', () => deepBinds());
+});

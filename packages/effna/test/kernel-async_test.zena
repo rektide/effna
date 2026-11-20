@@ -1,7 +1,8 @@
 import {Completer, TaskGroup, currentScope, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
 import {AsyncBoundary, Effect, Exit, Fiber, Success, Failure, Interrupt, Die, die, succeed, sync,
-  suspend, flatMap, onExit, fromNative, fork, runSyncExit} from './kernel.zena';
+  suspend, flatMap, onExit, fromNative, fork, runSyncExit} from '../src/internal/kernel.zena';
 
 type P<A> = Effect<A, String, null>;
 type X<A> = Exit<A, String>;
@@ -192,10 +193,10 @@ async function budgetPeer(): Future<void> {
   console.log('budget=8: peer ran before a pure fiber finished');
 }
 
-export async function main(): Future<void> {
-  await nativeReuse();
-  await budgetPeer();
-  await maskedBeforeFirstInterrupt();
-  await interruptWhileParked(false);
-  await interruptWhileParked(true);
-}
+export let tests = suite('private kernel: owned waits and unwind', () => {
+  test('reuses native registration with one-shot inline and later offers', () => nativeReuse());
+  test('a peer runs before an async pure fiber with a small budget completes', () => budgetPeer());
+  test('an interrupt first requested during release waits for mask restoration', () => maskedBeforeFirstInterrupt());
+  test('owned drain and a returned cleanup defect preserve Interrupt,Die(close)', () => interruptWhileParked(false));
+  test('a cleanup construction throw also preserves Interrupt,Die(close)', () => interruptWhileParked(true));
+});

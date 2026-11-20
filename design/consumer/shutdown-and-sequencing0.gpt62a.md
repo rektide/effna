@@ -1,0 +1,31 @@
+---
+type: Design
+title: Report a failed watch shutdown and keep a composed file operation alive through its last use
+description: Two bounded builds for the supported preview, with separate downstream status and Effna lifetime oracles.
+resource: /design/consumer/shutdown-and-sequencing0.gpt62a.md
+status: proposed
+generated: { by: "model:openai/gpt-6.2-astra#high", at: 2026-11-20 }
+sources:
+  - { resource: "opencode://ses_e04f16dbcffeR4lKQIkXBnE1J3", title: Read the pinned reporting path and identified a testable lifetime gap in callable sequencing; design only }
+  - { resource: /doc/consumer/zebra.md, title: Prior service stop and reap evidence }
+  - { resource: /integration/zebra/retain-stop-faults.patch, title: Keyed errors retained through final watch return }
+  - { resource: "https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/zebra/src/main.zena#L153-L181", title: Zebra main returns reportBuild status }
+  - { resource: /doc/consumer/ndjson.md, title: Existing real descriptor and cancellation observations }
+  - { resource: /integration/ndjson/check.zena, title: Actual flatMapUnion consumer inside provideScoped }
+  - { resource: /packages/effna/src/effect.zena, title: Callable bind awaits both operands directly }
+  - { resource: /packages/effna/src/layer.zena, title: Existing preview workaround for retaining a cancellable consumer after a suspended shield }
+---
+
+# Two builds, two owners
+
+**Zebra owns watch status.** Zebra is Zena's build tool: a build step can finish successfully even though a service that supported it subsequently fails to stop cleanly. In the pinned trial, keep the build summary truthful (`build succeeded`, unchanged step counts), print the separate keyed shutdown diagnostic, and return **1** from `reportBuild` if either the build failed or the final watch outcome carries any stop failures. Clean success returns 0. No synthetic failed build step. Preserve the existing signal branch (`128 + sig`) and continuous iteration reports; the policy here concerns normal watch return. The final status answers whether the whole invocation succeeded, rather than only the last build.
+
+Extend [the two-service trial](/integration/zebra/check-fault.sh): let the dependent really exit 0, assert `allSucceeded` while both services are still live, then use the existing pidfd callback to trigger exit 17. Assert the actual `reportBuild` return (also what Zebra `main` returns on this path), exactly one `:crasher` shutdown diagnostic with exit 17, a successful build summary and no failed step. Require the existing PID-correlated trace: crasher reaped, survivor stopped/reaped once, final report after reap. Keep the exit-23 plus exit-17 and clean controls. Against the unchanged pool the same success/crash should return 0 without the diagnostic: this isolates information loss from exit policy. Distinguish driver/report return from a POSIX signal test or upstream adoption.
+
+**Effna owns the lifetime of a composed operation.** The [file checker](/integration/ndjson/check.zena) lends `Input` to a `flatMapUnion` body. `provideScoped` joins that body's actual future before closing the file. But `flatMapUnion`, like `flatMap`, performs ordinary cancellable awaits on the operand futures. If the bind wrapper settles on cancellation while an operand's own cleanup is still using `Input`, the provider can correctly join the wrapper and *still close too soon*. This is a source-based hypothesis. Test the callable API first, before changing it; the previous NDJSON cancellation test used a direct body. The affected tickets are `effna-program-sequence` (public bind) and `effna-scope-acquire` (resource lifetime); this does not complete either family.
+
+1. **Baseline witness.** Run a provider with a two-stage bind in an owned task. Park one operand in ordinary cancellable work, then park its cancellation cleanup at a gate before its last use of the service. Cancel the owner; from outside it observe cleanup entry, drain runnable work and assert release count zero and composed run pending. Open the gate: last use succeeds, release runs once, observer sees native interruption. Run at *both* operands: no continuation constructed if the first is interrupted; also test the second after the first really suspended and successfully resumed. A second operand that never receives interruption is as wrong as an early release. Use gates plus an outer test timeout, not sleeps. Compare with directly running the same body in the provider to locate the failed edge.
+2. **Fix at that edge.** On a failing baseline, make both public bind variants wait for the operand they actually started, while letting owner cancellation reach it. Preserve cancellation parent across the first await and checkpoint before invoking the continuation; shielding the entire program would hang a parked read. Consult `runInBuildScope` for the preview's suspended-shield issue. Keep existing environment, typed result/error identities and native defects on ordinary paths. No change of signatures. Holding a resource longer during legitimate unwind is intentional; detached operations and arbitrary async wrappers remain their author's responsibility.
+3. **Real caller oracle.** In the isolated NDJSON package, use `flatMapUnion`, `openInput` and the existing provider with an instrumented operand whose gated unwind does a final `input.read()` of the fixture. The actual descriptor must yield expected text, then close once, then the independent observer can report interruption. Use the existing syscall check on that descriptor to reject missing or premature close. This is a controlled cancellation probe, not a claim about a production read timing out. Keep ordinary rejection, defect and cleanup-fault checks green.
+
+**Next decision:** if bind already passes, retain the coverage and report which future actually prevented early close; do not add shields speculatively. If it fails, ship the regression, the smallest passing fix, and the downstream trace together. Use the same reproducer to decide whether any *other* public wrapper used by a caller needs a follow-up. Neither Zebra's local report policy nor this lifetime test requires a shared diagnostics API or a new evaluator.

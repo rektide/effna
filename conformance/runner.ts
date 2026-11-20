@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { cleanupContracts } from './cleanup-contracts.ts';
 import { managedDisposalFault } from './managed-contract.ts';
+import { mapErrorDrain } from './map-error-drain-contract.ts';
 
 const here = import.meta.dirname;
 const effectCommit = '82904fe2d693f175e1cad7e0d755d6538ae8490a';
@@ -21,6 +22,7 @@ type Observation = {
 const adaptedContracts = new Map<string, { effect: Required<Observation>; effna: Required<Observation> }>([
   ...cleanupContracts,
   [managedDisposalFault.effect.id, managedDisposalFault],
+  [mapErrorDrain.effect.id, mapErrorDrain],
 ]);
 const cases = [
   'typed-short-circuit', 'retry-exhaustion', 'scope-close',

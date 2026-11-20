@@ -6,6 +6,7 @@ import {recurs} from 'rektide:effna/schedule';
 import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
 import {runCleanupProbe} from './cleanup-probe.zena';
 import {runManagedProbe} from './managed-probe.zena';
+import {runMapErrorDrainProbe} from './map-error-drain-probe.zena';
 import {runProgramProbe} from './program-probe.zena';
 
 type Answer = Result<String, String>;
@@ -86,5 +87,6 @@ export async function main(): Future<void> {
   await scopeClose();
   await runCleanupProbe();
   await runManagedProbe();
+  await runMapErrorDrainProbe();
   await runProgramProbe();
 }

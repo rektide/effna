@@ -1,0 +1,87 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {Result} from 'zena:core';
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {mapError, succeed} from 'rektide:effna/effect';
+import {Exit, Interrupted, Defect, Failure, awaitExit} from 'rektide:effna/exit';
+import {provideScoped} from 'rektide:effna/scope';
+import {DeliveryIssue, Ports, sendRecorded} from '../examples/dispatch/program.zena';
+import {Unrecorded} from '../examples/dispatch/journal.zena';
+import {Refused} from '../examples/dispatch/outbox.zena';
+
+export async function runMapErrorDrainProbe(): Future<void> {
+  let trace = new JsonArray();
+  let native = new JsonArray();
+  var interrupted = true;
+  for (let mode in ['direct', 'mapped']) {
+    let note = (event: String): void => { trace.push(`${mode}:${event}`); };
+    let parked = new Completer<void>();
+    let block = new Completer<void>();
+    let gate = new Completer<void>();
+    let used = new Completer<void>();
+    var open = true;
+    var releases = 0;
+    var translations = 0;
+    let ports: Ports = {
+      outbox: {send: async (_: String): Future<Result<i32, Refused>> => {
+        note('accepted:7');
+        return (true, 7);
+      }},
+      journal: {append: async (receipt: i32): Future<Result<i32, Unrecorded>> => {
+        note('parked');
+        parked.complete();
+        try { await block.future; return (true, receipt); } finally {
+          for (var once = true; once; once = false) shielded {
+            note('cleaning');
+            await gate.future;
+            note(if (open) `flushed:${receipt}` else `lost-receipt:${receipt}`);
+            used.complete();
+          }
+        }
+      }},
+    };
+    let deliver = sendRecorded('ada');
+    let body = if (mode == 'direct') deliver else mapError<i32, DeliveryIssue, DeliveryIssue, Ports>(
+      deliver, (issue: DeliveryIssue): DeliveryIssue => { translations += 1; return issue; });
+    let app = provideScoped<i32, DeliveryIssue, Ports, null>(body, succeed<Ports, DeliveryIssue, null>(ports),
+      async (_: Ports, _: null): Future<void> => {
+        open = false;
+        releases += 1;
+        note('disconnected');
+      }, new GrowableArray<Error>());
+    let owner = new TaskGroup();
+    let worker = owner.spawn(() => app(null));
+    let watch = async (): Future<Exit<i32, DeliveryIssue>> => {
+      let exit = await awaitExit<i32, DeliveryIssue>(worker);
+      note('observed');
+      if (exit is Interrupted) { native.push(`${mode}:Interrupted`); }
+      else if (exit is Defect) { native.push(`${mode}:Defect:${exit.error.message}`); }
+      else if (exit is Failure<DeliveryIssue>) { native.push(`${mode}:Failure`); }
+      else { native.push(`${mode}:Success`); }
+      return exit;
+    };
+    let observation = watch();
+    await parked.future;
+    note('cancel:request');
+    owner.cancel();
+    drainMicrotasks();
+    note(`held:worker=${worker.isCompleted}:observer=${observation.isCompleted}:releases=${releases}:translations=${translations}`);
+    note('gate:open');
+    gate.complete();
+    // Even on a regression, report the journal's actual last use and the
+    // observer's actual event order; do not return early on a held mismatch.
+    await used.future;
+    let exit = await observation;
+    if (!(exit is Interrupted)) { interrupted = false; }
+    try { await owner.join(); } catch (error) { if (!(exit is Defect) || exit.error != error) { throw error; } }
+    note(`final:releases=${releases}:translations=${translations}`);
+  }
+  let outcome = new JsonObject();
+  outcome['kind'] = 'failure';
+  outcome['value'] = if (interrupted) 'interrupted' else 'unexpected exit';
+  let record = new JsonObject();
+  record['id'] = 'map-error-drain';
+  record['outcome'] = outcome;
+  record['trace'] = trace;
+  record['native'] = native;
+  console.log(`CONTRACT ${stringify(record)}`);
+}

@@ -52,6 +52,8 @@ changes an app input, not a service input. The second callback either returns
 On a normal watch exit the driver calls `reportBuild` after `watchTarget`
 returns. This is not the CLI's continuous reporting of watch iterations,
 which intentionally happens while services are still alive.
+For cancellation, the independent observer emits its marker as soon as it
+observes cancellation, before the supervisor finishes joining the tasks.
 
 | Second iteration and exit | Original | Effna trial | Native shield only |
 | --- | --- | --- | --- |
@@ -63,7 +65,9 @@ The original cancellation trace sometimes contained a reap, sometimes only the
 child exit. A signal or a child exit is not a guarantee that the watch call
 waited for reaping. The positive checks correlate the PID from both dependent
 uses with a process-group `kill(-pid, SIGTERM)`, a successful `wait4` returning
-that PID with status 0, and a later stdout report. The one-pass loop in the
+that PID with status 0, and a later stdout report. As a negative control, a
+scratch-only no-op release still produced `WATCH_RETURN=0`; the trace check
+rejected it because it saw neither a stop nor a reap. The one-pass loop in the
 [native shield control](../../integration/zebra/native-shield.patch) puts the
 shield in a statement position accepted by this preview. That smaller native
 change is preferable for this one pool if the only goal is to await shutdown
@@ -109,7 +113,8 @@ Use the [Zena `0.0.2-preview.1` toolchain](../../conformance/README.md#one-time-
 a local clone containing commit `7e040feb3c2d78aa2479640be43fb4dfecd51946`, and
 Linux with `strace`, GNU `timeout`, and Python 3. The fault check additionally
 requires `os.pidfd_open` and `signal.pidfd_send_signal` (Python 3.9+ and Linux
-5.3+). The scripts use `git archive` to extract the pinned packages and do not
+5.3+). Verified on x86-64 Linux with strace 6.13 and Python 3.14.6. The scripts
+use `git archive` to extract the pinned packages and do not
 modify the source clone. They leave separate logs and traces in the printed
 scratch directories; set `TMPDIR` for a different disk-backed location.
 

@@ -43,7 +43,10 @@ export async function main(): Future<void> {
   let running = worker.spawn(() => watchTarget(root, entry, options));
   var cancelled = false;
   observer.spawn(async (): Future<void> => {
-    try { await running; } cancel { cancelled = true; } finally {
+    try { await running; } cancel {
+      cancelled = true;
+      console.log('WATCH_CANCELLED');
+    } finally {
       if (!ready.future.isCompleted) {
         ready.complete();
       }
@@ -60,5 +63,4 @@ export async function main(): Future<void> {
   if (!cancelled) {
     throw new Error('expected native cancellation of watchTarget');
   }
-  console.log('WATCH_CANCELLED');
 }

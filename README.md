@@ -58,6 +58,14 @@ See the [development roadmap](ROADMAP.md) for the supported-core target, cross-l
 | Hold an open file for one operation | [`provideScoped`](doc/scope.md#open-use-close) | The actual scoped future waits for release on success, failure, or cancellation. |
 | Tell a bad input from a failed close | [Inspect the scoped outcome](doc/scope.md#what-the-caller-observes) | A release defect preserves the returned body result in `ScopeCleanupError`. If the body was interrupted, read its run-local fault array after observing the worker. |
 | Keep a service open across independent requests | [`startIn` and `Application.dispose`](doc/application.md) | Late calls get `AdmissionClosed`. External disposal waits for admitted work to finish cleanup before releasing the service. |
+| Cancel a sequential [batch](packages/effna/src/collection.zena) | `partition` | Cancellation reaches the active item. The batch waits for its actual future to settle before reporting cancellation and does not start another item. |
+
+A cancelled batch does not return its `Report`. If you need to diagnose a
+particular item, retain that item's future and, for a scoped operation, its
+run-local fault array. For example, an item can already have rejected an input
+when batch cancellation arrives during release. The batch waits; the release
+error is available from the item's `ScopeCleanupError`, not from the batch's
+cancellation.
 
 Two examples exercise the library across modules: [share an owned mailer between senders](examples/notice-build.zena) with `provideScoped`, or [retry a refused delivery on a virtual clock](examples/notice-retry.zena). The [application guide](doc/effect-path.md) explains where to place retry when an attempt owns a connection.
 

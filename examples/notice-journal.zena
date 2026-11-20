@@ -1,0 +1,35 @@
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {Ports, sendRecorded} from './dispatch/program.zena';
+import {Refused} from './dispatch/outbox.zena';
+import {Unrecorded} from './dispatch/journal.zena';
+
+export async function main(): Future<void> {
+  let send = sendRecorded('ada');
+  for (let mode in ['ok', 'refuse', 'journal offline']) {
+    var accepted = 0;
+    var records = 0;
+    let ports: Ports = {
+      outbox: {send: async (address: String): Future<Result<i32, Refused>> => {
+        if (mode == 'refuse') { return (false, new Refused(address)); }
+        accepted += 1;
+        return (true, 81);
+      }},
+      journal: {append: async (receipt: i32): Future<Result<i32, Unrecorded>> => {
+        records += 1;
+        if (mode == 'journal offline') { return (false, new Unrecorded(receipt)); }
+        return (true, receipt);
+      }},
+    };
+    let result = await send(ports);
+    if (let (true, receipt) = result) { equal(mode, 'ok'); equal(receipt, 81); }
+    if (let (false, issue) = result) {
+      if (issue is Refused) { equal(mode, 'refuse'); equal(issue.address, 'ada'); }
+      else if (issue is Unrecorded) { equal(mode, 'journal offline'); equal(issue.receipt, 81); }
+      else { throw new Error('unknown delivery issue'); }
+    }
+    equal(accepted, if (mode == 'refuse') 0 else 1);
+    equal(records, accepted);
+  }
+  console.log('refusal skipped journaling; journal failure preserved the accepted receipt for repair');
+}

@@ -46,6 +46,21 @@ export function flatMap<A, B, E, R>(first: Effect<A, E, R>, then: (a: A) => Effe
   };
 }
 
+/** Translate only the typed failure, preserving the success and environment. */
+export function mapError<A, E, F, R>(program: Effect<A, E, R>, translate: (error: E) => F): Effect<A, F, R> {
+  return async (env: R): Future<Result<A, F>> => {
+    let result = await program(env);
+    if (let (false, error) = result) { return (false, translate(error)); }
+    if (let (true, value) = result) { return (true, value); }
+    throw new Error('unreachable result');
+  };
+}
+
+/** Supply a smaller environment from the caller's services on each run. */
+export function provideFrom<A, E, R, Outer>(program: Effect<A, E, R>, select: (outer: Outer) => R): Effect<A, E, Outer> {
+  return (outer: Outer) => program(select(outer));
+}
+
 export function catchIf<A, E, R>(program: Effect<A, E, R>, predicate: (e: E) => boolean,
   handler: (e: E) => Effect<A, E, R>): Effect<A, E, R> {
   return async (env: R): Future<Result<A, E>> => {

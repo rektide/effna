@@ -1,0 +1,10 @@
+import {Result} from 'zena:core';
+import {Effect} from 'rektide:effna/effect';
+
+// Receipt identifies a delivery already accepted. Repair the record, not the send.
+export class Unrecorded { receipt: i32; new(this.receipt); }
+export type Journal = {append: (receipt: i32) => Future<Result<i32, Unrecorded>>};
+
+export function record(receipt: i32): Effect<i32, Unrecorded, Journal> {
+  return (journal: Journal) => journal.append(receipt);
+}

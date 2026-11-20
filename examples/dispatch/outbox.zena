@@ -1,0 +1,9 @@
+import {Result} from 'zena:core';
+import {Effect} from 'rektide:effna/effect';
+
+export class Refused { address: String; new(this.address); }
+export type Outbox = {send: (address: String) => Future<Result<i32, Refused>>};
+
+export function dispatch(address: String): Effect<i32, Refused, Outbox> {
+  return (outbox: Outbox) => outbox.send(address);
+}

@@ -1,0 +1,16 @@
+import {Effect, flatMap, mapError, provideFrom} from 'rektide:effna/effect';
+import {Outbox, Refused, dispatch} from './outbox.zena';
+import {Journal, Unrecorded, record} from './journal.zena';
+
+export type Ports = {outbox: Outbox, journal: Journal};
+export type DeliveryIssue = Refused | Unrecorded;
+
+// The two services agree on the receipt, not on an environment or error enum.
+export function sendRecorded(address: String): Effect<i32, DeliveryIssue, Ports> {
+  let send = mapError<i32, Refused, DeliveryIssue, Outbox>(dispatch(address), (e: Refused): DeliveryIssue => e);
+  return flatMap<i32, i32, DeliveryIssue, Ports>(
+    provideFrom<i32, DeliveryIssue, Outbox, Ports>(send, (p: Ports) => p.outbox), (receipt: i32) => {
+      let save = mapError<i32, Unrecorded, DeliveryIssue, Journal>(record(receipt), (e: Unrecorded): DeliveryIssue => e);
+      return provideFrom<i32, DeliveryIssue, Journal, Ports>(save, (p: Ports) => p.journal);
+    });
+}

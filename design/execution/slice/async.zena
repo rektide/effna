@@ -1,0 +1,197 @@
+import {Completer, TaskGroup, currentScope, scheduleMicrotask} from 'zena:async';
+import {Result} from 'zena:core';
+import {AsyncBoundary, Effect, Exit, Fiber, Success, Failure, Interrupt, Die, die, succeed, sync,
+  suspend, flatMap, onExit, fromNative, fork, runSyncExit} from './kernel.zena';
+
+type P<A> = Effect<A, String, null>;
+type X<A> = Exit<A, String>;
+type Resume = (answer: Result<String, String>) => boolean;
+
+final class Late {
+  var resume: Resume? = null;
+  call(): boolean {
+    let resume = this.resume;
+    if (resume == null) { throw new Error('body has not registered'); }
+    return resume((true, 'late'));
+  }
+}
+
+function check(ok: boolean, message: String): void {
+  if (!ok) { throw new Error(message); }
+}
+
+function isInterrupt(exit: X<String>): boolean {
+  return exit is Failure<String> && exit.cause.length == 1 && exit.cause.reason(0) is Interrupt;
+}
+
+function isInterruptDie(exit: X<String>, broken: Error): boolean {
+  if (!(exit is Failure<String>) || exit.cause.length != 2 || !(exit.cause.reason(0) is Interrupt)) { return false; }
+  let second = exit.cause.reason(1);
+  return second is Die && second.error == broken;
+}
+
+function turn(): Future<void> {
+  let next = new Completer<void>();
+  scheduleMicrotask(() => { next.complete(); });
+  return next.future;
+}
+
+async function observe(fiber: Fiber<String, String>, broken: Error, trace: GrowableArray<String>): Future<void> {
+  let exit = await fiber.awaitExit();
+  check(isInterruptDie(exit, broken), 'observer lost ordered Interrupt,Die(close)');
+  trace.push('observer:Interrupt,Die(close)');
+}
+
+async function cancelledObserver(fiber: Fiber<String, String>, stopped: Completer<void>): Future<void> {
+  try {
+    await fiber.awaitExit();
+    throw new Error('cancelled observer returned a value');
+  } cancel { stopped.complete(); }
+}
+
+async function interruptWhileParked(throwsAtConstruction: boolean): Future<void> {
+  let entered = new Completer<void>();
+  let leaving = new Completer<void>();
+  let drainBody = new Completer<void>();
+  let never = new Completer<void>();
+  let closing = new Completer<void>();
+  let release = new Completer<void>();
+  let observerStopped = new Completer<void>();
+  let broken = new Error('close');
+  let trace = new GrowableArray<String>();
+  let late = new Late();
+  var releases = 0;
+  var skipped = 0;
+
+  let parked = fromNative<String, String, null>(async (_: null, resume: Resume): Future<void> => {
+    late.resume = resume;
+    entered.complete();
+    try { await never.future; } finally {
+      for (var once = true; once; once = false) shielded {
+        leaving.complete();
+        await drainBody.future;
+        trace.push('body:drained');
+      }
+    }
+  });
+  let body = flatMap<String, String, String, null>(parked, (value: String): P<String> => {
+    skipped += 1;
+    return succeed<String, String, null>(value);
+  });
+  let inner = onExit(body, (exit: X<String>): P<null> => {
+    check(isInterrupt(exit), 'inner did not see just the body interrupt');
+    releases += 1;
+    if (throwsAtConstruction) {
+      trace.push('release:throw');
+      throw broken;
+    }
+    let gate = fromNative<null, String, null>(async (_: null, resume: (answer: Result<null, String>) => boolean): Future<void> => {
+      closing.complete();
+      await release.future;
+      check(!currentScope().isCancelled, 'release was cancelled while masked');
+      check(resume((true, null)), 'release could not resume');
+      trace.push('release:defect');
+    });
+    return flatMap<null, null, String, null>(gate, (_: null): P<null> => die<null, String, null>(broken));
+  });
+  let outer = onExit(inner, (exit: X<String>): P<null> => sync<null, String, null>((_: null): null => {
+    check(isInterruptDie(exit, broken), 'outer lost ordered Interrupt,Die(close)');
+    trace.push('outer:Interrupt,Die(close)');
+    return null;
+  }));
+  let fiber = fork(outer, null, 16);
+  let observer = observe(fiber, broken, trace);
+  let cancellable = new TaskGroup();
+  cancellable.spawn(() => cancelledObserver(fiber, observerStopped));
+
+  await entered.future;
+  cancellable.cancel();
+  await observerStopped.future;
+  await cancellable.join();
+  check(!leaving.future.isCompleted && !fiber.isDone && !observer.isCompleted, 'observer cancelled the worker');
+  fiber.interrupt();
+  check(!late.call(), 'accepted a late resume before native drain');
+  await leaving.future;
+  await turn();
+  check(releases == 0 && trace.length == 0 && !fiber.isDone && !observer.isCompleted, 'unwound before native drain');
+  drainBody.complete();
+
+  if (!throwsAtConstruction) {
+    await closing.future;
+    fiber.interrupt();
+    check(!late.call(), 'stale resume reached the release park');
+    await turn();
+    check(releases == 1 && trace.length == 1 && !fiber.isDone && !observer.isCompleted, 'published while release was held');
+    release.complete();
+  }
+  await observer;
+  check(fiber.isDone && releases == 1 && skipped == 0 && !late.call(), 'resurrection, duplicate cleanup, or success bind');
+  check(isInterruptDie(await fiber.awaitExit(), broken), 'stored terminal exit changed');
+  let expected = if (throwsAtConstruction) 'release:throw' else 'release:defect';
+  check(trace.length == 4 && trace[0] == 'body:drained' && trace[1] == expected &&
+    trace[2] == 'outer:Interrupt,Die(close)' && trace[3] == 'observer:Interrupt,Die(close)', 'out-of-order trace');
+  console.log(trace[0] + '; ' + trace[1] + '; ' + trace[2] + '; ' + trace[3]);
+}
+
+async function maskedBeforeFirstInterrupt(): Future<void> {
+  let closing = new Completer<void>();
+  let release = new Completer<void>();
+  let done = new Completer<void>();
+  let p = onExit(succeed<String, String, null>('body'), (_: X<String>): P<null> =>
+    fromNative<null, String, null>(async (_: null, resume: (answer: Result<null, String>) => boolean): Future<void> => {
+      closing.complete();
+      await release.future;
+      check(resume((true, null)), 'masked leaf rejected its only resume');
+      done.complete();
+    }));
+  let fiber = fork(p, null, 16);
+  await closing.future;
+  fiber.interrupt();
+  await turn();
+  check(!fiber.isDone && !done.future.isCompleted, 'first interrupt bypassed the mask');
+  release.complete();
+  check(isInterrupt(await fiber.awaitExit()) && done.future.isCompleted, 'masked interrupt did not deliver after release');
+  console.log('first interrupt during release deferred until mask restoration');
+}
+
+async function nativeReuse(): Future<void> {
+  let gate = new Completer<void>();
+  var starts = 0;
+  let p = fromNative<String, String, null>(async (_: null, resume: Resume): Future<void> => {
+    starts += 1;
+    if (starts == 1) { await gate.future; }
+    check(resume((true, 'ok')) && !resume((false, 'duplicate')), 'resume was not one-shot');
+  });
+  var rejected = false;
+  try { runSyncExit(p, null); } catch (error) { rejected = error is AsyncBoundary; }
+  check(rejected && starts == 0, 'sync runner started a native leaf');
+  let a = fork(p, null, 16);
+  let b = fork(p, null, 16);
+  let bExit = await b.awaitExit();
+  check(starts == 2 && !a.isDone && bExit is Success<String> && bExit.value == 'ok', 'inline resume or per-run ticket');
+  gate.complete();
+  let aExit = await a.awaitExit();
+  check(aExit is Success<String> && aExit.value == 'ok', 'late normal resume');
+  console.log('native leaf reused concurrently; inline and later first resume accepted; sync rejected without starting');
+}
+
+async function budgetPeer(): Future<void> {
+  var steps = 0;
+  var seen = -1;
+  let leaf = suspend<i32, String, null>((_: null): P<i32> => { steps += 1; return succeed<i32, String, null>(1); });
+  var p = succeed<i32, String, null>(0);
+  for (var i = 0; i < 1024; i += 1) { p = flatMap<i32, i32, String, null>(p, (_: i32): P<i32> => leaf); }
+  let fiber = fork(p, null, 8);
+  scheduleMicrotask(() => { seen = steps; });
+  let exit = await fiber.awaitExit();
+  check(seen >= 0 && seen < 1024 && steps == 1024 && exit is Success<i32> && exit.value == 1, 'driver starved its peer');
+  console.log('budget=8: peer ran before a pure fiber finished');
+}
+
+export async function main(): Future<void> {
+  await nativeReuse();
+  await budgetPeer();
+  await maskedBeforeFirstInterrupt();
+  await interruptWhileParked(false);
+  await interruptWhileParked(true);
+}

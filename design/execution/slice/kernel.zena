@@ -1,4 +1,7 @@
 // Private executable architecture; nothing here is a package export.
+import {Completer, TaskGroup, checkCancellation, scheduleMicrotask} from 'zena:async';
+import {Result} from 'zena:core';
+
 symbol create;
 symbol raw;
 
@@ -108,6 +111,11 @@ final class OnExit extends Node {
   new(this.source, this.release) : super();
 }
 
+final class Native extends Node {
+  register: (env: anyref, park: Park) => Future<void>;
+  new(this.register) : super();
+}
+
 final class RestoreExit {
   body: Outcome;
   mask: i32;
@@ -162,6 +170,17 @@ export function onExit<A, E, R>(p: Effect<A, E, R>, release: (exit: Exit<A, E>) 
   return new Effect<A, E, R>.[create](new OnExit(p.[raw](), (outcome: Outcome): Node => release(decode<A, E>(outcome)).[raw]()));
 }
 
+/** Call resume once before successful settlement. The returned future must
+ * cover the actual native work and teardown, not just registration. */
+export function fromNative<A, E, R>(register: (env: R, resume: (answer: Result<A, E>) => boolean) => Future<void>): Effect<A, E, R> {
+  return new Effect<A, E, R>.[create](new Native((env: anyref, park: Park): Future<void> =>
+    register(unpack<R>(env), (answer: Result<A, E>): boolean => {
+      if (let (true, value) = answer) { return park.offer(new Succeed(pack<A>(value))); }
+      if (let (false, error) = answer) { return park.offer(failure(new FailedValue(pack<E>(error)))); }
+      throw new Error('kernel: invalid native result');
+    })));
+}
+
 function combine(body: Outcome, release: Outcome): Outcome {
   if (release is Succeed) { return body; }
   if (body is Succeed) { return release; }
@@ -169,6 +188,64 @@ function combine(body: Outcome, release: Outcome): Outcome {
   for (let reason in body.cause) { reasons.push(reason); }
   for (let reason in release.cause) { reasons.push(reason); }
   return new FailCause(reasons);
+}
+
+// One register/drain pair owns this ticket and group. A stale callback can
+// address only its old ticket; it cannot change Run.node or wake the driver.
+final class Park {
+  group = new TaskGroup();
+  var stopped: boolean = false;
+  var #open: boolean = true;
+  var #offered: Outcome? = null;
+  var #fault: Die? = null;
+  var #cancelled: boolean = false;
+
+  offer(outcome: Outcome): boolean {
+    if (!this.#open) { return false; }
+    this.#open = false;
+    this.#offered = outcome;
+    return true;
+  }
+
+  seal(): void { this.#open = false; }
+  cancelled(): void { this.#cancelled = true; }
+  fault(error: Error): void { this.#fault = new Die(error); }
+
+  stop(): void {
+    this.seal();
+    this.stopped = true;
+    this.group.cancel();
+  }
+
+  outcome(): Outcome {
+    let fault = this.#fault;
+    if (this.stopped || this.#cancelled) {
+      let interrupted = failure(new Interrupt());
+      if (fault != null) { return combine(interrupted, failure(fault)); }
+      return interrupted;
+    }
+    if (fault != null) { return failure(fault); }
+    let value = this.#offered;
+    if (value != null) { return value; }
+    return failure(new Die(new Error('native member settled without resuming')));
+  }
+}
+
+async function nativeMember(node: Native, env: anyref, park: Park): Future<void> {
+  try {
+    checkCancellation();
+    // Call inside the owned group. Only the join of the already-started
+    // member's work is shielded: cancelling an await alone would not drain it.
+    let running = node.register(env, park);
+    // The one-pass loop is the preview parser workaround inside try.
+    for (var once = true; once; once = false) shielded { await running; }
+  } cancel {
+    park.cancelled();
+  } catch (error) {
+    park.fault(error);
+  } finally {
+    park.seal();
+  }
 }
 
 // The only evaluation stack. The instruction pointer doubles as the unwind
@@ -179,8 +256,42 @@ final class Run {
   var done: Outcome? = null;
   var mask: i32 = 0;
   var nativeWaits: i32 = 0;
+  var parked: Park? = null;
+  var #requested: boolean = false;
+  var #pending: boolean = false;
   frames = new GrowableArray<Frame>();
   new(this.node, this.env);
+
+  requestInterrupt(): void {
+    if (this.done != null || this.#requested) { return; }
+    this.#requested = true;
+    this.#pending = true;
+    let parked = this.parked;
+    if (parked != null && this.mask == 0) { parked.stop(); }
+  }
+
+  deliverInterrupt(): void {
+    if (!this.#pending || this.mask != 0) { return; }
+    this.#pending = false;
+    let interrupted = failure(new Interrupt());
+    let node = this.node;
+    if (node is FailCause) { this.node = combine(node, interrupted); }
+    else { this.node = interrupted; }
+  }
+
+  enterPark(node: Native): Park {
+    let park = new Park();
+    this.parked = park;
+    this.nativeWaits += 1;
+    park.group.spawn(() => nativeMember(node, this.env, park));
+    return park;
+  }
+
+  leavePark(park: Park): void {
+    if (park.stopped) { this.#pending = false; }
+    this.node = park.outcome();
+    this.parked = null;
+  }
 
   step(): void {
     let node = this.node;
@@ -246,10 +357,70 @@ export final class SyncExit<A, E> {
   new(this.exit, this.nativeWaits);
 }
 
+export final class AsyncBoundary extends Error {
+  new() : super('runSyncExit reached a native instruction');
+}
+
+function completed(run: Run): Outcome {
+  let done = run.done;
+  if (done == null) { throw new Error('kernel: missing terminal outcome'); }
+  return done;
+}
+
 export function runSyncExit<A, E, R>(p: Effect<A, E, R>, env: R): SyncExit<A, E> {
   let run = new Run(p.[raw](), pack<R>(env));
-  while (run.done == null) { run.step(); }
-  let done = run.done;
-  if (done == null) { throw new Error('kernel: missing sync outcome'); }
-  return new SyncExit<A, E>(decode<A, E>(done), run.nativeWaits);
+  while (run.done == null) {
+    if (run.node is Native) { throw new AsyncBoundary(); }
+    run.step();
+  }
+  return new SyncExit<A, E>(decode<A, E>(completed(run)), run.nativeWaits);
+}
+
+function nextTurn(): Future<void> {
+  let ready = new Completer<void>();
+  scheduleMicrotask(() => { ready.complete(); });
+  return ready.future;
+}
+
+async function drive(run: Run, budget: i32): Future<void> {
+  var spent = 0;
+  while (run.done == null) {
+    run.deliverInterrupt();
+    let node = run.node;
+    if (node is Native) {
+      let park = run.enterPark(node);
+      await park.group.join();
+      run.leavePark(park);
+      spent = 0;
+    } else {
+      run.step();
+      spent += 1;
+      if (spent == budget && run.done == null) {
+        await nextTurn();
+        spent = 0;
+      }
+    }
+  }
+}
+
+export final class Fiber<A, E> {
+  #run: Run;
+  #completion: Future<void>;
+  new [create](run: Run, completion: Future<void>) : #run = run, #completion = completion;
+
+  interrupt(): void { this.#run.requestInterrupt(); }
+  isDone: boolean { get { return this.#completion.isCompleted; } }
+
+  async awaitExit(): Future<Exit<A, E>> {
+    await this.#completion;
+    return decode<A, E>(completed(this.#run));
+  }
+}
+
+export function fork<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32): Fiber<A, E> {
+  if (budget < 1) { throw new Error('kernel: budget must be positive'); }
+  let run = new Run(p.[raw](), pack<R>(env));
+  // Observer and native member cancellation must not cancel the controller.
+  let owner = TaskGroup.detached();
+  return new Fiber<A, E>.[create](run, owner.spawn(() => drive(run, budget)));
 }

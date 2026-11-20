@@ -1,0 +1,68 @@
+{
+  "effna-wire-armour": {
+    "trace": "Base64Url.encode encodes byte groups using the URL alphabet and no padding by default; decode validates length and alphabet, then reconstructs bytes from six-bit groups. Hex.decode rejects an odd input length before consuming pairs and validates each nibble. Preserve alphabet substitution, trailing groups and explicit malformed-input failure.",
+    "evidence": ["packages/effect/src/encoding/Base64Url.ts#L12-L23", "packages/effect/src/encoding/Base64Url.ts#L101-L124", "packages/effect/src/encoding/Base64Url.ts#L133-L150", "packages/effect/src/encoding/Base64Url.ts#L163-L200", "packages/effect/src/encoding/Hex.ts#L189-L212"],
+    "requires": {},
+    "boundary": "Native bytes, bit operations and a failure channel suffice; upstream returns effna-values-result but a native typed error can serve this acceptance. Base64Url decoder ignores nonzero trailing bits, so do not claim canonical encoding validation."
+  },
+  "effna-wire-records": {
+    "trace": "Ndjson.decode buffers bytes until CR or LF, carries afterCR across chunks to consume CRLF only once, decodes a complete line with fatal UTF-8 and calls JSON.parse. makeDecodePull emits completed records before surfacing a queued parse error. JsonArray uses structural state, nested/string scanning and per-element JSON.parse rather than splitting at newlines.",
+    "evidence": ["packages/effect/src/encoding/Ndjson.ts#L200-L245", "packages/effect/src/encoding/Ndjson.ts#L345-L423", "packages/effect/src/encoding/JsonArray.ts#L263-L285", "packages/effect/src/encoding/JsonArray.ts#L289-L360", "packages/effect/src/encoding/JsonArray.ts#L398-L449"],
+    "requires": {},
+    "boundary": "Incremental byte accumulation, UTF-8 and JSON primitives plus a pull/error boundary suffice; a particular Channel runtime is not necessary to prove framing. A CRLF cut is handled as one delimiter, and decoded values before a bad line may be observed before failure."
+  },
+  "effna-wire-documents": {
+    "trace": "TomlParser.parse calls parseKeyPath, which reads a quoted key as one string before looking for a separating dot and assigns along the resulting path. Ini.parse collects section names, then splitSections skips escaped dots and the final segment replaces escaped dots with literals. Preserve quote/escape context before splitting paths.",
+    "evidence": ["packages/effect/src/encoding/Toml.ts#L81-L95", "packages/effect/src/encoding/Toml.ts#L186-L216", "packages/effect/src/encoding/Ini.ts#L31-L43", "packages/effect/src/encoding/Ini.ts#L99-L118", "packages/effect/src/encoding/Ini.ts#L152-L180"],
+    "requires": {},
+    "boundary": "Native text scanners and nested maps suffice. Upstream INI unescapes the last section component only; an escaped dot in an earlier component of a longer path is not normalized by this code, so acceptance should specify the input precisely. TOML errors use Result while INI returns a record."
+  },
+  "effna-wire-archives": {
+    "trace": "Tar.decode creates a decoder per run and feeds chunks into a byte queue. Decoder waits for a full header block before parsing, records body length and padding, and read returns only available bytes up to remaining; needInput throws truncated on EOF. The encoder writes a header and checks the body length before padding, including zero-sized files. Preserve streamed body consumption and truncation checks.",
+    "evidence": ["packages/effect/src/encoding/Tar.ts#L336-L359", "packages/effect/src/encoding/Tar.ts#L1125-L1153", "packages/effect/src/encoding/Tar.ts#L1175-L1233", "packages/effect/src/encoding/Tar.ts#L1236-L1262", "packages/effect/src/encoding/Tar.ts#L1335-L1375"],
+    "requires": {},
+    "boundary": "This traces TAR, not ZIP; ZIP has separate framing and compression requirements. Bytes, buffering and a stream/error boundary suffice without a full general stream library. Headers may be emitted before a body later reports truncation; consume the body to establish completeness."
+  },
+  "effna-wire-protobuf": {
+    "trace": "ProtobufMessage.decode delegates to Binary.decode; readFields reads each tag, looks up its number in descriptor layout, calls reader.skip for an unknown or incompatible field, and then resumes the next tag. skip consumes payload according to wire type and checks length or group boundaries. Reader.byte checks limit and checked varints use it, so an incomplete varint fails instead of consuming a following field.",
+    "evidence": ["packages/effect/src/protobuf/ProtobufMessage.ts#L159-L166", "packages/effect/src/protobuf/internal/binary.ts#L416-L450", "packages/effect/src/protobuf/ProtobufReader.ts#L208-L233", "packages/effect/src/protobuf/ProtobufReader.ts#L281-L288", "packages/effect/src/protobuf/ProtobufReader.ts#L649-L686"],
+    "requires": {},
+    "boundary": "Descriptor field lookup, bounded byte reads and wire-type-aware skipping are sufficient; SchemaBinary is a different format. Unknown occurrences may also be retained for re-encoding, but acceptance only requires preserving known fields."
+  },
+  "effna-wire-binary": {
+    "trace": "SchemaBinary writes a field ID and wire kind for each present field, omitting missing optional properties, including explicit tags for zero-width payloads. decodeStruct uses an ordered fast path then an ID lookup, tracks all seen IDs including unknown ones, skips unknown payload by wire kind, and independently tracks presence before checking required fields. Preserve IDs, presence and duplicate detection independently of payload length.",
+    "evidence": ["packages/effect/src/encoding/SchemaBinary.ts#L3479-L3489", "packages/effect/src/encoding/SchemaBinary.ts#L3515-L3542", "packages/effect/src/encoding/SchemaBinary.ts#L4521-L4550", "packages/effect/src/encoding/SchemaBinary.ts#L4589-L4607", "packages/effect/src/encoding/SchemaBinary.ts#L4610-L4678"],
+    "requires": {},
+    "boundary": "The actual toCodec compiles schema layouts; an already supplied field layout plus primitive framing suffices for this acceptance, without the entire effna-schema-compile capability. Strict unknown-field mode rejects even the first unknown; skip behavior requires a non-strict setting. SchemaBinary's field format is not Protobuf."
+  },
+  "effna-wire-csv": {
+    "trace": "Csv creates a fresh Parser with carried field, quote state and record/line counters. QUOTED appends text including newlines; a quote switches to QUOTE_IN_QUOTED, where a second quote appends one literal quote, even across chunks. Invalid syntax throws CsvError with record, record-start line and field-number column; end rejects an unfinished quote.",
+    "evidence": ["packages/effect/src/encoding/Csv.ts#L202-L235", "packages/effect/src/encoding/Csv.ts#L260-L297", "packages/effect/src/encoding/Csv.ts#L328-L379", "packages/effect/src/encoding/Csv.ts#L388-L405"],
+    "requires": {},
+    "boundary": "A resumable text parser and error delivery suffice; no full stream abstraction is required. Upstream line is the record's starting line and column is the 1-based field index, not the character position of the syntax error."
+  },
+  "effna-wire-sse": {
+    "trace": "Sse.makeParser buffers partial lines; a CR sets discardTrailingNewline so a subsequent LF, even in the next chunk, is skipped. Blank lines dispatch accumulated data once and clear only event name/data. An id line updates lastEventId, which remains for later dispatches unless reset.",
+    "evidence": ["packages/effect/src/encoding/Sse.ts#L277-L308", "packages/effect/src/encoding/Sse.ts#L310-L365", "packages/effect/src/encoding/Sse.ts#L374-L411"],
+    "requires": {},
+    "boundary": "A stateful line scanner and callback suffice; Sse.decode consumes strings, so byte-to-text UTF-8 decoding must be supplied separately when input is bytes. Blank events without data are not dispatched by default."
+  },
+  "effna-wire-json-dialects": {
+    "trace": "Jsonc.parse scans past quoted strings, replaces only outside-string comments with whitespace, and hands the result to strict JSON.parse. Json5.parse calls the internal JSON5 parser, whose object parser permits identifier keys and parses them separately. Therefore comment markers inside strings survive, and an unquoted key is JSON5-only.",
+    "evidence": ["packages/effect/src/encoding/Jsonc.ts#L28-L79", "packages/effect/src/encoding/Jsonc.ts#L113-L121", "packages/effect/src/encoding/Json5.ts#L46-L50", "packages/effect/src/internal/jsonParser.ts#L193-L216", "packages/effect/src/internal/jsonParser.ts#L275-L301"],
+    "requires": {},
+    "boundary": "Native strict JSON plus a quote-aware comment scanner and a JSON5 parser suffice; neither requires streaming NDJSON framing. Error values use effna-values-result upstream, but native typed parse failure suffices here."
+  },
+  "effna-wire-xml": {
+    "trace": "Xml.decodeString supplies makeChannel a factory that creates a new TextInput and Parser for each transform run. TextInput carries a terminal high surrogate across chunks; Parser.feed retains token state and end flushes pending input and rejects an unfinished element. Channel emits parser events and creates a fresh machine each run.",
+    "evidence": ["packages/effect/src/encoding/Xml.ts#L418-L428", "packages/effect/src/encoding/Xml.ts#L721-L778", "packages/effect/src/encoding/Xml.ts#L1200-L1241", "packages/effect/src/encoding/Xml.ts#L1970-L2003"],
+    "requires": {},
+    "boundary": "Incremental token state and a per-run factory suffice; a channel is upstream integration, not itself the parsing guarantee. Event chunk grouping may vary with splits; compare reconstructed elements and text, not necessarily identical batch boundaries."
+  },
+  "effna-wire-yaml": {
+    "trace": "FlowParser.parseValue recurses into sequence or mapping parsing, each consuming delimiters and nested values. YamlParser.parseBlockScalar identifies content indentation and folding style; ordinary adjacent lines join with a space, whereas blank lines and more-indented content preserve newline breaks. Chomping then determines trailing breaks.",
+    "evidence": ["packages/effect/src/encoding/Yaml.ts#L248-L277", "packages/effect/src/encoding/Yaml.ts#L299-L345", "packages/effect/src/encoding/Yaml.ts#L587-L652", "packages/effect/src/encoding/Yaml.ts#L718-L723"],
+    "requires": {},
+    "boundary": "A recursive flow scanner and indentation-aware scalar parser suffice, independent of JSON5 or TOML. Upstream documents an explicit YAML subset; this acceptance does not prove full YAML 1.2 coverage."
+  }
+}

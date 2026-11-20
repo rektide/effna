@@ -1,0 +1,62 @@
+import {Completer, TaskGroup} from 'zena:async';
+import {Result} from 'zena:core';
+import {Interrupted, awaitExit} from 'rektide:effna/exit';
+import {ScopeCleanupError, provideScoped} from 'rektide:effna/scope';
+import {Problem, checkFile} from './check.zena';
+import {Input, InputProblem, closeInput, openInput} from './input.zena';
+import {RecordProblem} from './validate.zena';
+
+let injected = new Error('injected after descriptor drop');
+
+async function closeThenFault(input: Input, path: String): Future<void> {
+  await closeInput(input, path);
+  throw injected;
+}
+
+async function typedFailure(): Future<void> {
+  let faults = new GrowableArray<Error>();
+  try { await checkFile(faults, closeThenFault)('fixtures/rejects.ndjson'); }
+  catch (e) {
+    if (e is ScopeCleanupError<i32, Problem>) {
+      let body = e.bodyResult;
+      if (body != null) {
+        if (let (false, problem) = body) {
+          if (problem is RecordProblem && problem.line == 2 && e.bodyError == null &&
+              e.releases.length == 1 && e.releases[0] == injected && faults.length == 0) {
+            console.log('typed line failure + release fault: ScopeCleanupError');
+            return;
+          }
+        }
+      }
+    }
+    throw e;
+  }
+  throw new Error('expected combined body and release failure');
+}
+
+async function cancelledBody(): Future<void> {
+  let entered = new Completer<void>();
+  let parked = new Completer<void>();
+  let faults = new GrowableArray<Error>();
+  let program = provideScoped<i32, InputProblem, Input, String>(async (input: Input): Future<Result<i32, InputProblem>> => {
+    await input.read();
+    entered.complete();
+    await parked.future;
+    return (true, 0);
+  }, openInput, closeThenFault, faults);
+  let owner = new TaskGroup();
+  let running = owner.spawn(() => program('fixtures/passes.ndjson'));
+  await entered.future;
+  owner.cancel();
+  let outcome = await awaitExit<i32, InputProblem>(running);
+  await owner.join();
+  if (!(outcome is Interrupted) || faults.length != 1 || faults[0] != injected) {
+    throw new Error('expected native interruption plus the release fault in the sink');
+  }
+  console.log('native interruption + release fault: Interrupted and caller-owned sink');
+}
+
+export async function main(): Future<void> {
+  await typedFailure();
+  await cancelledBody();
+}

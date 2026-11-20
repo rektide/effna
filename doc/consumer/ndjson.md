@@ -1,0 +1,128 @@
+---
+type: Report
+title: Standalone NDJSON checker on the Zena preview
+description: A separate package uses Effna to scope real file descriptors and exposes the remaining failure and service wiring.
+resource: /doc/consumer/ndjson.md
+status: exploratory
+generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
+sources:
+  - resource: "opencode://ses_e08c8e396ffeKdME3SnkBPKWuy"
+    title: Ran the standalone checker with syscall tracing and compared its fault channels with pinned Effect
+  - resource: /integration/ndjson/check.sh
+    title: Standalone package setup, fixture checks, and open/read/close verification
+  - resource: /integration/ndjson/faults-probe.zena
+    title: Typed validation failure and native cancellation, each with a fault after real descriptor release
+  - resource: https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/stdlib/zena/fs/component.zena
+    title: Zena preview descriptor opening, reading, and ownership
+---
+
+# Standalone NDJSON checker
+
+This is an **external-compatible prototype**, not adoption in another maintained
+repository. It is the [roadmap's](../../ROADMAP.md) fallback after the
+[zhakram parser blocker](zhakram.md). It checks each file in input order: each
+nonblank line must be a JSON object with a non-empty string `id`. It reports the
+first record failure per file with a 1-based line number, reports open/read
+failures, and keeps checking later files. It reads each file into memory; this
+is not a streaming validator. Exit status is `0` on success, `1` on per-file
+failure, `2` with no inputs. Unexpected defects are not turned into file rejections.
+
+## Run and inspect the evidence
+
+With the official Zena **0.0.2-preview.1** release (see the
+[preview setup](../../conformance/README.md#one-time-setup)):
+
+```sh
+ZENA=/path/to/zena sh integration/ndjson/check.sh
+```
+
+The script needs Linux `strace` (verified with 6.13) and `timeout`, and leaves its
+logs in the printed scratch directory. It copies the consumer to `ndjson/` and
+the Effna package manifest and `src/` to a sibling `effna/`; neither source tree
+is compiled in place. The consumer resolves `rektide:effna/*` via its own
+[manifest](../../integration/ndjson/zena-package.json), outside Effna's workspace.
+To run without tracing, arrange the same two sibling directories, enter `ndjson/`, and run:
+
+```sh
+zena run --no-cache --dir . main.zena fixtures/passes.ndjson fixtures/rejects.ndjson fixtures/no-such-file.ndjson fixtures/after.ndjson
+```
+
+The all-valid invocation exited `0`. The mixed batch exited `1`; its stdout was:
+
+```text
+fixtures/passes.ndjson: OK (2 records)
+fixtures/rejects.ndjson:2: expected an object with a non-empty string id
+fixtures/no-such-file.ndjson: open: open 'fixtures/no-such-file.ndjson': no such file or directory
+fixtures/after.ndjson: OK (1 records)
+```
+
+For each opened fixture the script observes a successful `openat2`, a nonempty
+`pread64`, one successful `close` on the same descriptor, and then the stdout
+report. That includes the rejected file and the later valid file; the closes
+are not process-exit cleanup. The missing path returned `ENOENT` with no
+descriptor to release. The fault probe also confirmed one close before each
+of its reports. These are host file-descriptor observations, not claims about
+zhakram's component resource tables or arbitrary host failures.
+
+## Cause: retain both facts, but make them easier to observe together
+
+[The fault probe](../../integration/ndjson/faults-probe.zena) closes the real
+descriptor and then injects a release defect; it does not simulate a failed
+OS close. The actual line-2 rejection remains in `ScopeCleanupError.bodyResult`
+and the original release error is in `.releases`. When an owned worker is
+cancelled after reading the file, its observer gets `Interrupted`; the original
+release error survives in the run-local sink after the worker has settled.
+No information the checker needs is lost, but a reporting boundary now must
+inspect either an exception payload or a separately retained sink. `awaitExit`
+alone cannot report interruption plus cleanup errors.
+
+The analogous mechanism probe on Effect 4.1.4 at `82904fe2` (without file I/O)
+found both reasons in one `Exit.Failure.cause`: `Die(line failure), Die(release
+fault)` for the typed failure plus release defect, and `Interrupt, Die(release
+fault)` for the cancelled worker. In that first case Effect preserves the body
+payload but **retags it as a defect**; the Effna probe can still distinguish it
+as a typed line rejection. Reproduce using the [pinned Effect checkout](../../conformance/README.md#one-time-setup):
+
+```sh
+node --input-type=module <<'JS'
+import * as Effect from './conformance/.deps/effect/packages/effect/src/Effect.ts';
+import * as Fiber from './conformance/.deps/effect/packages/effect/src/Fiber.ts';
+const hold = Effect.acquireRelease(Effect.succeed('file'), () => Effect.die('release fault'));
+const scoped = (body) => Effect.scoped(Effect.flatMap(hold, () => body));
+const typed = await Effect.runPromiseExit(scoped(Effect.fail('line failure')));
+const cancelled = await Effect.runPromise(Effect.gen(function* () {
+  const worker = yield* Effect.forkChild(scoped(Effect.never), {startImmediately: true});
+  yield* Fiber.interrupt(worker);
+  return yield* Fiber.await(worker);
+}));
+for (const result of [typed, cancelled]) {
+  console.log(result.cause.reasons.map((r) => r._tag === 'Die' ? `Die(${r.defect})` : r._tag));
+}
+JS
+```
+
+Keep `Future<Result<A,E>>` for the normal path for now. If the dispatch and file
+consumers both need a uniform supervisor report, test an observation boundary
+that joins a worker's terminal result with its cleanup faults without replacing
+native cancellation or erasing the typed body failure. This evidence does not
+require a general Cause algebra or another cleanup combinator.
+
+## Context: the scope helps; the remaining wiring is local
+
+[`provideScoped`](../scope.md) removed explicit `try`/`finally` and release
+coordination across success, returned failure and cancellation from the batch
+policy. The application still had to adapt native ownership: `disown` moves the
+descriptor into a private `Input` slot, and the finalizer clears the slot and
+`adopt`s it back for lexical drop. The resource no longer has compile-time
+leak protection while managed this way. A synchronous lexical-only file reader
+would not need this adapter; the checker deliberately exercised Effna's lifetime.
+
+The independently written reader needs `Input`; the validator needs no
+environment (`null`), and the provider needs only a path (`String`).
+[Composition](../../integration/ndjson/check.zena) adds one `provideFrom` to
+ignore the file input during validation, a reference-valued error union through
+`flatMapUnion`, and one `mapError` to widen acquisition errors to that union.
+Widening is error-channel friction, not a service lookup problem. Nothing here
+needs keyed lookup or a Layer graph. Keep explicit environments unless multiple
+independent services cause repeated wiring across real consumers; then compare
+that wiring against keyed provision with a compile-failing missing-service probe.

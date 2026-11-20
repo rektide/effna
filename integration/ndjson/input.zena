@@ -1,0 +1,50 @@
+import {Result, adopt, disown, Unmanaged} from 'zena:core';
+import {Descriptor, DescriptorFlags, FsError, resolvePreopen} from 'zena:fs';
+import {Effect} from 'rektide:effna/effect';
+
+export final class Input {
+  var #file: Unmanaged<Descriptor>?;
+
+  new(file: Unmanaged<Descriptor>) : #file = file;
+
+  async read(): Future<String> {
+    let file = this.#file;
+    if (file == null) { throw new Error('input already closed'); }
+    return await file.readString();
+  }
+
+  close(): void {
+    let file = this.#file;
+    if (file == null) { throw new Error('input already closed'); }
+    this.#file = null;
+    // Move back under Zena's lexical drop at the end of this function.
+    let owner = adopt(file);
+  }
+}
+
+export final class InputProblem {
+  phase: String;
+  error: FsError;
+  new(this.phase, this.error);
+}
+
+export let openInput: Effect<Input, InputProblem, String> = async (path: String): Future<Result<Input, InputProblem>> => {
+  try {
+    let (base, relative) = resolvePreopen(path);
+    let file = await base.openAt(relative, DescriptorFlags.Read);
+    return (true, new Input(disown(file)));
+  } catch (e) {
+    if (e is FsError) { return (false, new InputProblem('open', e)); }
+    throw e;
+  }
+};
+
+export let readInput: Effect<String, InputProblem, Input> = async (input: Input): Future<Result<String, InputProblem>> => {
+  try { return (true, await input.read()); }
+  catch (e) {
+    if (e is FsError) { return (false, new InputProblem('read', e)); }
+    throw e;
+  }
+};
+
+export async function closeInput(input: Input, _: String): Future<void> { input.close(); }

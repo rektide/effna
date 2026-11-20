@@ -1,0 +1,4 @@
+{
+  "name": "effna-ndjson-check",
+  "dependencies": {"rektide:effna": {"path": "../effna"}}
+}

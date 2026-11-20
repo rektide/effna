@@ -11,10 +11,10 @@ test "$(git -C "$fork_root" rev-parse HEAD)" = 92ab26cedddf71f8cdf2b96412e996443
 zhakram="$zhakram_root/node_modules/.bin/zhakram"
 export JCO="$zhakram_root/node_modules/.bin/jco"
 export ZENA_CLI="$fork_root/packages/cli/lib/cli.js"
-test -x "$zhakram" && test -x "$JCO" && test -r "$ZENA_CLI" || {
+if [ ! -x "$zhakram" ] || [ ! -x "$JCO" ] || [ ! -r "$ZENA_CLI" ]; then
   echo 'Prepared toolchain missing: need the zhakram/jco bins and built fork CLI.' >&2
   exit 2
-}
+fi
 
 scratch=$(mktemp -d "${TMPDIR:-$HOME/.cache/opencode/tmp}/effna-component.XXXXXX")
 printf 'Scratch: %s\n' "$scratch"

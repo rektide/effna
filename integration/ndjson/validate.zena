@@ -1,0 +1,36 @@
+import {Result} from 'zena:core';
+import {JsonObject, JsonParseError, parseJson} from 'zena:json';
+import {Effect} from 'rektide:effna/effect';
+
+export final class RecordProblem {
+  line: i32;
+  detail: String;
+  new(this.line, this.detail);
+}
+
+// Validate whole files in memory. Ignore blank lines and accept CRLF.
+export function validate(text: String): Effect<i32, RecordProblem, null> {
+  return async (_: null): Future<Result<i32, RecordProblem>> => {
+    var lineNumber = 0;
+    var count = 0;
+    for (let line in text.split('\n')) {
+      lineNumber += 1;
+      if (line.trim().length == 0) { continue; }
+      try {
+        let record = parseJson(line);
+        if (record is JsonObject) {
+          let id = record['id'];
+          if (id is String && id.length > 0) {
+            count += 1;
+            continue;
+          }
+        }
+        return (false, new RecordProblem(lineNumber, 'expected an object with a non-empty string id'));
+      } catch (e) {
+        if (e is JsonParseError) { return (false, new RecordProblem(lineNumber, 'invalid JSON')); }
+        throw e;
+      }
+    }
+    return (true, count);
+  };
+}

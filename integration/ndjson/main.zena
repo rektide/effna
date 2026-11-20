@@ -1,0 +1,28 @@
+import {exit, getArguments} from 'zena:cli';
+import {checkFile} from './check.zena';
+import {InputProblem} from './input.zena';
+import {RecordProblem} from './validate.zena';
+
+export async function main(): Future<void> {
+  let args = getArguments();
+  if (args.length < 2) {
+    console.log('usage: ndjson-check FILE ...');
+    exit(2);
+    return;
+  }
+  var failed = false;
+  for (var i = 1; i < args.length; i += 1) {
+    let path = args[i];
+    let result = await checkFile(new GrowableArray<Error>())(path);
+    if (let (true, count) = result) { console.log(`${path}: OK (${count} records)`); }
+    else if (let (false, problem) = result) {
+      failed = true;
+      if (problem is RecordProblem) {
+        console.log(`${path}:${problem.line}: ${problem.detail}`);
+      } else if (problem is InputProblem) {
+        console.log(`${path}: ${problem.phase}: ${problem.error.message}`);
+      }
+    }
+  }
+  if (failed) { exit(1); }
+}

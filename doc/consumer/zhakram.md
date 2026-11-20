@@ -54,3 +54,6 @@ passes only when the control runs and the recorded parser failure is reproduced.
 Set `TMPDIR` to a writable disk-backed directory if the default scratch root
 `$HOME/.cache/opencode/tmp` is not available. A successful Effna compilation
 would invalidate this blocker; it would not yet prove resource release.
+
+The [standalone file checker](ndjson.md) exercises the release and failure
+questions on Effna's supported preview without implying that zhakram can use it.

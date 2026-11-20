@@ -1,0 +1,56 @@
+{
+  "effna-scope-drain": {
+    "trace": "scopeAddFinalizerExit registers an open-scope callback or immediately invokes a late callback with the saved closed exit. scopeClose enters uninterruptibly; scopeCloseUnsafe changes state to Closed before invoking releases and returns immediately on repeat. The sequential drain iterates the registration map backwards and yields each finalizer's Exit before starting the next, collecting failures rather than abandoning later releases. Preserve the closed-state linearization and await-before-next cut.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L4035-L4057", "packages/effect/src/internal/effect.ts#L4079-L4101", "packages/effect/src/internal/effect.ts#L4120-L4157"],
+    "requires": {},
+    "boundary": "A native async finalizer stack plus stored close Exit suffices. A concurrent second close sees Closed and returns immediately; these lines do not promise that it joins an already-running first drain."
+  },
+  "effna-scope-nested": {
+    "trace": "scopeForkUnsafe creates a child and registers its close callback in the parent keyed by the child; if parent is closed it inherits the closed state. Closing a child removes its parent entry before draining, and its own closed state prevents rerunning. For parallel strategy scopeCloseFinalizers forks each release immediately, then fiberAwaitAll joins the started fibers and combines exits. Preserve detachable parent registration and joining all gated releases.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L4042-L4057", "packages/effect/src/internal/effect.ts#L4079-L4116", "packages/effect/src/internal/effect.ts#L4160-L4175"],
+    "requires": {"effna-scope-drain": "Nested scopes use the same keyed finalizer registration and closed state; their parallel close uses the general scope drain.", "effna-fiber-observe": "The traced parallel branch awaits all finalizer fibers before completing close."},
+    "boundary": "Parallel close skips a finalizer keyed by the closing fiber to avoid self-deadlock; it is not unconditional execution of every possible registration. Native task joins could provide parallelism without adopting the full upstream fiber API."
+  },
+  "effna-scope-acquire": {
+    "trace": "acquireRelease captures context, enters uninterruptibleMask, gets the scope and taps successful acquisition to register release with that captured context and the eventual scope exit. Default acquisition itself is masked, and registration completes before interruption can be delivered on restoring the caller; a failed acquire never executes the tap. Preserve the successful-acquire-to-registration handoff and original release environment.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L4241-L4257", "packages/effect/src/internal/effect.ts#L4120-L4131", "packages/effect/src/internal/effect.ts#L4729-L4741"],
+    "requires": {"effna-scope-drain": "Successful acquisition registers the release in the scope, which later invokes it once with the stored exit."},
+    "boundary": "An atomic native cancellation shield can supply the handoff without the entire effna-fiber-mask API. options.interruptible explicitly restores interruptibility for acquisition only; registration still runs under the mask."
+  },
+  "effna-scope-on-exit": {
+    "trace": "onExit installs an OnExit frame whose failure branch converts a thrown callback to Die and invokes combineFinalizerCause on the failing body exit and cleanup effect. combineFinalizerCause catches cleanup failure, combines causes and elects defects; if cleanup succeeds it returns the original failure. The outer frame sees the resulting failure, not a success. Preserve the order, propagation and actual defect election rather than assuming both typed errors survive.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L184-L200", "packages/effect/src/internal/effect.ts#L4071-L4077", "packages/effect/src/internal/effect.ts#L4272-L4304", "packages/effect/src/internal/effect.ts#L4315-L4343"],
+    "requires": {"effna-fiber-continuations": "Nested onExit frames unwind on failure so the outer observer sees the cleanup-adjusted result."},
+    "boundary": "Per-effect onExit is not itself the scope registry effna-scope-drain; direct finalizer failure and thrown finalizer construction are distinct paths, both converted into failed effects here."
+  },
+  "effna-scope-lease": {
+    "trace": "RcMap.get enters a mask, increments an existing entry refCount or creates one entry scope and a deferred lookup for the key, then registers the borrower's release before restoring the await. release decrements and keeps resources while count remains positive; at zero it either closes immediately or starts a map-owned TTL fiber which rechecks the deadline, refCount and entry identity before removal and scope close. Reacquisition after expiry creates a fresh entry. Preserve identity checks and timer ownership independent of the last borrower.",
+    "evidence": ["packages/effect/src/RcMap.ts#L346-L399", "packages/effect/src/RcMap.ts#L489-L543"],
+    "requires": {"effna-scope-drain": "Each entry owns a scope for acquired resources and each borrower scope registers its count-decrement finalizer."},
+    "boundary": "This keyed acceptance follows RcMap, not necessarily the entire RcRef API. A clock, timer and single-result sharing primitive are smaller requirements than full scheduled recurrence or a general cache."
+  },
+  "effna-scope-pool": {
+    "trace": "Pool.get leases an available item or enters a cancellation-aware FIFO waiter loop; leaseItem increments refCount and registers item.release in the borrower scope. invalidate identifies the item, prevents reclaim, and invalidatePoolItem removes it from availability. While still leased it marks invalidated and starts resize immediately; the last release calls invalidatePoolItem again, which removes the item and closes its allocation scope exactly once. resize allocates a fresh item and wakes waiters as each item arrives.",
+    "evidence": ["packages/effect/src/Pool.ts#L485-L497", "packages/effect/src/Pool.ts#L572-L696", "packages/effect/src/Pool.ts#L865-L878", "packages/effect/src/Pool.ts#L981-L1006", "packages/effect/src/Pool.ts#L1008-L1045", "packages/effect/src/Pool.ts#L1056-L1086"],
+    "requires": {"effna-scope-drain": "Borrower scopes register lease release and each pool item's allocation scope owns its resource finalizers."},
+    "boundary": "Important acceptance nuance: invalidation can start the replacement before the old lease returns, even at nominal capacity one, because invalidated items stop counting as active. It does not guarantee the second borrower remains parked until release. Native wait queues and a bounded pool state can replace general effna-scope-lease."
+  },
+  "effna-scope-refresh": {
+    "trace": "ScopedRef.fromAcquire forks owner and generation scopes, acquires inside the generation, closes on acquisition failure and stores generation plus value. set serializes through a permit, forks a temporary generation, and acquires into it; acquisition failure closes that generation without changing the old pair. On success it closes the previous generation before storing the new pair, and closes the new generation if old close fails. Preserve failure rollback, serialization and owner-close checks.",
+    "evidence": ["packages/effect/src/ScopedRef.ts#L56-L72", "packages/effect/src/ScopedRef.ts#L87-L100", "packages/effect/src/ScopedRef.ts#L182-L205"],
+    "requires": {"effna-scope-nested": "Each generation is a child scope; failed temporary acquisition and successful replacement close the appropriate generation and detach it from the owner.", "effna-scope-drain": "Closing a generation executes its resource finalizers."},
+    "boundary": "Old release happens before publishing the new pair, not after. If old release itself fails, the newly acquired generation is closed and the old stored pair can point to an already-closed generation; the acceptance only promises preservation on acquisition failure."
+  },
+  "effna-scope-reload": {
+    "trace": "Resource.manual captures construction context and creates ScopedRef from Exit(acquire), so an initial acquisition is stored even if it fails. Resource.auto then forks a scoped Effect.schedule of ignoreCause(refresh); refresh calls ScopedRef.set with a mapped successful Exit, so a failed refresh fails before replacement and the previous result remains. get flattens the stored Exit. Preserve scoped scheduler lifetime and failed-refresh retention.",
+    "evidence": ["packages/effect/src/Resource.ts#L103-L115", "packages/effect/src/Resource.ts#L133-L140", "packages/effect/src/Resource.ts#L160-L161", "packages/effect/src/Resource.ts#L190-L191", "packages/effect/src/ScopedRef.ts#L182-L205"],
+    "requires": {"effna-scope-refresh": "Resource.refresh delegates replacement and failure rollback to ScopedRef.set.", "effna-fiber-supervise": "Resource.auto uses forkScoped so the background refresh loop belongs to and ends with the owner scope."},
+    "boundary": "Schedule controls subsequent executions; its exact initial execution and recurrence count must be checked against Effect.schedule semantics and the selected schedule, not inferred from Resource.auto alone. Initial acquisition is captured as an Exit, unlike refresh failures."
+  },
+  "effna-scope-cache": {
+    "trace": "ScopedCache.makeWith installs an owner finalizer that sets state Closed then invalidates the detached batch of entry scopes. get rejects Closed; an open miss installs an entry scope and deferred, launches a lookup fiber and has readers await the deferred. The lookup onExit, if the cache has closed by completion, publishes an interrupt instead of its result and closes its entry scope. Shutdown clears the map, closes entry scopes in parallel and waits for those close fibers. Preserve closed-before-cleanup and the late-lookup completion guard.",
+    "evidence": ["packages/effect/src/ScopedCache.ts#L166-L191", "packages/effect/src/ScopedCache.ts#L281-L343", "packages/effect/src/ScopedCache.ts#L346-L371", "packages/effect/src/ScopedCache.ts#L785-L797", "packages/effect/test/ScopedCache.test.ts#L184-L207"],
+    "requires": {"effna-scope-drain": "Owner finalization closes all entry scopes, releasing acquired resources and preventing new gets after state becomes Closed."},
+    "boundary": "Acceptance ambiguity: owner close closes entry scopes but the cited lookup fiber is detached and not explicitly registered in that scope. The upstream test opens the lookup gate after close before awaiting interruption; it does not show pending gets interrupt promptly at close while the gate remains shut. Do not claim that stronger timing guarantee from this witness."
+  }
+}

@@ -78,3 +78,8 @@ verify_file "$scratch/batch.strace" fixtures/after.ndjson 'fixtures/after.ndjson
 trace "$scratch/faults.strace" faults-probe.zena
 verify_file "$scratch/faults.strace" fixtures/rejects.ndjson 'typed line failure + release fault:'
 verify_file "$scratch/faults.strace" fixtures/passes.ndjson 'native interruption + release fault:'
+
+# Check the same typed-failure fixture in a separate process so each trace
+# must contain exactly one open and close of the descriptor under test.
+trace "$scratch/late-cancel.strace" faults-probe.zena late-cancel
+verify_file "$scratch/late-cancel.strace" fixtures/rejects.ndjson 'late owner cancellation + release fault:'

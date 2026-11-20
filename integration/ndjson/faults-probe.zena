@@ -1,6 +1,7 @@
-import {Completer, TaskGroup} from 'zena:async';
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {getArguments} from 'zena:cli';
 import {Result} from 'zena:core';
-import {Interrupted, awaitExit} from 'rektide:effna/exit';
+import {Defect, Interrupted, awaitExit} from 'rektide:effna/exit';
 import {ScopeCleanupError, provideScoped} from 'rektide:effna/scope';
 import {Problem, checkFile} from './check.zena';
 import {Input, InputProblem, closeInput, openInput} from './input.zena';
@@ -13,23 +14,26 @@ async function closeThenFault(input: Input, path: String): Future<void> {
   throw injected;
 }
 
+function expectTypedCleanup(e: Error, faults: GrowableArray<Error>): void {
+  if (e is ScopeCleanupError<i32, Problem>) {
+    let body = e.bodyResult;
+    if (body != null) {
+      if (let (false, problem) = body) {
+        if (problem is RecordProblem && problem.line == 2 && e.bodyError == null &&
+            e.releases.length == 1 && e.releases[0] == injected && faults.length == 0) { return; }
+      }
+    }
+  }
+  throw e;
+}
+
 async function typedFailure(): Future<void> {
   let faults = new GrowableArray<Error>();
   try { await checkFile(faults, closeThenFault)('fixtures/rejects.ndjson'); }
   catch (e) {
-    if (e is ScopeCleanupError<i32, Problem>) {
-      let body = e.bodyResult;
-      if (body != null) {
-        if (let (false, problem) = body) {
-          if (problem is RecordProblem && problem.line == 2 && e.bodyError == null &&
-              e.releases.length == 1 && e.releases[0] == injected && faults.length == 0) {
-            console.log('typed line failure + release fault: ScopeCleanupError');
-            return;
-          }
-        }
-      }
-    }
-    throw e;
+    expectTypedCleanup(e, faults);
+    console.log('typed line failure + release fault: ScopeCleanupError');
+    return;
   }
   throw new Error('expected combined body and release failure');
 }
@@ -56,7 +60,37 @@ async function cancelledBody(): Future<void> {
   console.log('native interruption + release fault: Interrupted and caller-owned sink');
 }
 
+async function cancelledDuringRelease(): Future<void> {
+  let entered = new Completer<void>();
+  let drop = new Completer<void>();
+  let faults = new GrowableArray<Error>();
+  let program = checkFile(faults, async (input: Input, path: String): Future<void> => {
+    entered.complete();
+    await drop.future;
+    await closeThenFault(input, path);
+  });
+  let owner = new TaskGroup();
+  let worker = owner.spawn(() => program('fixtures/rejects.ndjson'));
+  let observation = awaitExit<i32, Problem>(worker);
+  // Closing has started, so the typed body already settled. Only its owner
+  // is cancelled; the observer can still see the future's actual channel.
+  await entered.future;
+  owner.cancel();
+  drainMicrotasks();
+  if (worker.isCompleted || observation.isCompleted) { throw new Error('reported before the descriptor could close'); }
+  drop.complete();
+
+  let outcome = await observation;
+  if (!(outcome is Defect)) { throw new Error('expected a cleanup defect, not interruption or a returned Result'); }
+  expectTypedCleanup(outcome.error, faults);
+  try { await owner.join(); } catch (error) { if (error != outcome.error) { throw error; } }
+  console.log('late owner cancellation + release fault: ScopeCleanupError');
+}
+
 export async function main(): Future<void> {
+  let args = getArguments();
+  if (args.length == 2 && args[1] == 'late-cancel') { await cancelledDuringRelease(); return; }
+  if (args.length != 1) { throw new Error('expected no arguments or late-cancel'); }
   await typedFailure();
   await cancelledBody();
 }

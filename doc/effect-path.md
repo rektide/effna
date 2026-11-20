@@ -1,16 +1,18 @@
 ---
 type: Experiment
 title: Sending notices with Effect-style programs in Zena
-description: Runnable probes of sequencing, selective recovery, batch reporting, shared service construction, and scoped queue workers.
+description: Runnable probes of sequencing, selective recovery, batch reporting, scoped queue workers, and shared dependency graphs.
 resource: /doc/effect-path.md
 status: exploratory
 generated:
   by: model:openai/gpt-6.2-astra#medium
   at: 2026-11-19
 updated:
-  by: model:openai/gpt-6.2-astra
-  at: 2026-11-19
+  by: model:openai/gpt-6.2-sol#high
+  at: 2026-11-20
 sources:
+  - resource: "opencode://ses_e08e85471ffeMm1pr7weMKb57a"
+    title: Wired the dispatch clients through a shared Layer and verified split connections and constructor failure
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
     title: Applied a one-slot queue and scoped session to the notice worker, then checked the handoff and teardown boundaries
   - resource: "opencode://ses_e0c627795ffeN2NF3gUOWzDCqQ"
@@ -49,10 +51,22 @@ zena run notice-queue.zena
 
    The two batches run the same [`sync`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L1236-L1264) effect to open their service directories. Each call allocates a fresh attempt log, so after the second batch throws its caller can inspect `broken;` without changing the first log, `full;ada;`. Like Effect's constructor, effna's `sync` defers the synchronous thunk and does not turn throws into expected failures.
 
-4. [Share one mailer per application run](../examples/notice-build.zena). `provideScoped(program, acquire, release, faults)` supplies the same open connection to Ada and Ben. Running the program twice yields two distinct outboxes, each containing both notices; each disconnects once. Acquisition happens on run even if the consumer never uses the service. This is single-service provision: unlike Effect's [memoized Layer constructor](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Layer.ts#L376-L414), it does not deduplicate separate providers in a dependency graph.
+4. [Share one mailer per application run](../examples/notice-build.zena). `provideScoped(program, acquire, release, faults)` supplies the same open connection to Ada and Ben. Running the program twice yields two distinct outboxes, each containing both notices; each disconnects once. Acquisition happens on run even if the consumer never uses the service. This is single-service provision; use a [Layer graph](#share-a-transport-between-independently-built-clients) when separate service constructors need to share a dependency.
 
    **Where to put retry:** when a retry needs a fresh connection, wrap the entire scoped attempt in [`retry`](retry.md). The [integration test](../test/scoped-retry_test.zena) advances time while disconnect is held: the backoff starts only after disconnect finishes. A disconnect fault preserves both the original refusal and the cleanup error and stops retry. At the delivery boundary, the [notice policy](../examples/notice-retry.zena) retries a pre-acceptance refusal but leaves a lost receipt for reconciliation rather than sending twice.
 
 5. [Queue delivery requests](../examples/notice-queue.zena). Ada fills the only slot and Ben's producer parks. The worker takes Ada and starts the existing `sendNotice` program, but Ada's mailer call waits on a gate. Ben's offer succeeds while that gate is still closed. The driver calls `end`, releases Ada, and checks that the worker stops after exactly `ada;ben;`. The worker records each take in `inFlight` before starting delivery. See the [queue contract](queue.md) for graceful drain, shutdown, and why the worker starts the take outside its shield.
 
    The worker uses [`acquireRelease` inside `scoped`](scope.md) to hold a session over a connection. The driver holds disconnect on a second gate: the worker cannot report completion before it logs out and disconnect finishes. A rejected delivery for Ben stays a typed `MailboxFull` after teardown. In a third run the driver cancels while Ada's delivery is parked; disconnect still finishes before native cancellation, and `inFlight` still identifies Ada. The example then explicitly discards the buffered Ben rather than claiming cancellation drained the queue.
+
+## Share a transport between independently built clients
+
+The [dispatch program](../examples/dispatch/program.zena) requires an `Outbox` and a `Journal`. It sends once, then records the returned receipt. Neither step knows how the clients get their connection. The [dispatch wiring](../examples/dispatch-build.zena) uses [`rektide:effna/layer`](../src/layer.zena) to supply it:
+
+1. `resource` pairs opening the transport with disconnecting it. Separate `effect` recipes build the Outbox and Journal clients from an open transport.
+2. `provide` feeds the **same transport recipe object** to both client recipes. `merge` builds Outbox first and Journal second, keeping their outputs in a pair. `provideFrom` adapts that pair to the program's ports record.
+3. `runScoped` starts a fresh build each time and runs the program only if both constructors succeed. Within a run it reuses the result of the shared recipe by identity; it releases the transport before returning.
+
+From `examples/`, run `zena run dispatch-build.zena`. Running the same shared graph twice opens two distinct transports in total: each run records one accepted delivery on its own transport and closes it once. If the Journal constructor returns `JournalUnavailable` after the Outbox is built, the program never sends and the scope still closes the one transport. If the branches deliberately receive **different** transport recipe objects, both constructors succeed and the Outbox accepts the delivery, but the Journal returns `Unrecorded` and both transports close. That last case is a recording failure, not a refusal to send; retrying the whole program could send twice.
+
+To check the transport model without Layer, run `zena run dispatch/transport-check.zena`. A fresh journal connection rejects the receipt issued by a separate delivery connection.

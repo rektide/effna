@@ -1,0 +1,116 @@
+import {Result} from 'zena:core';
+import {Effect, mapError, provideFrom, sync} from 'rektide:effna/effect';
+import {Layer, effect, merge, provide, resource, runScoped} from 'rektide:effna/layer';
+import {Journal, Unrecorded} from './dispatch/journal.zena';
+import {Outbox} from './dispatch/outbox.zena';
+import {DeliveryIssue, Ports, sendRecorded} from './dispatch/program.zena';
+import {Transport} from './dispatch/transport.zena';
+
+class JournalUnavailable {}
+type DispatchIssue = DeliveryIssue | JournalUnavailable;
+type Clients = (Outbox, Journal);
+
+class BuildProbe {
+  journalAvailable: boolean;
+  new(this.journalAvailable);
+  opened = new GrowableArray<Transport>();
+  var closes = 0;
+  var constructors = '';
+}
+
+function transportRecipe(probe: BuildProbe): Layer<Transport, DispatchIssue, null> {
+  return resource<Transport, DispatchIssue, null>(
+    sync<Transport, DispatchIssue, null>(() => {
+      let connection = new Transport();
+      probe.opened.push(connection);
+      return connection;
+    }),
+    async (connection: Transport, _: null): Future<void> => {
+      connection.disconnect();
+      probe.closes += 1;
+    });
+}
+
+function wire(probe: BuildProbe, shareTransport: boolean): Effect<i32, DispatchIssue, null> {
+  let outbox = effect<Outbox, DispatchIssue, Transport>(
+    async (connection: Transport): Future<Result<Outbox, DispatchIssue>> => {
+      probe.constructors += 'outbox;';
+      return (true, connection.outbox());
+    });
+  let journal = effect<Journal, DispatchIssue, Transport>(
+    async (connection: Transport): Future<Result<Journal, DispatchIssue>> => {
+      probe.constructors += 'journal;';
+      if (!probe.journalAvailable) { return (false, new JournalUnavailable()); }
+      return (true, connection.journal());
+    });
+  // In the shared graph both branches reference the same Layer object. The
+  // control builds an equivalent recipe with a different identity instead.
+  let transport = transportRecipe(probe);
+  let journalTransport = if (shareTransport) { transport } else { transportRecipe(probe) };
+  let clients = merge<Outbox, Journal, DispatchIssue, null>(
+    provide<Outbox, Transport, DispatchIssue, null>(outbox, transport),
+    provide<Journal, Transport, DispatchIssue, null>(journal, journalTransport));
+
+  let delivery = mapError<i32, DeliveryIssue, DispatchIssue, Ports>(sendRecorded('ada'),
+    (issue: DeliveryIssue): DispatchIssue => issue);
+  let use = provideFrom<i32, DispatchIssue, Ports, Clients>(delivery,
+    (pair: Clients): Ports => {
+      let (outbox, journal) = pair;
+      return {outbox, journal};
+    });
+  return runScoped<i32, Clients, DispatchIssue, null>(clients, use, new GrowableArray<Error>());
+}
+
+export async function main(): Future<void> {
+  let ready = new BuildProbe(true);
+  let unavailable = new BuildProbe(false);
+  let run = wire(ready, true);
+  let failBuild = wire(unavailable, true);
+  if (ready.opened.length != 0 || unavailable.opened.length != 0 ||
+      ready.constructors != '' || unavailable.constructors != '') {
+    throw new Error('constructed a service before running');
+  }
+  for (let n in 1..3) {
+    let result = await run(null);
+    if (let (true, receipt) = result) {
+      if (receipt != 1) { throw new Error('unexpected receipt'); }
+    } else { throw new Error('delivery was not recorded'); }
+    if (ready.opened.length != n || ready.closes != n) { throw new Error('expected one open and close per run'); }
+    let connection = ready.opened[n - 1];
+    if (!connection.closed || connection.accepted != 1 || connection.recorded != 1) {
+      throw new Error('delivery and journal did not share one owned connection');
+    }
+  }
+  if (ready.opened[0] == ready.opened[1] || ready.constructors != 'outbox;journal;outbox;journal;') {
+    throw new Error('expected fresh clients and connection on each run');
+  }
+  console.log('two runs: one connection each, one accepted delivery recorded, then disconnected');
+
+  let failure = await failBuild(null);
+  if (let (false, issue) = failure) {
+    if (!(issue is JournalUnavailable)) { throw new Error('wrong construction failure'); }
+  } else { throw new Error('expected the journal constructor to fail'); }
+  if (unavailable.opened.length != 1 || unavailable.closes != 1 || unavailable.constructors != 'outbox;journal;') {
+    throw new Error('expected both constructors to run and one connection to open and close');
+  }
+  let connection = unavailable.opened[0];
+  if (!connection.closed || connection.accepted != 0 || connection.recorded != 0) {
+    throw new Error('failed build sent a delivery or leaked the connection');
+  }
+  console.log('journal build failed: no delivery sent, connection disconnected');
+
+  let split = new BuildProbe(true);
+  let notRecorded = await wire(split, false)(null);
+  if (let (false, issue) = notRecorded) {
+    if (!(issue is Unrecorded && issue.receipt == 1)) { throw new Error('wrong split transport failure'); }
+  } else { throw new Error('journal accepted a receipt from a separate connection'); }
+  if (split.opened.length != 2 || split.closes != 2) { throw new Error('expected two owned connections'); }
+  let deliveryConnection = split.opened[0];
+  let journalConnection = split.opened[1];
+  if (deliveryConnection == journalConnection || !deliveryConnection.closed || !journalConnection.closed ||
+      deliveryConnection.accepted != 1 || deliveryConnection.recorded != 0 ||
+      journalConnection.accepted != 0 || journalConnection.recorded != 0) {
+    throw new Error('split graph must send once, record nothing, and close both connections');
+  }
+  console.log('distinct recipes: delivery accepted, receipt rejected, both connections disconnected');
+}

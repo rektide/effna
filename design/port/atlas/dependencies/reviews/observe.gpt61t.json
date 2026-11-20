@@ -1,0 +1,68 @@
+{
+  "effna-observe-config": {
+    "trace": "Config.schema derives a string-tree codec, loads the cursor at the full nested path, and wraps decode errors in a Pointer. It returns a semantic-absence Result only when no relevant provider input exists; malformed present data fails the Effect. withDefault maps only the inner absent Result to a fallback, not the failed Effect. Preserve this two-channel distinction and the full path.",
+    "evidence": ["packages/effect/src/Config.ts#L499-L509", "packages/effect/src/Config.ts#L867-L896"],
+    "requires": {},
+    "boundary": "The pinned implementation uses schema string-tree decoding and SchemaIssue pointers, but a port can implement integer parsing, presence and path-carrying errors directly without the entire effna-schema-canonical or effna-schema-parse acceptance. Config.orElse is different: it catches all ConfigErrors."
+  },
+  "effna-observe-logs": {
+    "trace": "logWithLevel compares the event level against the fiber's cached minimum before invoking any logger, passing event time, cause, message and fiber. Scoped annotations copy the current annotation record into fiber context and install a finalizer that restores affected keys. A logger can read annotations from the passed fiber. Preserve filtering before delivery and scope-local restoration rather than a process-global mutable annotation map.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L6644-L6665", "packages/effect/src/internal/effect.ts#L6731-L6771", "packages/effect/src/observability/OtlpLogger.ts#L229-L238"],
+    "requires": {},
+    "boundary": "Fiber-local context and restoration are shared primitives; the export-specific OTLP logger cited to show annotation lookup is not required for a simple in-memory logger."
+  },
+  "effna-observe-spans": {
+    "trace": "withSpan delegates to useSpan and provides the new span as parent only inside the wrapped effect. makeSpanUnsafe selects an explicit parent or the currently propagating fiber span. useSpan registers endSpan on the fiber's exit; endSpan checks whether it is already ended before recording the actual Exit. Preserve dynamic parent restoration, propagation across async boundaries, and one terminal transition.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L6091-L6103", "packages/effect/src/internal/effect.ts#L6248-L6257", "packages/effect/src/internal/effect.ts#L6260-L6280", "packages/effect/src/internal/effect.ts#L6314-L6340"],
+    "requires": {},
+    "boundary": "A fiber context and exit finalizer are smaller primitives than a telemetry exporter; the acceptance uses an in-memory tracer and does not need OTLP."
+  },
+  "effna-observe-metric": {
+    "trace": "Metric.update obtains the current context and calls updateUnsafe. Metric's hook merges its static and contextual attributes into a series key, looks the key up in the context registry, and creates hooks only for a new series. Counter hooks add updates into their private count, and snapshotUnsafe reads each registered hook. Preserve a stable per-instrument/attribute identity and distinct accumulators.",
+    "evidence": ["packages/effect/src/Metric.ts#L1698-L1721", "packages/effect/src/Metric.ts#L1744-L1765", "packages/effect/src/Metric.ts#L1775-L1804", "packages/effect/src/Metric.ts#L2777-L2787", "packages/effect/src/Metric.ts#L3277-L3282"],
+    "requires": {},
+    "boundary": "A map keyed by metric identity and normalized label set suffices. The default registry is shared by contexts without an override, so tests requiring isolation must provide a fresh registry (Metric.ts lines 1650-1667)."
+  },
+  "effna-observe-export": {
+    "trace": "OtlpTracer constructs an exporter whose body wraps serialized spans in resourceSpans; ending a sampled span pushes makeOtlpSpan, preserving trace, span and parent IDs. The shared exporter builds an HTTP request from buffered data and runs it through client.execute. Its scope finalizer initiates a final export and awaits export fibers subject to a shutdown timeout. Preserve resource wrapping, IDs and finalization ordering.",
+    "evidence": ["packages/effect/src/observability/OtlpTracer.ts#L80-L109", "packages/effect/src/observability/OtlpTracer.ts#L283-L292", "packages/effect/src/observability/OtlpTracer.ts#L385-L400", "packages/effect/src/observability/OtlpExporter.ts#L223-L239", "packages/effect/src/observability/OtlpExporter.ts#L253-L266"],
+    "requires": {"effna-observe-spans": "The acceptance creates and ends a span and requires its original trace and span identity to be exported; OtlpTracer is the tracer supplying those operations."},
+    "boundary": "An injected in-memory HTTP client is sufficient; a network stack is optional. Final flush is bounded and skipped when disabled, so this is not unconditional delivery under transport failure."
+  },
+  "effna-observe-devtools": {
+    "trace": "The client wraps the current tracer, sends a snapshot at start and another after the original end, copying traceId and spanId in each. Its stream uses an NDJSON schema duplex on the socket; disconnect closes the stream scope before retrying, while finalization sets closing, interrupts the queue and awaits or interrupts the fiber. The server decodes requests and shuts down both per-connection queues when the stream ends. Preserve identity across frames and distinguish connection release from client-layer shutdown.",
+    "evidence": ["packages/effect/src/devtools/DevToolsClient.ts#L48-L65", "packages/effect/src/devtools/DevToolsClient.ts#L84-L107", "packages/effect/src/devtools/DevToolsClient.ts#L201-L239", "packages/effect/src/devtools/DevToolsServer.ts#L64-L95"],
+    "requires": {"effna-observe-spans": "The integration wraps a live tracer and reports the same span at start and end, so creation, identity and ending of spans are needed."},
+    "boundary": "A test duplex transport and NDJSON framing are enough; full host socket or complete schema-port acceptance is not necessary. Disconnect releases the current connection but the still-open client retries; permanent shutdown requires closing its scope."
+  },
+  "effna-observe-test-services": {
+    "trace": "TestClock.sleep registers a timestamped latch, awaits it, and removes it on release; adjust moves virtual time via run, which pops and wakes due sleepers in order before advancing to the target. layer supplies the test clock and scheduler in a local context; withLive provides the captured original clock to a subeffect. Preserve wake ordering and context substitution so the outer original clock is not overwritten.",
+    "evidence": ["packages/effect/src/testing/TestClock.ts#L325-L364", "packages/effect/src/testing/TestClock.ts#L468-L489", "packages/effect/src/testing/TestClock.ts#L529-L535", "packages/effect/src/testing/TestClock.ts#L571-L577"],
+    "requires": {},
+    "boundary": "A virtual clock, sleeper queue, scoped context override and fiber suspension suffice; TestConsole and schema test helpers are outside this acceptance. Layer closure itself finalizes warnings; restoration follows contextual provision, not a global clock mutation."
+  },
+  "effna-observe-test-runner": {
+    "trace": "The Vitest layer helper creates one scope, builds its layer with a memo map and caches the context effect; all block tests receive that context. It closes the scope once via afterAll or after the last non-retried test. The standalone live tester uses scoped execution without providing TestEnv, unlike effect tests that install TestClock and TestConsole. Preserve suite-wide cache, failure-safe scope release and the live/test distinction.",
+    "evidence": ["packages/vitest/src/internal/internal.ts#L340-L345", "packages/vitest/src/internal/internal.ts#L389-L407", "packages/vitest/src/internal/internal.ts#L418-L458", "packages/vitest/src/internal/internal.ts#L487-L493"],
+    "requires": {},
+    "boundary": "The test service layer is an integration option, not a hard prerequisite to a live test or shared fixture. A live test nested inside an already test-clock-provided context may still inherit it; exclusion or explicit live clock is needed. The named suite releases in afterAll, whereas an anonymous block may release immediately after its last test."
+  },
+  "effna-observe-scrape": {
+    "trace": "PrometheusMetrics.format snapshots the current registry, groups series by sanitized metric name and renders each counter with its own labels and value. Label formatting escapes backslash, quote and newline before embedding quoted values. Preserve per-series samples and escaping in that order.",
+    "evidence": ["packages/effect/src/observability/PrometheusMetrics.ts#L108-L112", "packages/effect/src/observability/PrometheusMetrics.ts#L129-L152", "packages/effect/src/observability/PrometheusMetrics.ts#L248-L255", "packages/effect/src/observability/PrometheusMetrics.ts#L292-L314", "packages/effect/src/observability/PrometheusMetrics.ts#L390-L397"],
+    "requires": {"effna-observe-metric": "The scrape obtains the two independently accumulated labeled counter samples via Metric.snapshotUnsafe."},
+    "boundary": "Text formatting can be exercised without running an HTTP server; a Prometheus parser is test-side verification rather than an implementation prerequisite."
+  },
+  "effna-observe-metric-export": {
+    "trace": "Each export snapshots current series, creates per-series next-state maps, computes delta against last acknowledged values, and returns a serialized body plus onSuccess. The exporter runs onSuccess only after client.execute succeeds. Its snapshot sequence check prevents an older completion from replacing a newer checkpoint. Preserve acknowledgment-based advancement, per-series keys and the monotonic completion guard.",
+    "evidence": ["packages/effect/src/observability/OtlpMetrics.ts#L118-L135", "packages/effect/src/observability/OtlpMetrics.ts#L143-L174", "packages/effect/src/observability/OtlpMetrics.ts#L371-L402", "packages/effect/src/observability/OtlpExporter.ts#L223-L245"],
+    "requires": {"effna-observe-metric": "The exporter snapshots series and computes each delta from its independent cumulative counter state."},
+    "boundary": "The exporter temporarily disables itself for 60 seconds after an unhandled failed transport; the successful retry must account for that window. Concurrent snapshots may overlap and report duplicate delta ranges; the sequence guard prevents checkpoint regression, not exactly-once delivery. Shared transport buffering is narrower than the full span-focused effna-observe-export acceptance."
+  },
+  "effna-observe-log-export": {
+    "trace": "The OTLP logger creates a record synchronously on each logger invocation before buffering. It converts options.date milliseconds to event nanoseconds, separately reads clock nanoseconds for observed time, captures fiber annotations, and obtains the nearest propagation-enabled cached span for traceId and spanId. Export batches already-formed records. Preserve timestamp sources and event-time correlation rather than reading current context at flush.",
+    "evidence": ["packages/effect/src/observability/OtlpLogger.ts#L78-L106", "packages/effect/src/observability/OtlpLogger.ts#L227-L267"],
+    "requires": {"effna-observe-logs": "The logger receives an event date, fiber annotations and message from the log delivery mechanism.", "effna-observe-spans": "The log record reads the current propagating span identity to correlate a nested log."},
+    "boundary": "Observed time is captured when the logger makes the record, not when the later batch is sent. The two can differ if the input event timestamp and observation clock differ; delayed batching alone does not establish that difference."
+  }
+}

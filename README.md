@@ -37,6 +37,8 @@ sources:
 
 # effna
 
+See the [development roadmap](ROADMAP.md) for the supported-core target, cross-language comparison work, and the next downstream adoption milestone.
+
 **Run a long-lived application:** `startIn` from `rektide:effna/layer` builds one service graph for independent submissions. Shutdown rejects new work, interrupts all admitted workers, and waits for cleanup before releasing shared resources. See the [application guide](doc/application.md) or run `zena run examples/dispatch-application.zena`.
 
 Two examples exercise the library across modules: [share an owned mailer between senders](examples/notice-build.zena) with `provideScoped`, or [retry a refused delivery on a virtual clock](examples/notice-retry.zena). The [application guide](doc/effect-path.md) explains where to place retry when an attempt owns a connection.

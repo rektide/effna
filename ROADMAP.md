@@ -1,0 +1,44 @@
+---
+type: Roadmap
+title: Developing effna as an Effect port
+description: Release outcomes, architectural decisions, adoption criteria and stewardship for the Zena port.
+resource: /ROADMAP.md
+status: proposed
+generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
+sources:
+  - { resource: "opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0", title: Set the development direction after the dispatch application milestone }
+  - { resource: /design/port/luffect0.gpt61t.md, title: Original port strategy, upstream drift, and consumer-driven sequencing }
+  - { resource: /doc/application.md, title: Current long-lived application boundary }
+  - { resource: /doc/exit.md, title: Worker outcome and combined-cause limits }
+  - { resource: "https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect", title: Canonical Effect 4.1.4 baseline }
+  - { resource: "https://github.com/rektide/zhakram/blob/5e90e7d211b7b482c40a4e5e34f926c3cfc57af3/README.md", title: Candidate downstream with real component resources and host-side observation }
+---
+
+# Developing effna as an Effect port
+
+**Target:** a Zena application author can write typed business operations, assemble their services once, and rely on the runtime to stop work and release host resources on shutdown. Effect is the specification for those observable behaviors. Zena tasks are the current implementation. Luffect is a source of porting lessons.
+
+The dispatch application established that these pieces compose in one domain. It remains a regression fixture. The next adoption milestone is a second, independently useful application with a real host resource. Another dispatch example cannot establish that milestone.
+
+## Release outcomes
+
+| Stage | Work and dependency | Evidence required to call it done |
+|---|---|---|
+| Application core — existing baseline | Composition and recovery; scoped services; bounded work, deadlines, retry, worker exits and application shutdown. | The [public package](zena-package.json), [dispatch consumer](examples/dispatch-application.zena) and [scope](doc/scope.md), [queue](doc/queue.md) and [application](doc/application.md) contracts are the starting point. They establish behavior on the pinned preview. |
+| Compare against Effect — active | Run the same scenarios against effna and upstream Effect 4.1.4. Start with failure short-circuiting, retry counts and release ordering. Extend to interruption and Layer sharing where the observable claim is shared. | A clean-checkout command runs both implementations, compares results and event order, and fails when one side is absent or wrong. For a deliberate divergence, record the two expected outcomes and why a Zena caller cares. Keep compiler-negative type checks separate from runtime traces. |
+| Adopt outside dispatch — next | First try a Zena guest that owns a host handle in [zhakram](https://github.com/rektide/zhakram/blob/5e90e7d211b7b482c40a4e5e34f926c3cfc57af3/README.md). Its host can observe actual resource-table activity. First compatibility check: compile and run a package-importing guest on the component toolchain; it currently uses a compiler fork. | One useful operation uses the public package; the host observes one release on success and on failure, and the consumer runs from its own checkout. Record what application code disappeared and what the author still had to do manually. A compiler mismatch is a portability finding, not an adoption. If it blocks the guest, use a CLI on the supported preview that opens, processes and closes real files; keep the component blocker independently reproducible. |
+| Establish the supported core — release candidate | Use those two consumers and the comparison results to decide which exports to support together. Resolve or explicitly constrain the two architectural questions below. | A clean downstream can obtain the declared package files and run the quickstart. CI runs public tests, cross-language comparisons and downstream smoke checks on named toolchain versions. Publish a support table by **behavior**: matched, Zena adaptation, experimental, or absent. A version bump alone does not establish this. |
+
+## Decisions with consequences for the whole port
+
+1. **Can `Future<Result<A,E>>` carry enough failure information?** Today a typed body failure plus a thrown release error is preserved in `ScopeCleanupError`; interruption plus release faults requires a caller-owned sink. Exercise both in the second consumer and compare with upstream `Exit`/`Cause`. Prefer the current representation while the caller can recover all required information. If it forces the application to reconstruct causes or loses one, decide on a common outcome representation before adding more cleanup combinators.
+2. **How should independently authored services compose?** `flatMapUnion` combines reference-valued errors. Environments are explicit records; a Layer graph can share a recipe by identity. Record the actual wiring required by the second application. Introduce keyed Context/provision if it removes repeated manual wiring across consumers; verify unsatisfied requirements at compile time. Keep explicit records if they do the job better on Zena.
+
+Beyond the core, choose a family with a consumer and a test of the whole job: **state and observation** (`Ref`, `SubscriptionRef`, then stream changes) for a live status view; **data and platform** (filesystem, decoding, error mapping) for an ingest tool; **telemetry** for a host that can actually collect spans. Each is a plausible direction. The second consumer determines which comes first. A new evaluator, broad Schema port or Channel implementation needs a demonstrated blocker that the simpler design cannot meet.
+
+## How work is commissioned and accepted
+
+- The project lead owns the release target, compatibility decisions and downstream acceptance. Give a builder an outcome spanning package, tests and consumer, and let it deliver a series of commits. Keep one implementation writer on a shared surface. Independent comparison and downstream investigation can proceed alongside that writer.
+- Review at the points that change the plan: a comparative test disagrees; the second application needs a new abstraction; an upgrade breaks a guarantee; a release candidate is ready. Report those decisions and runnable evidence together. An additional exported function is not a milestone.
+- Each upstream or Zena upgrade starts by running the same baseline against the old and proposed pins. Classify differences before changing either expected outputs or public behavior. The pin, examples and support table move together.
+- The current work order is **comparison harness → external consumer compatibility and adoption → core decisions and release candidate**. Reorder it for a concrete consumer blocker or an observed contract violation. The [Luffect assessment](design/port/luffect0.gpt61t.md) remains historical evidence for candidate APIs.

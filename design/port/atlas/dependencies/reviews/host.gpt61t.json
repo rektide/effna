@@ -1,0 +1,56 @@
+{
+  "effna-host-files": {
+    "trace": "The Node FileSystem open factory effectifies fs.open and wraps the descriptor in acquireRelease, invoking fs.close on scope release; File.read calls fs.read on that descriptor and advances its own position. The errno adapter maps ENOENT to NotFound and EACCES/EPERM to PermissionDenied. Path's POSIX normalize processes lexical slash and dot segments without an I/O call. Preserve descriptor ownership and distinct structured error tags.",
+    "evidence": ["packages/platform/node-shared/src/NodeFileSystem.ts#L248-L269", "packages/platform/node-shared/src/NodeFileSystem.ts#L280-L286", "packages/platform/node-shared/src/NodeFileSystem.ts#L358-L374", "packages/platform/node-shared/src/internal/utils.ts#L6-L21", "packages/effect/src/Path.ts#L317-L350", "packages/effect/src/Path.ts#L543-L556"],
+    "requires": {},
+    "boundary": "Native path string operations, host error mapping and scoped descriptor cleanup suffice. Lexical normalization does not resolve symlinks or establish containment. A close failure is converted to a defect by this adapter."
+  },
+  "effna-host-stdio": {
+    "trace": "Stdio describes stdin as a byte stream and stdout/stderr as independent sinks; make accepts supplied implementations, and layerTest overrides defaults with injected input and capture sinks. NodeTerminal.readInput turns keypresses into UserInput queue entries, while the stdin end handler ends the queue and scope cleanup removes listeners; EOF is a Done signal, not a fabricated character.",
+    "evidence": ["packages/effect/src/Stdio.ts#L88-L94", "packages/effect/src/Stdio.ts#L134-L144", "packages/effect/src/Stdio.ts#L166-L175", "packages/platform/node-shared/src/NodeStdio.ts#L29-L65", "packages/platform/node-shared/src/NodeTerminal.ts#L124-L161"],
+    "requires": {},
+    "boundary": "Injected reader/writer interfaces and an explicit end marker suffice; full stream and sink APIs are one implementation. Terminal.readInput's Node adapter creates an interval without a fallback try/catch, unlike Runtime.makeRunMain's keepalive."
+  },
+  "effna-host-main": {
+    "trace": "Runtime.makeRunMain forks the main fiber and gives a platform hook its fiber and teardown. Node's hook interrupts that fiber on SIGINT/SIGTERM and observes its completed exit before removing listeners and calling teardown. Finalizers belonging to the program's scope must finish as part of fiber completion; defaultTeardown maps success to zero and other failures to their error code, with interruption-specific handling.",
+    "evidence": ["packages/effect/src/Runtime.ts#L183-L198", "packages/effect/src/Runtime.ts#L289-L308", "packages/platform/node-shared/src/NodeRuntime.ts#L38-L60"],
+    "requires": {},
+    "boundary": "A host signal hook, cancellable task with joined finalizers, and exit-code mapping suffice. The runner does not automatically scope arbitrary resource acquisition; the main must arrange its scope. Node only calls process.exit for signals or nonzero code."
+  },
+  "effna-host-process": {
+    "trace": "The Node spawner flattens a pipeline, spawns each command, and supplies the preceding handle's selected stdout stream as the next child's stdin. spawnCommand uses acquireRelease, closing feeder scope concurrently with process release; exitCode returns a non-null numeric code as a success even when nonzero. For a referenced running child, release sends a termination signal and waits, optionally escalating to SIGKILL after a configured timeout.",
+    "evidence": ["packages/platform/node-shared/src/NodeChildProcessSpawner.ts#L584-L610", "packages/platform/node-shared/src/NodeChildProcessSpawner.ts#L677-L708", "packages/platform/node-shared/src/NodeChildProcessSpawner.ts#L733-L756", "packages/platform/node-shared/src/NodeChildProcessSpawner.ts#L777-L801"],
+    "requires": {},
+    "boundary": "OS spawn/pipes and scoped termination suffice; general effna-host-stdio injection is not required. The acceptance's unconditional no-orphan claim exceeds this adapter: explicitly unreferenced children are skipped, termination errors are ignored during cleanup, default termination can wait indefinitely, and escalation has a finite grace wait rather than proof every descendant is gone."
+  },
+  "effna-host-address": {
+    "trace": "IpNetwork.fromString parses a required CIDR prefix and make rejects nonzero host bits. contains checks address family then masks candidate bytes and compares them to the canonical network bytes; first and last addresses derive from network and complement mask, respectively. AddressResolver.make accepts a supplied Dns service and passes hostname lookups to that service, allowing a fake without consulting system DNS.",
+    "evidence": ["packages/effect/src/net/IpNetwork.ts#L160-L168", "packages/effect/src/net/IpNetwork.ts#L181-L194", "packages/effect/src/net/IpNetwork.ts#L261-L270", "packages/effect/src/net/IpNetwork.ts#L389-L403", "packages/effect/src/net/IpNetwork.ts#L416-L433", "packages/effect/src/net/AddressResolver.ts#L156-L157", "packages/effect/src/net/AddressResolver.ts#L175-L201"],
+    "requires": {},
+    "boundary": "CIDR parsing/masking is pure and needs no resolver. Fake DNS injection is shared with effna-host-resolver, but neither entire public capability must precede the other. Strict fromString rejects a noncanonical host address; fromAddress is a separate canonicalizing operation. /0 has no immediately outside address in its family."
+  },
+  "effna-host-resolver": {
+    "trace": "AddressResolver.make closes over the injected dns object. resolve first converts an unparsed target with Host.hostPortFromInput and propagates its NetAddressError; only a successfully parsed hostname goes to dns.lookup. It maps each usable IP to an InetAddress using the original port, and handles IP literals without DNS.",
+    "evidence": ["packages/effect/src/net/AddressResolver.ts#L156-L166", "packages/effect/src/net/AddressResolver.ts#L175-L211", "packages/effect/test/net/AddressResolver.test.ts#L40-L57"],
+    "requires": {},
+    "boundary": "A validated host-port parser and injected lookup function suffice without general CIDR support from effna-host-address. DNS-returned link-local IPv6 addresses are filtered because lookup does not supply a scope; an all-link-local answer is an error."
+  },
+  "effna-host-socket": {
+    "trace": "Node dgram emits one message event per packet and forwards each payload and source to ReaderState.push, which creates a separate Datagram object; reader pulls can batch objects without concatenating their payloads. For a stream-backed Socket, scoped release cancels the native reader; its pull translates the resulting done into a SocketCloseError rather than an empty success. The WebSocket adapter explicitly fails pending pulls on close and scope release.",
+    "evidence": ["packages/platform/node-shared/src/NodeDatagramSocket.ts#L563-L580", "packages/platform/node-shared/src/NodeDatagramSocket.ts#L592-L612", "packages/effect/src/socket/DatagramSocket.ts#L637-L645", "packages/effect/src/socket/DatagramSocket.ts#L677-L689", "packages/effect/src/socket/DatagramSocket.ts#L883-L894", "packages/effect/src/socket/Socket.ts#L1103-L1115", "packages/effect/src/socket/Socket.ts#L1330-L1365"],
+    "requires": {},
+    "boundary": "Native packet-oriented sockets and cancellable scoped readers suffice; batches preserve each packet as a separate object. The datagram receive queue has finite capacity and dropping/sliding overflow, so it does not promise lossless delivery under arbitrary overload. Socket close is a typed failure rather than normal Done in this API."
+  },
+  "effna-host-workers": {
+    "trace": "The low-level Worker API is a message transport, not itself a request correlator. RpcClient.makeProtocolWorker assigns entries keyed by request id and records client, worker and latch; responses route by requestId and Exit removes the entry. When backing.run fails, its handler removes entries belonging to that worker, opens their latches and sends ClientProtocolError to the corresponding clients. NodeWorker's exit listener completes the run failure, so outstanding RPCs settle even if replies arrive out of order or a worker exits.",
+    "evidence": ["packages/effect/src/workers/Worker.ts#L38-L79", "packages/effect/src/rpc/RpcClient.ts#L1530-L1563", "packages/effect/src/rpc/RpcClient.ts#L1571-L1600", "packages/effect/src/rpc/RpcClient.ts#L1632-L1653", "packages/platform/node/src/NodeWorker.ts#L33-L66", "packages/platform/node/src/NodeWorker.ts#L69-L103", "packages/effect/src/rpc/RpcClient.ts#L280-L304"],
+    "requires": {},
+    "boundary": "A request-id map and transport failure notification suffice without all of effna-rpc-session. Correlation/settlement are supplied by the RPC worker protocol, not raw Worker.send/run; consumers using raw messages must implement them. Node thread termination is awaited via its promise, whereas the child-process kill fallback does not itself wait for an exit acknowledgement."
+  },
+  "effna-host-keepalive": {
+    "trace": "makeRunMain creates a long interval inside a try block on the main fiber, registers an observer to clear it when the fiber completes, and then calls the host hook and runs the main effect. Thus an asynchronous main has a host event-loop handle until completion triggers teardown; an unavailable or throwing setInterval is caught so main initialization continues.",
+    "evidence": ["packages/effect/src/Runtime.ts#L289-L308", "packages/platform/node-shared/src/NodeRuntime.ts#L38-L51", "packages/effect/test/EffectKeepAlive.test.ts#L4-L38", "packages/effect/test/EffectKeepAlive.test.ts#L41-L69"],
+    "requires": {},
+    "boundary": "A native host keepalive handle and completion cleanup suffice; the capability overlaps effna-host-main but need not provide a complete process signal adapter. Catching timer creation failure prevents a crash, not early process exit when the host supplies no other keepalive. The cited upstream test mocks timers and uses Effect.void; it does not itself demonstrate an asynchronous-only process surviving."
+  }
+}

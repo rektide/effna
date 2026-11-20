@@ -1,0 +1,20 @@
+{
+  "effna-outcome-reasons": {
+    "trace": "Cause.fail and Cause.die construct CauseImpl arrays containing tagged Fail and Die reasons. Cause.combine concatenates in order while deduplicating equal reasons, without defect election; CauseImpl.toJSON maps each reason's toJSON, which preserves its tag and error or defect field. Preserve the distinct reasons and order for a mixed pair.",
+    "evidence": ["packages/effect/src/internal/core.ts#L137-L157", "packages/effect/src/internal/core.ts#L246-L263", "packages/effect/src/internal/core.ts#L279-L321", "packages/effect/src/internal/core.ts#L348-L368"],
+    "requires": {},
+    "boundary": "combine removes equal duplicate reasons rather than being an unrestricted concatenation. JSON representation preserves the tagged fields, but arbitrary host Error objects may themselves serialize lossily; no general arbitrary-value round-trip is established. Some other operations explicitly elect defects; combine alone does not."
+  },
+  "effna-outcome-annotate": {
+    "trace": "Each ReasonBase stores its own annotation map. reason.annotate copies that map, adds provided keys without overwriting unless requested, and preserves the reason subclass; causeAnnotate maps this over reasons. causeMap transforms only Fail payloads while constructing replacement Fail reasons with each original annotation map, leaving other reasons intact; reasonAnnotations retrieves one reason's map rather than the merged cause-wide view.",
+    "evidence": ["packages/effect/src/internal/core.ts#L180-L205", "packages/effect/src/internal/core.ts#L208-L222", "packages/effect/src/internal/core.ts#L388-L413", "packages/effect/src/internal/effect.ts#L250-L285", "packages/effect/test/CauseMapAnnotations.test.ts#L4-L14"],
+    "requires": {"effna-outcome-reasons": "Annotations are attached to individual Fail, Die or Interrupt reasons; transformation must preserve each reason's own metadata."},
+    "boundary": "The named test actually maps failure values and checks annotation preservation; it does not demonstrate a general mapAnnotations API or arbitrary per-reason annotation transformation. Cause.annotations merges keys across reasons; use individual reason annotations to retain provenance. Reason.toJSON omits annotations."
+  },
+  "effna-outcome-exit": {
+    "trace": "Exit.failCause stores the whole Cause in a tagged Failure primitive; Exit.succeed stores its value in a distinct Success primitive regardless of the value's shape. Effect.exit wraps an already-completed Exit as a successful value, or uses an Exit continuation that turns either channel into a successful Exit value. Replaying the failed Exit as an Effect invokes its failure evaluator and passes the full cause to the failure continuation absent interruption-specific alteration.",
+    "evidence": ["packages/effect/src/internal/core.ts#L543-L558", "packages/effect/src/internal/core.ts#L581-L587", "packages/effect/src/internal/core.ts#L600-L629", "packages/effect/src/internal/effect.ts#L3874-L3891"],
+    "requires": {"effna-outcome-reasons": "The failed Exit retains the mixed flat Cause and replays its constituent reasons as data rather than squashing to one error."},
+    "boundary": "A tagged native result containing a flat cause is sufficient for representation. On actual replay stack annotations can be added, and pending interruption can alter failure reasons; preservation of both reasons assumes an ordinary uninterrupted replay."
+  }
+}

@@ -5,7 +5,10 @@ description: Release outcomes, architectural decisions, adoption criteria and st
 resource: /ROADMAP.md
 status: proposed
 generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
 sources:
+  - { resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP", title: Ran the maintained changes CLI and qualified the late shutdown cut on the supported preview }
+  - { resource: "https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/changes/bin/changes.zena#L288-L302", title: The release-notes CLI consumes the completed Git command, with a local fallback on failure }
   - { resource: "opencode://ses_e0d605ce5ffejkrk9Bh5BN4qZ0", title: Set the development direction after the dispatch application milestone }
   - { resource: /design/port/luffect0.gpt61t.md, title: Original port strategy, upstream drift, and consumer-driven sequencing }
   - { resource: /doc/application.md, title: Current long-lived application boundary }
@@ -30,6 +33,14 @@ The dispatch application established that these pieces compose in one domain. It
 | Establish the supported core — release candidate | Use those two consumers and the comparison results to decide which exports to support together. Resolve or explicitly constrain the two architectural questions below. | A clean downstream can obtain the declared package files and run the quickstart. CI runs public tests, cross-language comparisons and downstream smoke checks on named toolchain versions. Publish a support table by **behavior**: matched, Zena adaptation, experimental, or absent. A version bump alone does not establish this. |
 
 ## Decisions with consequences for the whole port
+
+Choose consumers by **who has to release the handle**. For example, Zena's
+[`changes notes --preview`](https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/changes/README.md)
+starts `git tag --list`, but the application only gets a `ProcessResult`.
+On the supported preview, a host trace showed `wait4` reaping Git before the
+CLI reported the notes path. When Git failed, the CLI warned and still wrote
+the notes. Adding an Effna scope there would remove no manual cleanup. A
+service subprocess which must outlive its start call poses a different question.
 
 1. **Can `Future<Result<A,E>>` carry enough failure information?** Today a typed body failure plus a thrown release error is preserved in `ScopeCleanupError`; interruption plus release faults requires a caller-owned sink. Exercise both in the second consumer and compare with upstream `Exit`/`Cause`. Prefer the current representation while the caller can recover all required information. If it forces the application to reconstruct causes or loses one, decide on a common outcome representation before adding more cleanup combinators.
 2. **How should independently authored services compose?** `flatMapUnion` combines reference-valued errors. Environments are explicit records; a Layer graph can share a recipe by identity. Record the actual wiring required by the second application. Introduce keyed Context/provision if it removes repeated manual wiring across consumers; verify unsatisfied requirements at compile time. Keep explicit records if they do the job better on Zena.

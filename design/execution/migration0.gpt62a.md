@@ -6,6 +6,7 @@ resource: /design/execution/migration0.gpt62a.md
 status: proposed
 generated: { by: "model:openai/gpt-6.2-astra#high", at: 2026-11-20 }
 sources:
+  - { resource: "opencode://ses_e07f8bcdcffePTLXDGkoidnOlO", title: Located the opt-in interpreted core relative to the coordinated migration gate }
   - { resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu", title: Fixed the private runner boundary and verified same-run resource ownership }
   - { resource: "opencode://ses_e084aeaf5ffefFWLM52d6lkZjN", title: Reviewed the slice and compared a sync-boundary resource witness against pinned Effect }
   - { resource: /design/execution/slice/kernel-builder0.gpt62s.md, title: Builder’s evidence and negative controls at 88643c1e }
@@ -14,6 +15,8 @@ sources:
 ---
 
 # From the private interpreter to the first public program
+
+**Implementation update:** The [interpreted-core design](program-core0.gpt62a.md) and [`rektide:effna/program`](../../packages/effna/src/program.zena) implement the first program/outcome slice. The opt-in entry exports the interpreter's type as `Program`; the default `Effect` and its Scope and Layer dependents are still callable. The [differential suite](../../conformance/README.md#what-is-compared) distinguishes cases using each representation. The review and staged migration gate below describe the original private slice and the requirements for switching the default.
 
 **Keep the instruction interpreter and its single continuation stack. Do not export the slice as written.** Sol’s [kernel](../../packages/effna/src/internal/kernel.zena) resolves the main feasibility question: preview.1 can evaluate `i32 → String → boolean` through typed constructors and an erased stack. Both prebuilt and dynamically suspended chains of 100,000 binds finish synchronously. In the [parked-body test](../../packages/effna/test/kernel-async_test.zena), native work drains, the masked release runs once, and both outer handler and independent observer receive `Interrupt,Die(close)`, even when constructing release throws. These are properties of the exercised paths. The slice has one `E`, one concrete `R`, one detached controller per fork, and no Scope or child supervision. The three public [conformance traces](../../conformance/README.md) still run **the callable implementation**.
 

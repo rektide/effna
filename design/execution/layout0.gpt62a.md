@@ -6,6 +6,7 @@ resource: /design/execution/layout0.gpt62a.md
 status: proposed
 generated: { by: "model:openai/gpt-6.2-astra#high", at: 2026-11-20 }
 sources:
+  - { resource: "opencode://ses_e07f8bcdcffePTLXDGkoidnOlO", title: Linked the implemented Program and outcome owners from the proposed layout }
   - { resource: "opencode://ses_e084aeaf5ffefFWLM52d6lkZjN", title: Traced exports, implementations and tests at both pins and exercised public and private package imports }
   - { resource: "https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect", title: Effect 4.1.4 public modules, internals, tests and typetests }
   - { resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu", title: Moved the kernel into the workspace and implemented its private sync-to-live handoff }
@@ -14,6 +15,8 @@ sources:
 ---
 
 # Where to look in Effna
+
+**Current entry for interpreted libraries:** [`program.zena`](../../packages/effna/src/program.zena) re-exports the engine's typed constructors and runners. [`internal/outcome.zena`](../../packages/effna/src/internal/outcome.zena) owns its `Cause` and two-way `Exit`. The crosswalk below describes the proposed destinations for the coordinated default-package switch; `effect.zena` and `exit.zena` still serve the callable API.
 
 **Mirror Effect’s public module names and test subjects. Put all evaluation behind one private Zena module.** A contributor starting from `Effect.flatMap` should find `effect.zena` and `effect_test.zena`; one debugging *why a continuation ran* should find `internal/kernel.zena`. The public module tells you where the operation belongs. It need not own the machinery.
 

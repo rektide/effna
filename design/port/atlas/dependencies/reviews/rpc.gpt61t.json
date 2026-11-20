@@ -1,0 +1,20 @@
+{
+  "effna-rpc-contract": {
+    "trace": "Rpc.make stores the tag and per-procedure payload, success, error and middleware metadata; RpcGroup.make indexes procedures by tag. OpenRpc.fromRpcGroup walks that map, converts each payload and exit schema into representations, then emits a method named for that procedure with its own params and result descriptors. At execution the server looks up the tag, decodes its payload using that RPC's schema, and applies only its middleware set via service lookup.",
+    "evidence": ["packages/effect/src/rpc/Rpc.ts#L976-L1025", "packages/effect/src/rpc/RpcGroup.ts#L411-L417", "packages/effect/src/rpc/RpcGroup.ts#L297-L305", "packages/effect/src/rpc/OpenRpc.ts#L418-L456", "packages/effect/src/rpc/OpenRpc.ts#L495-L550", "packages/effect/src/rpc/RpcServer.ts#L545-L559", "packages/effect/src/rpc/RpcServer.ts#L610-L626", "packages/effect/src/rpc/RpcServer.ts#L992-L1019"],
+    "requires": {},
+    "boundary": "Schema descriptors and a service map suffice; a live transport is unnecessary for documentation. Group.middleware applies to all members already in that group, not just the next one; construct/compose groups accordingly. Duplicate tags overwrite in the group map, so distinct descriptions require distinct tags."
+  },
+  "effna-rpc-session": {
+    "trace": "For each streaming call the client allocates a request id, scoped queue and map entry; chunks are dispatched to the matching id, with optional acknowledgements, and Exit ends or fails only that queue. Closing one stream's scope shuts its queue, removes its entry and sends Interrupt with that id. The server indexes fibers by client and request id, interrupts only the matching handler, and closes its handler scope on exit; the other request's fiber and queue remain independent. Preserve per-call finalization and id routing.",
+    "evidence": ["packages/effect/src/rpc/RpcClient.ts#L451-L478", "packages/effect/src/rpc/RpcClient.ts#L544-L595", "packages/effect/src/rpc/RpcServer.ts#L194-L234", "packages/effect/src/rpc/RpcServer.ts#L348-L380", "packages/effect/src/rpc/RpcServer.ts#L414-L449", "packages/effect/src/rpc/RpcServer.ts#L457-L510"],
+    "requires": {},
+    "boundary": "A local in-memory transport, per-request task and queues suffice; neither a wire codec nor an OpenRPC document is required to test cancellation. Interrupt send has a one-second timeout and the server returns immediately after interruptUnsafe: client cancellation is not an acknowledgement that the server finalizer has already finished. A test must explicitly observe that finalizer, and an uninterruptible handler can delay it."
+  },
+  "effna-rpc-wire": {
+    "trace": "The NDJSON serializer makes a fresh parser state per transport, keeps an incremental TextDecoder and trailing string buffer, and appends incoming chunks. It scans complete newline-delimited frames, parses each nonempty line once, then retains only the unconsumed suffix; encode appends a newline per message. A split frame is held until its delimiter arrives and multiple concatenated frames are emitted in order, preserving ids and payloads as JSON fields.",
+    "evidence": ["packages/effect/src/rpc/RpcSerialization.ts#L160-L230", "packages/effect/src/rpc/RpcSerialization.ts#L147-L157"],
+    "requires": {},
+    "boundary": "An incremental UTF-8 decoder, bounded buffer and newline framing are sufficient; worker transport and session dispatch are not prerequisites. Plain json serializer has no framing. Decoding checks JSON syntax but this framing layer alone does not validate the RPC envelope or guarantee delivery exactly once across retries; no unterminated trailing frame is emitted."
+  }
+}

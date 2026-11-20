@@ -1,0 +1,44 @@
+{
+  "effna-time-clock": {
+    "trace": "Effect.sleep looks up ClockRef in the current fiber. Live Clock.sleep converts Duration to milliseconds, schedules a timer and returns clearTimeout as interruption cleanup. TestClock.sleep inserts a per-waiter latch in deadline order under acquireUseRelease; cancellation removes only that entry. Advancing pops eligible deadlines and wakes each latch. Duration.nanos stores nanoseconds and toNanosUnsafe preserves a Nanos payload or rounds milliseconds to nanos.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L6401-L6432", "packages/effect/src/internal/effect.ts#L6477-L6483", "packages/effect/src/testing/TestClock.ts#L329-L355", "packages/effect/src/testing/TestClock.ts#L470-L483", "packages/effect/src/Duration.ts#L730-L730", "packages/effect/src/Duration.ts#L1051-L1061"],
+    "requires": {},
+    "boundary": "Nanosecond Duration representation does not imply nanosecond timer scheduling: both live and test sleep convert to millisecond numbers. A native cancellable timer queue and unit conversion suffice without general recurrence machinery."
+  },
+  "effna-time-calendar": {
+    "trace": "setZoneNamed resolves a named zone and calls setZone, which by default constructs a zoned value using the original epoch milliseconds. Cron.next calls stepCron/searchCron; the search interprets wall candidates in the named zone, resolves gaps and overlaps according to disambiguation and rejects candidates on the wrong side of the input instant. Preserve instant identity on presentation and zone-aware wall-time search over DST transitions.",
+    "evidence": ["packages/effect/src/internal/dateTime.ts#L380-L395", "packages/effect/src/internal/dateTime.ts#L515-L529", "packages/effect/src/Cron.ts#L869-L871", "packages/effect/src/Cron.ts#L902-L905", "packages/effect/src/Cron.ts#L937-L967"],
+    "requires": {},
+    "boundary": "adjustForTimeZone=true intentionally reinterprets wall time and can change the instant; it is not the default zone conversion. A native timezone database and wall-time occurrence search can supply this without an injectable clock."
+  },
+  "effna-time-steps": {
+    "trace": "Schedule.fromStepWithMetadata allocates metadataFn inside the step-producing effect, creating fresh counters on each evaluation. metadataFn increments attempt at each step; recurs(times) applies a while predicate attempt <= times to forever, and spaced returns the configured duration with its counter output. toStep exposes a per-driver step, while toStepWithMetadata additionally uses the selected Clock and sleeps each returned duration.",
+    "evidence": ["packages/effect/src/Schedule.ts#L262-L284", "packages/effect/src/Schedule.ts#L319-L329", "packages/effect/src/Schedule.ts#L358-L368", "packages/effect/src/Schedule.ts#L399-L414", "packages/effect/src/Schedule.ts#L1211-L1212", "packages/effect/src/Schedule.ts#L1241-L1244"],
+    "requires": {},
+    "boundary": "Driving a raw step and inspecting its requested delay needs no actual clock sleep; automatic sleeping is optional effna-time-clock integration. A freshly evaluated step is essential; repeatedly invoking one extracted step intentionally shares its counter."
+  },
+  "effna-time-retry": {
+    "trace": "retry selects a policy and retryOrElse allocates a fresh metadata-aware step. It executes self first, catches only findRecoverableError, feeds the error to the schedule and loops after the step's delay; Done invokes the fallback with the last error. recurs(2) permits two subsequent attempts. repeatOrElse instead runs self, feeds successful values to the schedule and continues on step success. findRecoverableError rejects causes containing defects, preventing retry of a typed failure combined with a cleanup defect.",
+    "evidence": ["packages/effect/src/internal/schedule.ts#L25-L45", "packages/effect/src/internal/schedule.ts#L59-L79", "packages/effect/src/internal/schedule.ts#L169-L175", "packages/effect/src/internal/effect.ts#L177-L200", "packages/effect/src/Schedule.ts#L1211-L1212"],
+    "requires": {"effna-time-steps": "The retry and repeat drivers use the recurrence step to decide whether another attempt is permitted."},
+    "boundary": "A no-delay recurs policy needs no timer; delayed schedules additionally use effna-time-clock. Defect election and recovery discrimination are semantic requirements even if the complete Cause API is represented differently."
+  },
+  "effna-time-deadline": {
+    "trace": "timeoutOrElse uses timeoutOption; timeoutOption races work mapped to Some against sleep mapped to None using raceFirst. The race selects the first Exit, interrupts losers immediately and installs a parent onExit finalizer to interrupt and await remaining loser fibers; callback single-winner behavior prevents late timer completion replacing the result. Masked loser work can delay that finalizer until it becomes interruptible or finishes.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L3945-L3957", "packages/effect/src/internal/effect.ts#L3990-L4009", "packages/effect/src/internal/effect.ts#L1745-L1793", "packages/effect/src/internal/effect.ts#L1208-L1236"],
+    "requires": {"effna-program-race": "timeoutOption delegates winner election and loser interruption/await to raceFirst.", "effna-time-clock": "The timeout competitor sleeps on the injected Clock and is cancellable when work wins."},
+    "boundary": "If masked work does not finish or restore interruptibility, timeout can remain pending indefinitely; the deadline determines the winner, not a hard bound on cleanup latency."
+  },
+  "effna-time-random": {
+    "trace": "Random.next obtains the currently installed Random service from the fiber and calls nextDoubleUnsafe. withSeed suspends creation of ISAAC_CSPRNG(seed) and provides that new generator to the body; each creation allocates separate memory, result arrays and counters before seeding. Two separately installed equal seeds therefore start equal independent sequences.",
+    "evidence": ["packages/effect/src/Random.ts#L73-L76", "packages/effect/src/Random.ts#L98-L98", "packages/effect/src/Random.ts#L316-L322", "packages/effect/src/Random.ts#L335-L346"],
+    "requires": {},
+    "boundary": "The property needs separate seeded PRNG state plus injection, not a scheduler or clock. Copies of a context that point to the same already-created generator intentionally share mutable state; withSeed creates a new generator per evaluation."
+  },
+  "effna-time-plan": {
+    "trace": "withExecutionPlan suspends per-run state, iterates plan steps, provides the current step's layer to each attempt and updates CurrentMetadata with a global attempt and current step index before instrumentation. makeEventEmitter snapshots that metadata at begin, increments per-step attempts, and end emits success or failure with the same snapshot and elapsed monotonic duration. Failed step results feed the next step through its retry schedule; success ends the loop.",
+    "evidence": ["packages/effect/src/internal/executionPlan.ts#L28-L82", "packages/effect/src/internal/executionPlan.ts#L131-L187", "packages/effect/src/internal/executionPlan.ts#L191-L216"],
+    "requires": {"effna-time-retry": "Per-step attempt and fallback limits are implemented with internalSchedule.retry and scheduleFromStep.", "effna-services-build": "Each actual attempt is supplied the current step's provider layer via internalLayer.provide."},
+    "boundary": "Events carry stepIndex, global attempt and stepAttempt, not a provider object or name; identifying the provider requires mapping the index back to the plan. Event handler failures are ignored. Monotonic timing is a smaller clock dependency than the full virtual timer acceptance."
+  }
+}

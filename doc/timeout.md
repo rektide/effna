@@ -27,6 +27,6 @@ The guarantee covers the actual effect future started by `timeout`. If that effe
 [Dispatch](../examples/dispatch/program.zena) times only the journal step, after acceptance. `JournalTimedOut` carries the accepted receipt for repair. The [example](../examples/dispatch-timeout.zena) stalls the append and holds cleanup on another gate, proves a late signal does not resume the cancelled append, then repairs the record without sending again. Real journals with ambiguous commits need reconciliation or idempotent writes by receipt before repair; a timeout alone does not prove the write never happened.
 
 ```sh
-zena test --single test/timeout_test.zena
+zena test --single packages/effna/test/timeout_test.zena
 zena run examples/dispatch-timeout.zena
 ```

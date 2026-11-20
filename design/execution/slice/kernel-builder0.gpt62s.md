@@ -15,7 +15,7 @@ sources:
 
 # Private kernel: builder’s note
 
-[The executable slice](../../../packages/effna/src/internal/kernel.zena) works on the official Zena 0.0.2-preview.1 release. It now lives inside the core package but outside its export map; no public operation routes through it. It answers the [first milestone](../kernel0.gpt62a.md#course-from-kernel-to-libraries), not the broader runtime design. The [original standalone slice](https://github.com/rektide/effna/tree/88643c1e/design/execution/slice) is pinned separately from the active package tests.
+[The executable slice](../../../packages/effna/src/internal/kernel.zena) works on the official Zena 0.0.2-preview.1 release. It now lives inside the core package but outside its export map; no public operation routes through it. It answers the [first milestone](../kernel0.gpt62a.md#course-from-kernel-to-libraries), not the broader runtime design. The [original standalone slice](https://github.com/rektide/effna/tree/88643c1ef8f5b34cba36183815cbfb7340674183/design/execution/slice) is pinned separately from the active package tests.
 
 ## Representation and the casts
 

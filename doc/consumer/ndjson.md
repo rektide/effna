@@ -6,6 +6,8 @@ resource: /doc/consumer/ndjson.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
 sources:
+  - resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu"
+    title: Requalified the isolated checker and the public import boundary after the workspace relocation
   - resource: "opencode://ses_e08c8e396ffeKdME3SnkBPKWuy"
     title: Ran the standalone checker with syscall tracing and compared its fault channels with pinned Effect
   - resource: /integration/ndjson/check.sh
@@ -37,11 +39,14 @@ ZENA=/path/to/zena sh integration/ndjson/check.sh
 ```
 
 The script needs Linux `strace` (verified with 6.13) and `timeout`, and leaves its
-logs in the printed scratch directory. It copies the consumer to `ndjson/` and
-the Effna package manifest and `src/` to a sibling `effna/`; neither source tree
-is compiled in place. The consumer resolves `rektide:effna/*` via its own
-[manifest](../../integration/ndjson/zena-package.json), outside Effna's workspace.
-To run without tracing, arrange the same two sibling directories, enter `ndjson/`, and run:
+logs in the printed scratch directory. It copies the consumer to
+`integration/ndjson/` and the [core manifest](../../packages/effna/zena-package.json)
+and `src/` to `packages/effna/`, without a root workspace manifest. Its own
+[manifest](../../integration/ndjson/zena-package.json) resolves the path dependency.
+The [import probe](../../integration/ndjson/package-imports.zena) checks that bare
+`rektide:effna` and `rektide:effna/effect` share type identity; a deliberately
+private `rektide:effna/internal/kernel` import must fail. To run the checker
+without tracing, enter `integration/ndjson/` in the scratch tree or this checkout:
 
 ```sh
 zena run --no-cache --dir . main.zena fixtures/passes.ndjson fixtures/rejects.ndjson fixtures/no-such-file.ndjson fixtures/after.ndjson

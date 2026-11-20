@@ -8,6 +8,8 @@ generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-20
 sources:
+  - resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu"
+    title: Reran the comparison against the relocated core package
   - resource: "opencode://ses_e08c8e396ffeKdME3SnkBPKWuy"
     title: Implemented and exercised the three live comparisons, negative control, and missing-side handling
   - resource: https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect
@@ -24,6 +26,9 @@ Run `node conformance/run.ts` from the repository root. The runner executes the
 [Effect source probe](effect-probe.ts) and the [Effna Zena probe](effna-probe.zena)
 and compares their observations. This complements `zena test`; a match covers
 only these scenarios, not general Effect compatibility.
+The Zena probe depends on [the core package](../packages/effna/zena-package.json)
+through [its workspace manifest](zena-package.json) and exercises public
+callable programs, not the private interpreter.
 
 ## One-time setup
 

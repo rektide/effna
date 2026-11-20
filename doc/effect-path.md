@@ -29,7 +29,7 @@ sources:
 
 # Sending notices
 
-The [application](../examples/notice-app.zena) imports `flatMap`, `map`, and `catchIf` from [`rektide:effna/effect`](../src/effect.zena). The batch opens each delivery run with `sync` and uses [`partition`](../src/collection.zena) to collect its results. The application defines how to open and close a mailer; `provideScoped` owns its lifetime across the senders.
+The [application](../examples/notice-app.zena) imports `flatMap`, `map`, and `catchIf` from [`rektide:effna/effect`](../packages/effna/src/effect.zena). The batch opens each delivery run with `sync` and uses [`partition`](../packages/effna/src/collection.zena) to collect its results. The application defines how to open and close a mailer; `provideScoped` owns its lifetime across the senders.
 
 A full mailbox needn't stop Ada's notice. The first three runs build up to a batch sender that distinguishes an accepted skip, a rejected delivery and a broken mailer. The fourth checks whether two senders can share the mailer itself, and the fifth makes a second producer wait for the first take. From the `examples/` workspace package with Zena `0.0.2-preview.1`:
 
@@ -53,7 +53,7 @@ zena run notice-queue.zena
 
 4. [Share one mailer per application run](../examples/notice-build.zena). `provideScoped(program, acquire, release, faults)` supplies the same open connection to Ada and Ben. Running the program twice yields two distinct outboxes, each containing both notices; each disconnects once. Acquisition happens on run even if the consumer never uses the service. This is single-service provision; use a [Layer graph](#share-a-transport-between-independently-built-clients) when separate service constructors need to share a dependency.
 
-   **Where to put retry:** when a retry needs a fresh connection, wrap the entire scoped attempt in [`retry`](retry.md). The [integration test](../test/scoped-retry_test.zena) advances time while disconnect is held: the backoff starts only after disconnect finishes. A disconnect fault preserves both the original refusal and the cleanup error and stops retry. At the delivery boundary, the [notice policy](../examples/notice-retry.zena) retries a pre-acceptance refusal but leaves a lost receipt for reconciliation rather than sending twice.
+   **Where to put retry:** when a retry needs a fresh connection, wrap the entire scoped attempt in [`retry`](retry.md). The [integration test](../packages/effna/test/scoped-retry_test.zena) advances time while disconnect is held: the backoff starts only after disconnect finishes. A disconnect fault preserves both the original refusal and the cleanup error and stops retry. At the delivery boundary, the [notice policy](../examples/notice-retry.zena) retries a pre-acceptance refusal but leaves a lost receipt for reconciliation rather than sending twice.
 
 5. [Queue delivery requests](../examples/notice-queue.zena). Ada fills the only slot and Ben's producer parks. The worker takes Ada and starts the existing `sendNotice` program, but Ada's mailer call waits on a gate. Ben's offer succeeds while that gate is still closed. The driver calls `end`, releases Ada, and checks that the worker stops after exactly `ada;ben;`. The worker records each take in `inFlight` before starting delivery. See the [queue contract](queue.md) for graceful drain, shutdown, and why the worker starts the take outside its shield.
 
@@ -61,7 +61,7 @@ zena run notice-queue.zena
 
 ## Share a transport between independently built clients
 
-The [dispatch program](../examples/dispatch/program.zena) requires an `Outbox` and a `Journal`. It sends once, then records the returned receipt. Neither step knows how the clients get their connection. The [dispatch wiring](../examples/dispatch-build.zena) uses [`rektide:effna/layer`](../src/layer.zena) to supply it:
+The [dispatch program](../examples/dispatch/program.zena) requires an `Outbox` and a `Journal`. It sends once, then records the returned receipt. Neither step knows how the clients get their connection. The [dispatch wiring](../examples/dispatch-build.zena) uses [`rektide:effna/layer`](../packages/effna/src/layer.zena) to supply it:
 
 1. `resource` pairs opening the transport with disconnecting it. Separate `effect` recipes build the Outbox and Journal clients from an open transport.
 2. `provide` feeds the **same transport recipe object** to both client recipes. `merge` builds Outbox first and Journal second, keeping their outputs in a pair. `provideFrom` adapts that pair to the program's ports record.

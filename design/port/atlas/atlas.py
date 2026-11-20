@@ -12,11 +12,17 @@ ROOT = D.parents[2]
 U = Path(os.environ.get('EFFECT_ROOT', '~/a/Effect-TS/effect')).expanduser()
 PIN = '82904fe2d693f175e1cad7e0d755d6538ae8490a'
 BASE = 'https://github.com/Effect-TS/effect/blob/' + PIN + '/'
+EFFNA_PIN = '9db1d51a7e7be75519a1dbfa5af8950fd2392584'
+EFFNA_BASE = 'https://github.com/rektide/effna/blob/' + EFFNA_PIN + '/'
 SRC = 'packages/effect/src/'
 TEST = 'packages/effect/test/'
 SESSION = 'ses_e08bcc178ffedVnH9dAJj9hwEj'
 assert sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=U, text=True).strip() == PIN
 assert not sp.check_output(['git','diff','HEAD','--name-only'], cwd=U)
+# Local cuts describe the pre-workspace snapshot, not today's test paths.
+effna_tests = set(sp.check_output(
+    ['git', 'ls-tree', '-r', '--name-only', EFFNA_PIN, '--', 'test/'], cwd=ROOT, text=True
+).splitlines())
 
 def rows(name):
     return [x.split('|') for x in (D/'contracts'/f'{name}.txt').read_text().splitlines() if x and not x.startswith('#')]
@@ -87,8 +93,9 @@ for group in ('core','flow','protocols','detail'):
             if id not in owners[name]: owners[name].append(id)
         cut = local.get(id.removeprefix('effna-'))
         if cut:
-            status = 'Partial/adapted. '+cut[1]+' Evidence: '+', '.join(f'[test/{test}_test.zena](https://github.com/rektide/effna/blob/9db1d51a7e7be75519a1dbfa5af8950fd2392584/test/{test}_test.zena)' for test in cut[0])+'.'
-            assert all((ROOT/f'test/{test}_test.zena').exists() for test in cut[0])
+            paths = [f'test/{test}_test.zena' for test in cut[0]]
+            assert all(path in effna_tests for path in paths), paths
+            status = 'Partial/adapted. '+cut[1]+' Evidence: '+', '.join(f'[{path}]({EFFNA_BASE}{path})' for path in paths)+'.'
         else:
             status='Absent as a public Effna capability at 9db1d51a (package manifest and src/ audit).'
         desc = f'{title}.\n\n4.1.4 operation boundary: ' + ', '.join(family) + '.\n\nUpstream witness: ' + oracle(ref) + '.\n\nEffna: ' + status + '\n\nZena boundary question: '+epics[epic][2]
@@ -102,7 +109,6 @@ def render():
         for id,(parent,t,d,a) in tasks.items():
             if parent!=epic: continue
             body=d.split('\n\n',1)[1].rsplit('\n\n',1)[0]
-            body=re.sub(r'`(test/[\w-]+\.zena)`',r'[\1](../../../../\1)',body)
             page+=f'\n## {id}\n\n**{t}.**\n\n{body}\n\n**Acceptance:** {a}\n'
         dest=D/filename
         dest.parent.mkdir(exist_ok=True)

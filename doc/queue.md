@@ -21,7 +21,7 @@ sources:
     title: Effect 4.1.4 queue tests for interruption, draining, and shutdown
   - resource: https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/docs/design/cancellation.md
     title: Zena 0.0.2-preview.1 cancellation checkpoints and shields
-  - resource: /test/queue_test.zena
+  - resource: /packages/effna/test/queue_test.zena
     title: Public queue outcomes and deterministic cancellation cuts
   - resource: /examples/notice-queue.zena
     title: A one-slot queue feeding the notice sender
@@ -69,4 +69,4 @@ Do **not** start the take inside the shield: a take waiting on an open, empty qu
 
 The worker uses a separate [resource scope](scope.md) to close its session and connection. Closing those resources does not acknowledge an in-flight notice or resolve a queue item already handed to the worker.
 
-The [queue tests](../test/queue_test.zena) inspect the actual operation future from outside its owner. They cancel both a signalled receiver and a signalled producer before commit, then drain to `Done` to rule out a duplicate. They also put cancellation between a committed take and its caller reading it, with and without the shield. Run `zena test --single test/queue_test.zena` and `zena run examples/notice-queue.zena` from the repository root.
+The [queue tests](../packages/effna/test/queue_test.zena) inspect the actual operation future from outside its owner. They cancel both a signalled receiver and a signalled producer before commit, then drain to `Done` to rule out a duplicate. They also put cancellation between a committed take and its caller reading it, with and without the shield. Run `zena test --single packages/effna/test/queue_test.zena` and `zena run examples/notice-queue.zena` from the repository root.

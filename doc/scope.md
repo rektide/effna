@@ -25,7 +25,7 @@ sources:
     title: Interruption during acquisition and combined use and release failure at the Effect pin
   - resource: https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/docs/design/cancellation.md
     title: Checkpoints, shields, and native cancellation in Zena 0.0.2-preview.1
-  - resource: /test/scope_test.zena
+  - resource: /packages/effna/test/scope_test.zena
     title: Public scope tests using gated acquisition, use, and release
   - resource: /examples/notice-queue.zena
     title: Worker using a session over a connection until the queue drains, fails, or is cancelled
@@ -71,8 +71,8 @@ Effect's [sequential close](https://github.com/Effect-TS/effect/blob/82904fe2d69
 ## Run the cases
 
 ```sh
-zena test --single test/scope_test.zena
-zena test --single test/fork_test.zena
+zena test --single packages/effna/test/scope_test.zena
+zena test --single packages/effna/test/fork_test.zena
 zena run examples/notice-queue.zena
 zena run examples/dispatch-workers.zena
 ```

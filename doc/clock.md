@@ -26,4 +26,4 @@ Delays are non-negative `i32` milliseconds; zero is immediately eligible, not a 
 
 Tests keep the `TestClock` driver separate. `now()` starts at zero (`i64` milliseconds); `pending()` counts registered sleepers that have not been signalled or unlinked. `advanceTo(timeMs)` jumps directly to an absolute time and returns the number of existing sleepers signalled, in deadline order and then in registration order. Continuations run later. A sleeper registered by one of those continuations measures its delay from the new time, not from the signalled deadline. To drive a chain, wait for the next registration and advance again. This intentionally does not run Effect's recursive adjustment, offer wall time, or warn when a driver forgets to advance.
 
-Run `zena test --single test/clock_test.zena` for ordering, cancellation at both wait cuts and a live-host cancellation smoke test that cancels the timer without waiting for its delay.
+Run `zena test --single packages/effna/test/clock_test.zena` for ordering, cancellation at both wait cuts and a live-host cancellation smoke test that cancels the timer without waiting for its delay.

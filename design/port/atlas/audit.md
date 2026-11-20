@@ -8,7 +8,7 @@ generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
 sources:
   - { resource: "opencode://ses_e08bcc178ffedVnH9dAJj9hwEj", title: Verified guide, manifest expansion and local status assessment }
   - { resource: /design/port/luffect0.gpt61t.md, title: Historical comparison, superseded as an inventory of Effna }
-  - { resource: /zena-package.json, title: Actual Effna package boundary }
+  - { resource: "https://github.com/rektide/effna/blob/9db1d51a7e7be75519a1dbfa5af8950fd2392584/zena-package.json", title: Effna package boundary at the atlas baseline }
 ---
 
 # Pin and evidence
@@ -29,11 +29,11 @@ Consider `scoped(acquire → use → release)`, with `use` waiting for a callbac
 
 Luffect's [original plan](https://github.com/rektide/luffect/blob/cd8359a/PORTING.md) split passive primitives from interpreter, scheduler and synchronization. Its [foundation completion](https://github.com/rektide/luffect/blob/2a44841d0ddc4f6652b87e529ed56b337aca382d/design/foundation-completion/completion0.gpt6a.md) makes a useful finer distinction: replacing a scoped value must keep the old acquisition live on failure. Its [observable-state completion](https://github.com/rektide/luffect/blob/2a44841d0ddc4f6652b87e529ed56b337aca382d/design/observable-state/completion0.gpt6a.md) found a lost-publication problem below the reader, in PubSub admission. We assign these to `effna-scope-refresh` and `effna-coord-fanout`, rather than declaring a whole module complete when its constructors work. The original plan targeted effect-smol; the later foundation receipt used `64093976…`. Neither selects APIs or port order at this pin.
 
-Effna baseline `9db1d51a` exports [nine package modules](../../../zena-package.json). Its [Effect](../../../src/effect.zena) calls native `Future<Result>` programs; [Layer](../../../src/layer.zena) memoizes by recipe identity in a scoped build. The [scope tests](../../../test/scope_test.zena) distinguish acquisition cuts, reverse releases and native cancellation; the [layer tests](../../../test/layer_test.zena) distinguish identity from structural equality, but exercise sequential merge. These are partial/adapted contracts. Each positive cut links its own evidence. “Absent” means absent as that *public Effna capability*, not impossible in Zena. No issue is marked complete on name matching. The [comparison harness](../../../conformance/README.md) is useful for future acceptance; neither port's implementation suite was rerun for this documentation audit.
+Effna baseline `9db1d51a` exports [nine package modules](https://github.com/rektide/effna/blob/9db1d51a7e7be75519a1dbfa5af8950fd2392584/zena-package.json). Its [Effect](https://github.com/rektide/effna/blob/9db1d51a7e7be75519a1dbfa5af8950fd2392584/src/effect.zena) calls native `Future<Result>` programs; [Layer](https://github.com/rektide/effna/blob/9db1d51a7e7be75519a1dbfa5af8950fd2392584/src/layer.zena) memoizes by recipe identity in a scoped build. The [scope tests](https://github.com/rektide/effna/blob/9db1d51a7e7be75519a1dbfa5af8950fd2392584/test/scope_test.zena) distinguish acquisition cuts, reverse releases and native cancellation; the [layer tests](https://github.com/rektide/effna/blob/9db1d51a7e7be75519a1dbfa5af8950fd2392584/test/layer_test.zena) distinguish identity from structural equality, but exercise sequential merge. These are partial/adapted contracts. Each positive cut links its own evidence. “Absent” means absent as that *public Effna capability*, not impossible in Zena. No issue is marked complete on name matching. The [comparison harness](../../../conformance/README.md) is useful for future acceptance; neither port's implementation suite was rerun for this documentation audit.
 
 ## Reproduce the coverage result
 
-From `~/src/effna`, with `EFFECT_ROOT` optionally overriding the checkout location:
+From `~/src/effna`, with the Effna baseline `9db1d51a` present in local Git history and `EFFECT_ROOT` optionally overriding the upstream checkout location:
 
 ```sh
 python -B design/port/atlas/atlas.py --render

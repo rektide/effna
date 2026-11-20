@@ -9,8 +9,10 @@ generated:
   at: 2026-11-19
 updated:
   by: model:openai/gpt-6.2-sol#high
-  at: 2026-11-19
+  at: 2026-11-20
 sources:
+  - resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu"
+    title: Relocated the core into a Zena workspace and verified package discovery and standalone imports
   - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
     title: Added the managed application entry point and tested shutdown before disconnect
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
@@ -43,7 +45,7 @@ See the [development roadmap](ROADMAP.md) for the supported-core target, cross-l
 
 Two examples exercise the library across modules: [share an owned mailer between senders](examples/notice-build.zena) with `provideScoped`, or [retry a refused delivery on a virtual clock](examples/notice-retry.zena). The [application guide](doc/effect-path.md) explains where to place retry when an attempt owns a connection.
 
-`rektide:effna` is a local Zena package. Its [effect library](src/effect.zena) supplies `Effect<A,E,R>`, `succeed`, `fail`, `sync`, `map`, `flatMap`, `catchIf`, and `retryOnce`. Its [collection library](src/collection.zena) supplies `partition`, which runs a batch sequentially and reports successes and expected failures separately. Its [bounded queue](doc/queue.md) lets producers wait for room and receivers drain or stop explicitly. The [notice sender](examples/notice-app.zena) looks up an address, delivers a notice, and turns the mailer's receipt into a count:
+`rektide:effna` is a local Zena package. Its [effect library](packages/effna/src/effect.zena) supplies `Effect<A,E,R>`, `succeed`, `fail`, `sync`, `map`, `flatMap`, `catchIf`, and `retryOnce`. Its [collection library](packages/effna/src/collection.zena) supplies `partition`, which runs a batch sequentially and reports successes and expected failures separately. Its [bounded queue](doc/queue.md) lets producers wait for room and receivers drain or stop explicitly. The [notice sender](examples/notice-app.zena) looks up an address, delivers a notice, and turns the mailer's receipt into a count:
 
 ```zena
 import {Effect, flatMap, map} from 'rektide:effna/effect';
@@ -57,7 +59,13 @@ export function sendNotice(): Effect<i32, Problem, Services> {
 
 Call `await sendNotice()(services)` to start a run. `map<A,B,E,R>(effect, f)` changes only the success value, leaving the typed failure and service requirements alone. The [batch example](examples/notice-batch.zena) uses `sync<A,E,R>(thunk)` to open a fresh delivery run with its own attempt log. `sync` calls the thunk once each time the effect runs, not at construction. A thrown thunk or mapper error is a native exception, not a typed failure.
 
-With Zena `0.0.2-preview.1`, run `zena test` from the repository root and `zena run notice-batch.zena` from `examples/`. The [examples package manifest](examples/zena-package.json) shows the local path dependency; no registry install is needed in this workspace.
+With [Zena 0.0.2-preview.1](conformance/README.md#one-time-setup), run `zena test` and `zena run examples/notice-batch.zena` from the repository root. Use `zena test --force -v` to see which test files actually ran rather than relying on a cached build.
+
+## Workspace and package
+
+The [root manifest](zena-package.json) lists workspace members and delegates `test` to the core and examples. It is not the library. The [core manifest](packages/effna/zena-package.json) defines `rektide:effna`, its `effect` entry and lowercase public subpaths, the sources to ship, and the package-local test target. Examples, [conformance](conformance/README.md), and the [NDJSON checker](doc/consumer/ndjson.md) import the same public package by name. Point a consumer's `dependencies` path at `packages/effna`, relative to that consumer's own manifest (see the [examples manifest](examples/zena-package.json)); there is no registry install or root source tree.
+
+The [private interpreter](packages/effna/src/internal/kernel.zena) is exercised by package-local tests, not by the callable public API. It is not exported. Its sync runner does not yet preserve an acquired resource's release frame on asynchronous suspension; see the [migration review](design/execution/migration0.gpt62a.md#a-blocker-found-in-review-the-sync-runner-loses-ownership) and [builder's note](design/execution/slice/kernel-builder0.gpt62s.md).
 
 [Effect-TS/effect](https://github.com/Effect-TS/effect) is the reference for effna. [luffect](https://github.com/rektide/luffect) got us interested and gives us a useful second implementation to compare. The question here is which promises of Effect we can give a programmer using ordinary [Zena](https://zena-lang.dev/).
 

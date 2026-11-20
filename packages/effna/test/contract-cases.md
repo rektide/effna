@@ -2,16 +2,16 @@
 type: Guide
 title: Effna first-slice contract cases
 description: Prioritized public-API tests with concrete witnesses and pinned upstream evidence.
-resource: /test/contract-cases.md
+resource: /packages/effna/test/contract-cases.md
 status: draft
 generated: { by: "model:openai/gpt-6.2-sol#medium", at: 2026-11-19 }
 sources:
   - { resource: "opencode://ses_e0c68795cffeXhoIS1YoTUkl29", title: Compared pinned Effect source and tests and designed adversarial Effna cases }
   - { resource: /design/port/luffect0.gpt61t.md, title: First-slice port acceptance and limits }
   - { resource: "https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect", title: Effect 4.1.4 source and tests at the port pin }
-  - { resource: /src/effect.zena, title: Effna effect representation and existing combinators }
-  - { resource: /src/collection.zena, title: Effna sequential partition and report }
-  - { resource: /test/effect_test.zena, title: Existing public API coverage }
+  - { resource: /packages/effna/src/effect.zena, title: Effna effect representation and existing combinators }
+  - { resource: /packages/effna/src/collection.zena, title: Effna sequential partition and report }
+  - { resource: /packages/effna/test/effect_test.zena, title: Existing public API coverage }
   - { resource: /examples/owned-teardown.zena, title: Independent Zena future observer and task ownership probe }
   - { resource: /examples/retry-clock.zena, title: Gated Zena cancellation and late-release probe }
 ---
@@ -53,7 +53,7 @@ Upstream: [`catchIf`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e
 | P0 | Attempt 1 logs entry, throws native `Error("retry-boom")`; attempt 2 would succeed. Observe exact native throw and attempts `1`. | Retrying on rejection instead of only a returned E. |
 | P0 | Attempt 1 signals entry then waits on a gate; late release would make it return `err("busy")`. Cancel its owner while parked; independent observer sees **cancel**, never a `Result` nor `catch` path. Drain owned work and release the gate; attempts remain `1`. A non-cancelled control with the same gated source yields the scripted second-attempt success. | Cancellation translated to E or retried; cancelled owner's continuation resurrected by late completion; fixture never entered the source. |
 
-Upstream: [`retry` / `retryOrElse`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/schedule.ts#L48-L79) uses recoverable errors and re-enters the source; `retry` [hands exhaustion to `fail`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/schedule.ts#L169-L176). Tests: [no retries on success and nonrecoverable defect](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Effect.test.ts#L1894-L1914) and [`recurs(3)` makes four attempts](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Effect.test.ts#L2002-L2011). `retry(..., Schedule.recurs(1))` is a behavioral analogue, not a claim that `retryOnce` implements schedules. The cancellation probe adapts the **observer** pattern from the [clock example](../examples/retry-clock.zena), not its local retry implementation or injected clock.
+Upstream: [`retry` / `retryOrElse`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/schedule.ts#L48-L79) uses recoverable errors and re-enters the source; `retry` [hands exhaustion to `fail`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/schedule.ts#L169-L176). Tests: [no retries on success and nonrecoverable defect](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Effect.test.ts#L1894-L1914) and [`recurs(3)` makes four attempts](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Effect.test.ts#L2002-L2011). `retry(..., Schedule.recurs(1))` is a behavioral analogue, not a claim that `retryOnce` implements schedules. The cancellation probe adapts the **observer** pattern from the [clock example](../../../examples/retry-clock.zena), not its local retry implementation or injected clock.
 
 ### 4. Sequential partition
 
@@ -68,5 +68,5 @@ Upstream: [`partition` = `forEach` of `result`, followed by array partition](htt
 ## False-green checks
 
 - Require **exact** payload, branch and trace/count; an `if (let ...)` assertion without an `else` failure can silently accept the wrong branch. Put assertions *outside* the native observer's `try`; otherwise an assertion's own `Error` can stand in for the expected exception. Record `returned`, `threw` (unique error message), or `cancelled` separately; a resolved `(false, e)` is still `returned`. Do not use a string with the word “cancel” as a cancellation witness.
-- Use a `Completer`/fixture gate and an entered signal, plus a scheduler checkpoint that gives premature work an opportunity to run, not sleeps. Handle cancellation from a sibling/uninterrupted observer with `cancel` separate from `catch` (see [owned teardown](../examples/owned-teardown.zena)). Observe the API future itself where possible: cancelling only a wrapper waiting on it can cancel the waiter while the API still runs. `isCompleted`, a task group's cancelled status, and a thrown message alone do not identify the API channel. Mark before/after release and join/drain test-owned work; no claim about arbitrary child teardown. If the fixture cannot distinguish the API future from a cancelled waiter, report the case unproven.
+- Use a `Completer`/fixture gate and an entered signal, plus a scheduler checkpoint that gives premature work an opportunity to run, not sleeps. Handle cancellation from a sibling/uninterrupted observer with `cancel` separate from `catch` (see [owned teardown](../../../examples/owned-teardown.zena)). Observe the API future itself where possible: cancelling only a wrapper waiting on it can cancel the waiter while the API still runs. `isCompleted`, a task group's cancelled status, and a thrown message alone do not identify the API channel. Mark before/after release and join/drain test-owned work; no claim about arbitrary child teardown. If the fixture cannot distinguish the API future from a cancelled waiter, report the case unproven.
 - For each change, run `zena test` and verify the new named tests ran. In a private run, flip one assertion after an awaited outcome and confirm a failure; for gate tests, check that a deliberately eager launcher (or early `each(2)` in a test-local stand-in) breaks the parked checkpoint, not just a timeout. Treat hangs, no discovered cases, or cancelled tests without the final assertions as failures to verify. Do not count a smoke example as an asserted test.

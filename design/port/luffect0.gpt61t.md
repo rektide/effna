@@ -9,8 +9,8 @@ sources:
   - { resource: "opencode://ses_e0c7066eeffeoqxNi1MK4viGs8", title: Investigated port history, current implementations and source-pinned next slices }
   - { resource: "https://github.com/rektide/luffect/blob/2a44841d0ddc4f6652b87e529ed56b337aca382d/doc/porting.md", title: Historical core plan and achieved module inventory }
   - { resource: "https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect", title: Effect 4.1.4 source and tests at observed remote main }
-  - { resource: /src/effect.zena, title: Effna public Effect implementation }
-  - { resource: /test/effect_test.zena, title: Effna public API tests }
+  - { resource: "https://github.com/rektide/effna/blob/ce4d41a04a7754a9b4867f3e1d14f9c7f88db357/src/effect.zena", title: Effna public Effect implementation at the time of comparison }
+  - { resource: "https://github.com/rektide/effna/blob/ce4d41a04a7754a9b4867f3e1d14f9c7f88db357/test/effect_test.zena", title: Effna public API tests at the time of comparison }
 ---
 
 # Recommendation
@@ -35,7 +35,7 @@ Local `~/archive/Effect-TS/effect` HEAD `82904fe2d693f175e1cad7e0d755d6538ae8490
 
 ## Effna ground and ordered backlog
 
-Current public package exports only [effect](../../src/effect.zena) and [collection](../../src/collection.zena): lazy `Effect<A,E,R>` is `R -> Future<Result<A,E>>`; `succeed`, `fail`, `flatMap`, `catchIf`, `retryOnce`, and sequential `partition` exist. Native exceptions/cancellation are not typed Cause; `flatMap` requires one shared E and R rather than Effect's heterogeneous unions. [Tests](../../test/effect_test.zena) cover just reusable sequencing and recovery-handler failure. The [notice consumer](../../examples/notice-app.zena) demonstrates actual service substitution and selective recovery; its [batch](../../examples/notice-batch.zena) is a runnable example, not an upstream-complete collection API. The [task probes](../../README.md#from-typed-retry-to-resource-lifetime) show race completion can precede asynchronous loser cleanup and a registered group with shielded join can wait; they are not a public Scope.
+At the time of this comparison the public package exported only [effect](https://github.com/rektide/effna/blob/ce4d41a04a7754a9b4867f3e1d14f9c7f88db357/src/effect.zena) and [collection](https://github.com/rektide/effna/blob/ce4d41a04a7754a9b4867f3e1d14f9c7f88db357/src/collection.zena): lazy `Effect<A,E,R>` is `R -> Future<Result<A,E>>`; `succeed`, `fail`, `flatMap`, `catchIf`, `retryOnce`, and sequential `partition` exist. Native exceptions/cancellation are not typed Cause; `flatMap` requires one shared E and R rather than Effect's heterogeneous unions. [Tests](https://github.com/rektide/effna/blob/ce4d41a04a7754a9b4867f3e1d14f9c7f88db357/test/effect_test.zena) cover just reusable sequencing and recovery-handler failure. The [notice consumer](../../examples/notice-app.zena) demonstrates actual service substitution and selective recovery; its [batch](../../examples/notice-batch.zena) is a runnable example, not an upstream-complete collection API. The [task probes](../../README.md#from-typed-retry-to-resource-lifetime) show race completion can precede asynchronous loser cleanup and a registered group with shielded join can wait; they are not a public Scope.
 
 | Order | Concrete slice and dependencies | Consumer / gate |
 |---|---|---|

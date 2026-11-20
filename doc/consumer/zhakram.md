@@ -49,7 +49,8 @@ ZHAKRAM_CHECKOUT=/path/to/zhakram ZENA_FORK_CHECKOUT=/path/to/zena-fork \
   sh integration/component/check.sh
 ```
 
-The command prints the scratch directory and retains `effna-build.log`. It
+The command links `packages/effna/src` into the fork's legacy namespace map in
+scratch and retains `effna-build.log`. It
 passes only when the control runs and the recorded parser failure is reproduced.
 Set `TMPDIR` to a writable disk-backed directory if the default scratch root
 `$HOME/.cache/opencode/tmp` is not available. A successful Effna compilation

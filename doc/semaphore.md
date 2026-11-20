@@ -24,4 +24,4 @@ Each run of `withPermit` takes one permit before starting the effect. Waiters ar
 
 To preserve that lifetime with an [owned timeout](timeout.md), put `withPermit` around the timed operation. Neither operation can account for work detached from the effect future. There are no weighted permits, resizing, try-acquire or manual release. Admission is not reentrant: reacquiring from the same semaphore while holding a permit can deadlock when capacity is exhausted.
 
-Run `zena run examples/dispatch-permits.zena`: two dispatches use the transport, C is cancelled before it can send, and D waits until A's journal timeout has actually finished cleanup. The [public tests](../test/semaphore_test.zena) also cancel a waiter after its wake but before it takes a permit.
+Run `zena run examples/dispatch-permits.zena`: two dispatches use the transport, C is cancelled before it can send, and D waits until A's journal timeout has actually finished cleanup. The [public tests](../packages/effna/test/semaphore_test.zena) also cancel a waiter after its wake but before it takes a permit.

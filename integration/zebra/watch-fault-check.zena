@@ -1,20 +1,27 @@
 import {Future} from 'zena:async';
+import {exit, getArguments} from 'zena:cli';
 import {runWith} from 'zena:process';
 import {BuildOutcome, reportBuild, watchTarget} from './src/runner.zena';
 import {ScriptRef} from './src/wireit-config.zena';
 
 export async function main(): Future<void> {
   let root = 'fault';
+  let trial = getArguments()[1];
+  if (trial != 'build-and-stop-fail' && trial != 'stop-fail' && trial != 'clean') {
+    throw new Error('unknown trial: ' + trial);
+  }
+  let expected = if (trial == 'build-and-stop-fail') 23 else 0;
   let outcome = await watchTarget(root, new ScriptRef('', 'app'), {
     useCache: false,
     onIteration: async (iteration: i32, result: BuildOutcome): Future<boolean> => {
       if (let (true, exec) = result.executions.get(':app')) {
-        if (iteration != 1 || result.result.allSucceeded || exec.exitCode != 23) {
-          throw new Error('expected exit 23 before watch teardown');
+        if (iteration != 1 || result.result.allSucceeded != (expected == 0) || exec.exitCode != expected) {
+          throw new Error('unexpected build result before watch teardown');
         }
       } else {
-        throw new Error('failed dependent never ran');
+        throw new Error('dependent never ran');
       }
+      if (trial == 'clean') { return false; }
       // The workflow has settled this iteration. The crasher now exits
       // before stopAll can adopt its Process. The other service stays live.
       let crash = await runWith(['python3', 'crash.py'], {cwd: root});
@@ -24,5 +31,7 @@ export async function main(): Future<void> {
       return false;
     },
   });
-  console.log('WATCH_RETURN=' + i32ToString(reportBuild(outcome, true)));
+  // `zena run` prints an invoked function's return value and exits 0.
+  // Forward the same status as Zebra main to the process exit explicitly.
+  exit(reportBuild(outcome, true));
 }

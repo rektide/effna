@@ -11,7 +11,7 @@
       "files": ["service.py"]
     },
     "app": {
-      "command": "kill -0 \"$(cat survivor.pid)\" && kill -0 \"$(cat crasher.pid)\" || exit 91; echo dependent-selected-failure; exit 23",
+      "command": "kill -0 \"$(cat survivor.pid)\" && kill -0 \"$(cat crasher.pid)\" || exit 91; if [ \"$(cat app-exit)\" = 23 ]; then echo dependent-selected-failure; exit 23; fi; echo dependent-selected-success",
       "dependencies": ["survivor", "crasher"]
     }
   }

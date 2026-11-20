@@ -20,7 +20,14 @@ $0 ~ " wait4\\(" pid ", \\[.*WEXITSTATUS\\(s\\) == 0.* = " pid "$" { reaps++; re
 $1 == pid && / write\(1, "READY\\n"/ { survivorReady = NR }
 crasher != "" && $1 == crasher && / write\(1, "READY\\n"/ { crasherReady = NR }
 crasher != "" && $0 ~ " kill\\(" crasher ", 0\\) += 0$" { crasherUses++; crasherUse = NR }
-crasher != "" && $0 ~ " kill\\(-" crasher ", SIGTERM\\)" { crasherStops++ }
+crasher != "" && $0 ~ " kill\\(-" crasher ", SIGTERM\\)" {
+  crasherStops++
+  if (/ = 0$/) { crasherStop = NR }
+}
+crasher != "" && $0 ~ " wait4\\(" crasher ", \\[.*WEXITSTATUS\\(s\\) == 0.* = " crasher "$" {
+  crasherCleanReaps++
+  crasherCleanReap = NR
+}
 crasher != "" && $0 ~ " pidfd_open\\(" crasher ", 0\\) += [0-9]+$" {
   helper = $1
   pidfd = $NF
@@ -47,7 +54,21 @@ END {
   }
   if (crasher != "") {
     if (crasher !~ /^[0-9]+$/ || crasher == pid || !survivorReady || survivorReady >= crasherReady ||
-        crasherUses != 1 || crasherStops || crasherUse >= crashSignal || lastUse >= crashSignal ||
+        crasherUses != 1) {
+      print "Expected both fixture services to start in order and be used" > "/dev/stderr"
+      exit 1
+    }
+    if (clean) {
+      if (crashSignal || crashReaps || crasherStops != 1 || !crasherStop || crasherCleanReaps != 1 ||
+          crasherUse >= crasherStop || lastUse >= crasherStop || crasherStop >= crasherCleanReap ||
+          crasherCleanReap >= stop) {
+        print "Expected both services to stop and reap with exit 0 in reverse startup order" > "/dev/stderr"
+        exit 1
+      }
+      printf "both services (%s, %s) stopped and reaped before report\n", crasher, pid
+      exit
+    }
+    if (crasherStops || crasherUse >= crashSignal || lastUse >= crashSignal ||
         crashReaps != 1 || crashSignal >= crashReap || crashReap >= stop ||
         crashSignal >= confirmed || confirmed >= stop) {
       printf "Crasher %s: ready/use/signal/confirmed/reap/survivor-stop = %d/%d/%d/%d/%d/%d; uses=%d stops=%d reaps=%d\n", \

@@ -1,12 +1,14 @@
 ---
 type: Report
 title: Scoping a Zebra watch session
-description: A pinned downstream trial compares Effna with native shutdown and shows where Zebra loses a service stop fault.
+description: A pinned downstream trial compares Effna with native shutdown and verifies Zebra’s exit status when a service stops uncleanly.
 resource: /doc/consumer/zebra.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
+updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-20 }
 sources:
+  - resource: "opencode://ses_e04ef9b56ffeT48CT5h0Xdd4z7"
+    title: Measured the driver’s process exit and correlated the full report with both host reaps
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
     title: Traced the tool name to the upstream Zena package rename
   - resource: https://github.com/elematic/zena/commit/09224918021af15f0414bf6c4ef88219fe35410e
@@ -22,10 +24,10 @@ sources:
   - resource: /integration/zebra/check.sh
     title: Original, Effna, and native shield comparison on a running subprocess
   - resource: /integration/zebra/check-fault.sh
-    title: Real dependent failure and gated service exit with and without collection at the pool
+    title: Successful and failed builds with a gated service exit, plus clean shutdown and policy controls
 ---
 
-# Zebra: scope integration works; the first reporting fix is in the pool
+# Zebra: a successful build can still exit 1 after failed shutdown
 
 **Zebra** is Zena's incremental build runner. Zena's maintainers [renamed
 `packages/zb` to `packages/zebra`](https://github.com/elematic/zena/commit/09224918021af15f0414bf6c4ef88219fe35410e).
@@ -85,7 +87,7 @@ Zebra CLI, cancellation during startup, or the root foreground service.
 
 ## Two services: the missing fact is discarded before Effna sees it
 
-Both services are live when the dependent exits 23. Only after the iteration
+Both services are live when the dependent exits 0 or 23. Only after the iteration
 has settled, its callback uses a Linux pidfd to signal the second-started
 service and wait for the kernel to report its exit. That service exits 17
 **before** watch drains the pool. This is a real loss of the service, not a
@@ -101,20 +103,35 @@ report. The crasher is first in reverse startup order.
 - **Effna with the [retention patch](../../integration/zebra/retain-stop-faults.patch):**
   the same catch collects the service key and original `Error` without
   aborting the drain. The final watch outcome carries the collected faults to
-  Zebra's report. It prints the original app exit 23 and a separate
-  `watch shutdown: :crasher: stop failed` with exit 17. The surviving process
-  still stops and is reaped before reporting. The app failure remains a build
-  failure with report status 1; the retention patch does not define a policy
-  for shutdown-only failures or for presenting faults on native cancellation.
+  Zebra's report. It prints a separate `watch shutdown: :crasher: stop failed`
+  with exit 17, but the unchanged report status still depends only on the build.
 
-The next useful change belongs in **Workflow's `ServicePool.stopAll` and
-Zebra's final watch reporting**, not in an Effna-wide report API: preserve
-keyed stop failures where they occur, finish draining, and let Zebra decide
-how to surface them beside the build result. A generic cleanup report cannot
-recover an error the owner already discarded. Revisit library-level reporting
-only if additional consumers actually need shared handling *after* they expose
-their release faults. No change to startup, eviction, other service paths, or
-Effna's scope API is justified by this trial.
+The [local status patch](../../integration/zebra/watch-stop-status.patch) returns
+1 if the build failed **or** the final watch outcome contains any stop faults.
+It does not turn a shutdown fault into a failed build step. All three variants
+report a build failure and exit 1 for app exit 23 plus service exit 17.
+
+| Successful dependent (exit 0) | Build footer | Shutdown diagnostic | Process exit |
+| --- | --- | --- | --- |
+| Unchanged pool, crasher exits 17 | `build succeeded … (3 ran)` | None | 0 |
+| Retention only, crasher exits 17 | `build succeeded … (3 ran)` | One, keyed to `:crasher` with exit 17 | 0 |
+| Retention and status patch, crasher exits 17 | `build succeeded … (3 ran)` | Same | **1** |
+| Retention and status patch, both services stop cleanly | `build succeeded … (3 ran)` | None | 0 |
+
+The fault driver calls the real `reportBuild` and passes its return value to
+`zena:cli.exit`: on this preview, `zena run` otherwise prints the guest's
+returned integer and exits 0. The shell asserts the process status under
+`strace`, not a printed status. The trace requires the crasher to be reaped
+at 17, then one SIGTERM and one successful reap at 0 for the survivor, then
+the report. The clean control requires both stops and reaps in reverse startup
+order before publication. The existing `128 + sig` branch and continuous
+iteration reports are untouched; this is a normal watch-return driver, not a
+POSIX signal test or upstream adoption.
+
+Workflow retains the error where it occurs, and Zebra decides whether the
+invocation succeeded. An Effna-wide cleanup report could not recover what the
+pool had already discarded. This trial does not specify fault reporting during
+native cancellation or change startup, eviction, or Effna's scope API.
 
 ## Reproduce
 

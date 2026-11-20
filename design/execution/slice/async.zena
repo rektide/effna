@@ -17,7 +17,11 @@ final class Late {
 }
 
 function check(ok: boolean, message: String): void {
-  if (!ok) { throw new Error(message); }
+  if (!ok) {
+    // Preview's Wasm runner prints a backtrace but not the Error payload.
+    console.log('FAIL ' + message);
+    throw new Error(message);
+  }
 }
 
 function isInterrupt(exit: X<String>): boolean {

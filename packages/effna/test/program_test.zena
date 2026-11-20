@@ -1,0 +1,128 @@
+import {Completer, TaskGroup, checkCancellation, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {AsyncHandoff, Cause, Die, Exit, Fail, Failure, Interrupt, Program, Success, SyncAttempt, SyncExit,
+  causeOf, failCause, failReason, flatMap, fromFutureResult, onExit, runSyncAttempt, succeed, sync} from 'rektide:effna/program';
+
+async function finish<A, E>(attempt: SyncAttempt<A, E>): Future<Exit<A, E>> {
+  if (attempt is SyncExit<A, E>) { return attempt.exit; }
+  return await attempt.fiber.awaitExit();
+}
+
+function isInterrupt(exit: Exit<String, String>): boolean {
+  return exit is Failure<String> && exit.cause.length == 1 && exit.cause.reason(0) is Interrupt;
+}
+
+function hasDefect(exit: Exit<String, String>, expected: Error): boolean {
+  if (!(exit is Failure<String>) || exit.cause.length != 1) { return false; }
+  let reason = exit.cause.reason(0);
+  if (reason is Die) {
+    if (let (true, defect) = reason.defect.read<Error>()) { return defect === expected; }
+  }
+  return false;
+}
+
+export let tests = suite('public interpreted programs', () => {
+  test('composes a lazy native leaf and reuses it with distinct environments', async (): Future<void> => {
+    let gate = new Completer<void>();
+    var starts = 0;
+    let leaf: Program<i32, String, i32> = fromFutureResult<i32, String, i32>(async (env: i32): Future<Result<i32, String>> => {
+      starts += 1;
+      if (env == 20) { await gate.future; }
+      return (true, env);
+    });
+    let p: Program<i32, String, i32> = flatMap<i32, i32, String, i32>(leaf,
+      (value: i32): Program<i32, String, i32> => succeed<i32, String, i32>(value + 1));
+    equal(starts, 0);
+
+    let pending = runSyncAttempt(p, 20);
+    if (!(pending is AsyncHandoff<i32, String>)) { throw new Error('held leaf did not hand off'); }
+    let other = await finish<i32, String>(runSyncAttempt(p, 40));
+    equal(starts, 2);
+    equal(pending.fiber.isDone, false);
+    equal(other is Success<i32> && other.value == 41, true);
+
+    gate.complete();
+    let first = await pending.fiber.awaitExit();
+    equal(first is Success<i32> && first.value == 21, true);
+    equal(starts, 2);
+  });
+
+  test('constructs and reads a cause through the public types', async (): Future<void> => {
+    let cause: Cause<String> = causeOf<String>(failReason<String>('missing'));
+    let p: Program<i32, String, null> = failCause<i32, String, null>(cause);
+    let exit = await finish<i32, String>(runSyncAttempt(p, null));
+    if (!(exit is Failure<String>)) { throw new Error('expected Failure'); }
+    equal(exit.cause.length, 1);
+    let reason = exit.cause.reason(0);
+    equal(reason is Fail<String> && reason.error == 'missing', true);
+  });
+
+  test('keeps typed failures, native throws, and native cancellation distinct', async (): Future<void> => {
+    let typed = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => (false, 'missing'));
+    let failure = await finish<String, String>(runSyncAttempt(typed, null));
+    if (!(failure is Failure<String>)) { throw new Error('expected Failure'); }
+    equal(failure.cause.length, 1);
+    let reason = failure.cause.reason(0);
+    equal(reason is Fail<String> && reason.error == 'missing', true);
+
+    let broken = new Error('broken native operation');
+    let thrown = fromFutureResult<String, String, null>((_: null): Future<Result<String, String>> => { throw broken; });
+    equal(hasDefect(await finish<String, String>(runSyncAttempt(thrown, null)), broken), true);
+    let rejected = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => { throw broken; });
+    equal(hasDefect(await finish<String, String>(runSyncAttempt(rejected, null)), broken), true);
+
+    let cancelled = fromFutureResult<String, String, null>((_: null): Future<Result<String, String>> => {
+      let owner = new TaskGroup();
+      owner.cancel();
+      return owner.spawn(async (): Future<Result<String, String>> => {
+        checkCancellation();
+        return (true, 'not reached');
+      });
+    });
+    equal(isInterrupt(await finish<String, String>(runSyncAttempt(cancelled, null))), true);
+  });
+
+  test('interrupting a handoff drains the actual operation before release', async (): Future<void> => {
+    let parked = new Completer<void>();
+    let finishCleanup = new Completer<void>();
+    var trace = '';
+    var releaseSawInterrupt = false;
+    let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+      trace += 'body;';
+      try { await parked.future; return (true, 'not reached'); } finally {
+        for (var once = true; once; once = false) shielded {
+          trace += 'cleaning;';
+          await finishCleanup.future;
+          trace += 'cleaned;';
+        }
+      }
+    });
+    let p = onExit(body, (exit: Exit<String, String>): Program<null, String, null> => {
+      releaseSawInterrupt = isInterrupt(exit);
+      trace += 'release selected;';
+      return sync<null, String, null>((_: null): null => { trace += 'released;'; return null; });
+    });
+    let attempt = runSyncAttempt(p, null);
+    if (!(attempt is AsyncHandoff<String, String>)) { throw new Error('held operation did not hand off'); }
+    let fiber = attempt.fiber;
+    let observed = fiber.awaitExit();
+    equal(trace, 'body;');
+
+    fiber.interrupt();
+    drainMicrotasks();
+    let heldTrace = trace;
+    let held = !fiber.isDone && !observed.isCompleted;
+    finishCleanup.complete();
+    // Let even a wrongly shielded operation finish, so a checkpoint failure is
+    // reported instead of leaving the test parked forever.
+    parked.complete();
+
+    equal(isInterrupt(await observed), true);
+    equal(heldTrace, 'body;cleaning;');
+    equal(held, true);
+    equal(releaseSawInterrupt, true);
+    equal(trace, 'body;cleaning;cleaned;release selected;released;');
+  });
+});

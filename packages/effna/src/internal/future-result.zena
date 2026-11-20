@@ -1,0 +1,16 @@
+import {Result} from 'zena:core';
+import {Effect, fromNative} from './kernel.zena';
+
+/** Start the native operation once per evaluation, in its owned scope. The
+ * returned future must cover the operation, including any asynchronous cleanup. */
+export function fromFutureResult<A, E, R>(op: (env: R) => Future<Result<A, E>>): Effect<A, E, R> {
+  return fromNative<A, E, R>((env: R, resume: (answer: Result<A, E>) => boolean): Future<void> =>
+    forwardResult<A, E>(op(env), resume));
+}
+
+async function forwardResult<A, E>(running: Future<Result<A, E>>, resume: (answer: Result<A, E>) => boolean): Future<void> {
+  // Only the observation is shielded. The already-started operation receives
+  // cancellation; this waiter settles only after the operation does. Throws
+  // and native cancellation reach the kernel unchanged, without an offer.
+  shielded { resume(await running); }
+}

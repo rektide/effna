@@ -1,0 +1,4 @@
+{
+  "name": "effna-conformance",
+  "dependencies": {"rektide:effna": {"path": ".."}}
+}

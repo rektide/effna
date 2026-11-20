@@ -1,0 +1,84 @@
+import {Completer, scheduleMicrotask} from 'zena:async';
+import {Result} from 'zena:core';
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {Effect, fail, flatMap, retry, succeed, sync} from 'rektide:effna/effect';
+import {recurs} from 'rektide:effna/schedule';
+import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
+
+type Answer = Result<String, String>;
+type Program = Effect<String, String, null>;
+
+function report(id: String, result: Answer, trace: JsonArray): void {
+  let outcome = new JsonObject();
+  if (let (true, value) = result) {
+    outcome['kind'] = 'success';
+    outcome['value'] = value;
+  } else if (let (false, error) = result) {
+    outcome['kind'] = 'failure';
+    outcome['value'] = error;
+  } else { throw new Error('unreachable result'); }
+  let record = new JsonObject();
+  record['id'] = id;
+  record['outcome'] = outcome;
+  record['trace'] = trace;
+  console.log(`CONTRACT ${stringify(record)}`);
+}
+
+async function typedShortCircuit(): Future<void> {
+  let trace = new JsonArray();
+  let first: Program = async (_: null): Future<Answer> => {
+    trace.push('lookup');
+    return await fail<String, String, null>('missing')(null);
+  };
+  let program = flatMap<String, String, String, null>(first, (_: String): Program => {
+    trace.push('delivery');
+    return succeed<String, String, null>('sent');
+  });
+  report('typed-short-circuit', await program(null), trace);
+}
+
+async function retryExhaustion(): Future<void> {
+  let trace = new JsonArray();
+  var attempts = 0;
+  let attempt: Program = async (_: null): Future<Answer> => {
+    attempts += 1;
+    trace.push(`attempt:${attempts}`);
+    return await fail<String, String, null>(`busy:${attempts}`)(null);
+  };
+  let program = retry<String, String, null>(attempt, recurs(2));
+  report('retry-exhaustion', await program(null), trace);
+}
+
+function hold(scope: Scope, name: String, trace: JsonArray): Program {
+  return acquireRelease<String, String, null>(scope, sync<String, String, null>(() => {
+    trace.push(`open:${name}`);
+    return name;
+  }), async (resource: String, _: null): Future<void> => {
+    trace.push(`close:${resource}`);
+    let turn = new Completer<void>();
+    scheduleMicrotask(() => turn.complete());
+    await turn.future;
+    trace.push(`closed:${resource}`);
+  });
+}
+
+async function scopeClose(): Future<void> {
+  let trace = new JsonArray();
+  let program = scoped<String, String, null>((scope: Scope): Program => async (_: null): Future<Answer> => {
+    let socket = await hold(scope, 'socket', trace)(null);
+    if (let (false, _) = socket) { return socket; }
+    let session = await hold(scope, 'session', trace)(null);
+    if (let (false, _) = session) { return session; }
+    trace.push('body');
+    return (true, 'used');
+  }, new GrowableArray<Error>());
+  let result = await program(null);
+  trace.push('observed');
+  report('scope-close', result, trace);
+}
+
+export async function main(): Future<void> {
+  await typedShortCircuit();
+  await retryExhaustion();
+  await scopeClose();
+}

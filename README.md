@@ -8,11 +8,11 @@ generated:
   by: model:openai/gpt-6.2-astra
   at: 2026-11-19
 updated:
-  by: model:openai/gpt-6.2-sol#high
+  by: model:openai/gpt-6.2-astra
   at: 2026-11-20
 sources:
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
-    title: Joined the mixed-exit comparison, managed shutdown tests and maintained downstream qualification
+    title: Qualified resource lifetimes from real callers, including observing an individual item when batch cancellation wins
   - resource: "opencode://ses_e07eeef43ffe7Pq54HADElYJiS"
     title: Exposed the opt-in interpreted Program and ported the one-retry example without changing the default entry
   - resource: "opencode://ses_e084447bbffeZMOFcT19UmsYvu"

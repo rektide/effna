@@ -1,0 +1,4 @@
+{
+  "name": "execution-witness",
+  "dependencies": {"rektide:effna": {"path": "../../.."}}
+}

@@ -1,0 +1,33 @@
+import {Completer, scheduleMicrotask} from 'zena:async';
+import {getArguments} from 'zena:cli';
+import {Result} from 'zena:core';
+import {Effect, map, succeed} from 'rektide:effna/effect';
+
+type P = Effect<i32, String, null>;
+
+// Same callable API. Force a suspension BEFORE calling the next chunk.
+function boundary(p: P): P {
+  return async (env: null): Future<Result<i32, String>> => {
+    let ready = new Completer<void>();
+    scheduleMicrotask(() => ready.complete());
+    await ready.future;
+    return await p(env);
+  };
+}
+
+export async function main(): Future<void> {
+  let args = getArguments();
+  let mode = args[args.length - 1];
+  if (mode != 'current' && mode != 'chunked' && mode != 'shallow') { throw new Error('expected mode'); }
+  let n = if (mode == 'shallow') 32 else 100000;
+  var p = succeed<i32, String, null>(0);
+  for (var i = 0; i < n; i += 1) {
+    p = map<i32, i32, String, null>(p, (x: i32) => x + 1);
+    if (mode == 'chunked' && i % 32 == 31) { p = boundary(p); }
+  }
+  let result = await p(null);
+  if (let (true, value) = result) {
+    if (value == n) { console.log(`${mode}:${value}`); return; }
+  }
+  throw new Error('wrong depth result');
+}

@@ -1,0 +1,40 @@
+import {Completer, TaskGroup} from 'zena:async';
+import {Result} from 'zena:core';
+import {Effect, succeed} from 'rektide:effna/effect';
+import {Interrupted, awaitExit} from 'rektide:effna/exit';
+import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
+
+type Answer = Result<String, String>;
+type P = Effect<String, String, null>;
+
+export async function main(): Future<void> {
+  let body = new Completer<void>();
+  let closing = new Completer<void>();
+  let release = new Completer<void>();
+  let never = new Completer<void>();
+  let faults = new GrowableArray<Error>();
+  let broken = new Error('close');
+  let p = scoped<String, String, null>((s: Scope): P => async (_: null): Future<Answer> => {
+    await acquireRelease<String, String, null>(s, succeed<String, String, null>('socket'),
+      async (_: String, _: null): Future<void> => {
+        closing.complete();
+        await release.future;
+        throw broken;
+      })(null);
+    body.complete();
+    await never.future;
+    return (true, 'unexpected');
+  }, faults);
+
+  let owner = new TaskGroup();
+  let worker = owner.spawn(() => p(null));
+  let observer = awaitExit<String, String>(worker);
+  await body.future;
+  owner.cancel();
+  await closing.future;
+  if (observer.isCompleted || worker.isCompleted) { throw new Error('early publication'); }
+  release.complete();
+  let outcome = await observer;
+  if (!(outcome is Interrupted) || faults.length != 1 || faults[0] != broken) { throw new Error('unexpected exit or sink'); }
+  console.log('pending during release; observer:Interrupted; side sink:close');
+}

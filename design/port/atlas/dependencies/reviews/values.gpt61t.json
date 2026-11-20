@@ -1,0 +1,92 @@
+{
+  "effna-values-composition": {
+    "trace": "dual chooses direct execution from argument count or a supplied predicate; its curried form closes over arguments and invokes body once with self prepended. pipe delegates to pipeArguments, which applies each step once in order. Preserve dispatch, argument order and single invocation.",
+    "evidence": ["packages/effect/src/Function.ts#L114-L160", "packages/effect/src/Function.ts#L1082-L1083", "packages/effect/src/Pipeable.ts#L567-L596"],
+    "requires": {},
+    "boundary": "Acceptance is ambiguous about an extra argument beyond declared arity: specialized arity-2 and arity-3 direct paths discard extras, unlike the predicate and default paths. A declared third parameter on dual(3) is passed in either form; arbitrary extra forwarding is not an upstream guarantee. Native closures and function calls suffice."
+  },
+  "effna-values-guards": {
+    "trace": "Match.value starts unmatched as Result.fail(input); tag builds a discriminator guard and adds a When case. ValueMatcher.add evaluates the first matching handler, stores Result.succeed, and returns unchanged on subsequent additions. Filter.tagged returns success(input) or failure(input), retaining the rejected value. Preserve the matched state independently of handler return truthiness.",
+    "evidence": ["packages/effect/src/internal/matcher.ts#L84-L105", "packages/effect/src/internal/matcher.ts#L233-L236", "packages/effect/src/internal/matcher.ts#L390-L407", "packages/effect/src/internal/matcher.ts#L486-L508", "packages/effect/src/Filter.ts#L501-L516"],
+    "requires": {"effna-values-result": "The concrete tagged Filter exposes its accepted or rejected input as Result success/failure; Match.value likewise stores unmatched versus matched state in Result, preventing a second handler from running."},
+    "boundary": "A minimal tagged sum and discriminator suffice for this behavior; the entire pattern language and effectful filters are not required. Static narrowing may reject a literally duplicated exhaustive tag case even though runtime matching short-circuits."
+  },
+  "effna-values-identity": {
+    "trace": "Data.TaggedClass adds _tag to assigned fields. Equal.equals compares identity first, then object hashes, then structural fields or custom equality; Hash hashes structural keys and their values. HashMap set hashes the key and get hashes the lookup key before traversing its root. Preserve compatible equality and hashing, including the tag, and use equality to resolve collisions.",
+    "evidence": ["packages/effect/src/Data.ts#L50-L59", "packages/effect/src/Data.ts#L94-L101", "packages/effect/src/Equal.ts#L177-L205", "packages/effect/src/Equal.ts#L239-L254", "packages/effect/src/Equal.ts#L280-L291", "packages/effect/src/Hash.ts#L150-L160", "packages/effect/src/Hash.ts#L429-L435", "packages/effect/src/internal/hashMap.ts#L943-L949", "packages/effect/src/internal/hashMap.ts#L1029-L1034"],
+    "requires": {},
+    "boundary": "effna-collections-hash is the upstream integration for key storage, but a smaller equality-aware key store suffices for this acceptance; a native reference-identity map alone does not. Hash collisions do not prove equality. Cached hashes also assume values are not mutated after hashing."
+  },
+  "effna-values-ordering": {
+    "trace": "Order.Tuple loops through field orders and returns the first nonzero comparison, or zero after all ties. Order.flip exchanges both operands, so reversal includes the second-field tie breaker. Preserve lexicographic order and distinguish reversing the product from reversing just one component.",
+    "evidence": ["packages/effect/src/Order.ts#L116-L120", "packages/effect/src/Order.ts#L279-L281", "packages/effect/src/Order.ts#L531-L544"],
+    "requires": {},
+    "boundary": "Native comparison functions and a tuple loop suffice; a general equality/hash protocol or reducer API is not required."
+  },
+  "effna-values-combine": {
+    "trace": "String.ReducerConcat supplies concatenation and empty string to Reducer.make. Its default combineAll initializes the accumulator once and applies combine left-to-right. Associativity and the identity allow concatenating separately folded adjacent segments without reordering.",
+    "evidence": ["packages/effect/src/String.ts#L1599-L1603", "packages/effect/src/Reducer.ts#L120-L137"],
+    "requires": {},
+    "boundary": "Native strings, iteration and an associative operation with an identity suffice; Reducer.make does not enforce the algebraic laws and allows an overriding combineAll, so laws remain caller obligations."
+  },
+  "effna-values-optional": {
+    "trace": "Option.some stores its payload in a Some node; isNone checks the tag. Option.map returns None without calling f, otherwise wraps f(self.value), even when that value is false or zero. Preserve the discriminator instead of using payload truthiness.",
+    "evidence": ["packages/effect/src/internal/option.ts#L85-L100", "packages/effect/src/Option.ts#L1124-L1130"],
+    "requires": {},
+    "boundary": "A native tagged union and function application suffice; pipeable syntax is optional. UndefinedOr cannot distinguish presence of undefined from absence without an additional discriminator."
+  },
+  "effna-values-result": {
+    "trace": "Result.flatMap tests isFailure and constructs fail(self.failure), only invoking the mapper on success. Result.flip turns that failure into succeed(self.failure), retaining the error payload. Preserve the branch and do not evaluate the mapper eagerly.",
+    "evidence": ["packages/effect/src/Result.ts#L1314-L1321", "packages/effect/src/Result.ts#L1490-L1497"],
+    "requires": {},
+    "boundary": "The public operation is named flip upstream, not swap. A tagged success/failure union and branching suffice; fibers and exception machinery are unnecessary."
+  },
+  "effna-values-opaque": {
+    "trace": "Brand.make builds a schema filter and delegates to check; check runs the checks, maps issues to BrandError, and the direct constructor throws on failure while result/option provide nonthrowing alternatives. Brand.nominal merely casts and always accepts. Preserve checked construction and compile-time separation of brand identities, not runtime tagging of the representation.",
+    "evidence": ["packages/effect/src/Brand.ts#L235-L240", "packages/effect/src/Brand.ts#L243-L261", "packages/effect/src/Brand.ts#L283-L297"],
+    "requires": {},
+    "boundary": "Upstream reuses schema check machinery (effna-schema-refine) and Result/Option, but a native nominal wrapper and a predicate-checked constructor suffice for this acceptance; nominal alone does not validate. Static separation depends on Zena's type system and needs a compile-fail fixture."
+  },
+  "effna-values-inspection": {
+    "trace": "Redacted.make creates a wrapper and stores the secret in a private WeakMap rather than as an ordinary property. Its toJSON delegates to toString, which emits a redaction marker; explicit Redacted.value reads the registry and throws when absent. Preserve the distinction between default serialization and deliberate reveal.",
+    "evidence": ["packages/effect/src/Redacted.ts#L192-L214", "packages/effect/src/Redacted.ts#L247-L251", "packages/effect/src/internal/redacted.ts#L1-L15"],
+    "requires": {},
+    "boundary": "A secret wrapper plus inspection/serialization hooks and explicit access suffice; this is not encryption or a guarantee against a caller deliberately revealing or logging the unwrapped value. Labels appear in output and must not contain secrets."
+  },
+  "effna-values-scalar": {
+    "trace": "Both BigInt.divide and Number.divide test the divisor for zero before division, returning Option.none for zero and Some of the quotient otherwise. Preserve the zero check before native division; BigInt's unsafe division throws while Number's can produce infinity.",
+    "evidence": ["packages/effect/src/BigInt.ts#L186-L192", "packages/effect/src/Number.ts#L170-L175"],
+    "requires": {"effna-values-optional": "The safe division API represents a zero-divisor result as None and a quotient as Some, so acceptance must inspect an explicit absence branch."},
+    "boundary": "Only a zero divisor is excluded: Number.divide does not reject all possible infinite quotients from other non-finite or overflowing inputs. Native integer arithmetic and the Option branch suffice."
+  },
+  "effna-values-truth": {
+    "trace": "Boolean.every returns false on the first false and true on exhaustion; some returns true on the first true and false on exhaustion. implies computes self ? that : true, so false implies false is true. Preserve exhaustion identities and short-circuiting.",
+    "evidence": ["packages/effect/src/Boolean.ts#L365-L368", "packages/effect/src/Boolean.ts#L393-L400", "packages/effect/src/Boolean.ts#L425-L432"],
+    "requires": {},
+    "boundary": "Native booleans and iterable loops suffice; these functions do not require the general reducer abstraction."
+  },
+  "effna-values-text": {
+    "trace": "RegExp.escape prefixes regex metacharacters, including dot, with a backslash. linesIterator constructs a stripped LinesIterator: next scans to CR or LF, consumes CRLF together, and slices before the break. Preserve literal escaping and the separate scan/end positions.",
+    "evidence": ["packages/effect/src/RegExp.ts#L82-L82", "packages/effect/src/String.ts#L1065-L1069", "packages/effect/src/String.ts#L1280-L1315", "packages/effect/src/String.ts#L1331-L1342"],
+    "requires": {},
+    "boundary": "Native text, regex replacement and iterator primitives suffice. The upstream escape routine is a specific metacharacter replacement, not a claim of full modern RegExp.escape behavior in every embedding context."
+  },
+  "effna-values-precision": {
+    "trace": "BigDecimal.fromString parses digit text into a bigint coefficient and decimal scale; sum aligns scales using powers of ten and adds coefficients; equals delegates to exact comparison. Rational.make reduces sign and gcd, and comparison cross-multiplies positive denominators. Preserve integer arithmetic and scale rather than converting to floating point.",
+    "evidence": ["packages/effect/src/BigDecimal.ts#L149-L156", "packages/effect/src/BigDecimal.ts#L324-L345", "packages/effect/src/BigDecimal.ts#L692-L710", "packages/effect/src/BigDecimal.ts#L1215-L1218", "packages/effect/src/BigDecimal.ts#L1377-L1405", "packages/effect/src/Rational.ts#L100-L108", "packages/effect/src/Rational.ts#L175-L176", "packages/effect/src/Rational.ts#L765-L770", "packages/effect/src/Rational.ts#L813-L816"],
+    "requires": {},
+    "boundary": "Native arbitrary-precision integers, powers of ten and gcd suffice; safe parsers and constructors use effna-values-optional, but exact construction/comparison need not depend on the whole Option API. This case does not establish exactness for arbitrary decimal division."
+  },
+  "effna-values-byte-size": {
+    "trace": "ByteSize's kB and KiB units use 1000 and 1024 factors. fromStringUnsafe parses quantity and unit, scaleDecimal performs integer multiplication and requires zero remainder before division, rejecting fractional bytes; fromString lifts thrown errors to None. Bytes.concat sums lengths, allocates once, and copies chunks in order at accumulating offsets. Preserve exact conversion and fresh ordered output.",
+    "evidence": ["packages/effect/src/ByteSize.ts#L22-L23", "packages/effect/src/ByteSize.ts#L154-L170", "packages/effect/src/ByteSize.ts#L208-L218", "packages/effect/src/ByteSize.ts#L252-L276", "packages/effect/src/Bytes.ts#L38-L50"],
+    "requires": {},
+    "boundary": "Exact integer arithmetic, byte arrays and a failure signal suffice; the safe upstream parser uses effna-values-optional but the acceptance does not mandate that particular error representation. Fractional quantities yielding whole bytes are valid; fractional byte counts are not."
+  },
+  "effna-values-versions": {
+    "trace": "SemVer.compareCore compares numeric major, minor and patch then prerelease identifiers; absence of prerelease sorts after a prerelease. SemVerRange.matches uses a compiled matcher: expanded bounds compare through compareCore, all bounds in a set must pass, and prereleases have an additional admission rule. Preserve numeric precedence, upper-bound comparison and prerelease admission separately.",
+    "evidence": ["packages/effect/src/SemVer.ts#L152-L179", "packages/effect/src/SemVerRange.ts#L542-L573", "packages/effect/src/SemVerRange.ts#L625-L630"],
+    "requires": {},
+    "boundary": "Component parsing and comparison plus a bound predicate suffice for this case; upstream parse returns effna-values-result, but constructing versions and ranges directly avoids requiring the complete Result API. Default range matching excludes most prereleases even when numeric bounds pass."
+  }
+}

@@ -104,6 +104,14 @@ fault), Interrupt`. If a CLI needs to report that its operator *requested*
 shutdown, record that request at the controller. Effna's worker exit tells
 whether the body was interrupted, not every request made during teardown.
 
+For concurrent files, construct `checkFile(faults)` **per submission**, even
+if the validation logic is shared. The array belongs to the description; it
+isn't allocated when the description runs. Reusing one provider for two
+cancelled reads produced two `Interrupted` exits and one array ordered by
+which release finished first. There is no path or worker ID in those exits
+to associate the array entries with inputs. Retaining `(path, worker, faults)`
+together is sufficient if the program needs a per-file supervisor report.
+
 Keep `Future<Result<A,E>>` for the normal path for now. If the dispatch and file
 consumers both need a uniform supervisor report, test an observation boundary
 that joins a worker's terminal result with its cleanup faults without replacing

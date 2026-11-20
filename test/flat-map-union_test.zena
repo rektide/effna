@@ -1,0 +1,66 @@
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Ports, sendRecorded} from '../examples/dispatch/program.zena';
+import {Refused} from '../examples/dispatch/outbox.zena';
+import {Unrecorded} from '../examples/dispatch/journal.zena';
+
+export let tests = suite('Composing distinct typed errors', () => {
+  test('refusal preserves the first error instance and skips the journal', async (): Future<void> => {
+    let refused = new Refused('ada');
+    let ports: Ports = {
+      outbox: {send: async (address: String): Future<Result<i32, Refused>> => {
+        equal(address, 'ada');
+        return (false, refused);
+      }},
+      journal: {append: async (_: i32): Future<Result<i32, Unrecorded>> => { throw new Error('unexpected append'); }},
+    };
+    let result = await sendRecorded('ada')(ports);
+    if (let (false, error) = result) {
+      if (error is Refused) { equal(error == refused, true); return; }
+    }
+    throw new Error('expected original refusal');
+  });
+
+  test('accepted send feeds the receipt to the journal and preserves the second error instance', async (): Future<void> => {
+    let unrecorded = new Unrecorded(81);
+    var sends = 0;
+    var writes = 0;
+    let ports: Ports = {
+      outbox: {send: async (_: String): Future<Result<i32, Refused>> => { sends += 1; return (true, 81); }},
+      journal: {append: async (receipt: i32): Future<Result<i32, Unrecorded>> => {
+        equal(receipt, 81);
+        writes += 1;
+        return (false, unrecorded);
+      }},
+    };
+    let run = sendRecorded('ada');
+    equal(sends, 0);
+    equal(writes, 0);
+    let result = await run(ports);
+    equal(sends, 1);
+    equal(writes, 1);
+    if (let (false, error) = result) {
+      if (error is Unrecorded) { equal(error == unrecorded, true); return; }
+    }
+    throw new Error('expected original journaling error');
+  });
+
+  test('either port can throw without becoming a typed error', async (): Future<void> => {
+    for (let outboxThrows in [true, false]) {
+      let fault = new Error('unexpected backend fault');
+      var writes = 0;
+      let ports: Ports = {
+        outbox: {send: async (_: String): Future<Result<i32, Refused>> => {
+          if (outboxThrows) { throw fault; }
+          return (true, 81);
+        }},
+        journal: {append: async (_: i32): Future<Result<i32, Unrecorded>> => { writes += 1; throw fault; }},
+      };
+      var caught = false;
+      try { await sendRecorded('ada')(ports); } catch (e) { caught = e == fault; }
+      equal(caught, true);
+      equal(writes, if (outboxThrows) 0 else 1);
+    }
+  });
+});

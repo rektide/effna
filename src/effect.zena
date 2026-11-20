@@ -46,6 +46,24 @@ export function flatMap<A, B, E, R>(first: Effect<A, E, R>, then: (a: A) => Effe
   };
 }
 
+/** Sequence effects with a shared environment and distinct reference-valued
+ * errors. Returned errors retain their identity; throws and cancellation
+ * stay on their native channels. Use flatMap for a shared value-type error.
+ */
+export function flatMapUnion<A, B, E extends anyref, F extends anyref, R>(first: Effect<A, E, R>,
+    then: (a: A) => Effect<B, F, R>): Effect<B, E | F, R> {
+  return async (env: R): Future<Result<B, E | F>> => {
+    let before = await first(env);
+    if (let (false, error) = before) { return (false, error); }
+    if (let (true, value) = before) {
+      let after = await then(value)(env);
+      if (let (false, error) = after) { return (false, error); }
+      if (let (true, next) = after) { return (true, next); }
+    }
+    throw new Error('unreachable result');
+  };
+}
+
 /** Translate only the typed failure, preserving the success and environment. */
 export function mapError<A, E, F, R>(program: Effect<A, E, R>, translate: (error: E) => F): Effect<A, F, R> {
   return async (env: R): Future<Result<A, F>> => {

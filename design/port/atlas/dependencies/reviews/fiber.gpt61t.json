@@ -1,0 +1,62 @@
+{
+  "effna-fiber-evaluate": {
+    "trace": "Effect.sync constructs Sync, whose evaluator calls the thunk; FiberImpl.runLoop saves and installs the current fiber, iterates primitives, and catches a thrown thunk as exitDie so the failure continuation can observe the defect. Its finally restores both the previous running flag and the previous current fiber, including nested run loops. Preserve the exception-to-Die boundary and restoration on every exit, not merely successful execution.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L1034-L1045", "packages/effect/src/internal/effect.ts#L675-L736", "packages/effect/src/internal/effect.ts#L3639-L3684"],
+    "requires": {"effna-fiber-continuations": "The cause handler must receive the Die produced by the evaluator: failure dispatch finds its matching continuation on the fiber stack."},
+    "boundary": "A native interpreter or trampoline can supply this boundary; scheduler policy and full public Cause combinators are not individually required to catch a synchronous throw."
+  },
+  "effna-fiber-continuations": {
+    "trace": "flatMap creates a ContImpl; matchCauseEffect creates a frame with failure and success continuations. getCont iteratively pops frames, invokes unconditional contAll and skips frames without the requested channel. ensuring wraps onExit, whose success and failure branches run the finalizer and then restore the original exit; succeedWith limits inline continuation nesting by returning an Exit periodically. Preserve frame order, exactly-once finalization and bounded host stack for deep failure unwinds.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L738-L769", "packages/effect/src/internal/effect.ts#L1875-L1890", "packages/effect/src/internal/effect.ts#L3639-L3684", "packages/effect/src/internal/effect.ts#L4272-L4304", "packages/effect/src/internal/effect.ts#L4345-L4360"],
+    "requires": {},
+    "boundary": "A native stack-safe trampoline plus an unwind/finally stack suffices; the scope-owned finalizer registry effna-scope-drain is distinct from per-effect ensuring. Finalizer failures can change the resulting cause, so the acceptance's outer recovery assumes successful finalizers."
+  },
+  "effna-fiber-dispatch": {
+    "trace": "MixedScheduler compares currentOpCount against the fiber budget; runLoop counts each instruction and succeedWith counts inlined continuation steps. Automatic yield schedules the saved instruction, marks the resumption, and permits that saved instruction to run before the next budget check, preventing a minimal-budget livelock. PriorityBuckets inserts ascending priority buckets, appends equal-priority tasks, and dispatcher drains each bucket in order. Preserve FIFO ties within each drained batch and saved-work progress.",
+    "evidence": ["packages/effect/src/Scheduler.ts#L119-L144", "packages/effect/src/Scheduler.ts#L198-L214", "packages/effect/src/Scheduler.ts#L231-L269", "packages/effect/src/internal/effect.ts#L680-L712", "packages/effect/src/internal/effect.ts#L760-L784"],
+    "requires": {},
+    "boundary": "Priority ordering applies to each drained snapshot, not a global preemption guarantee over tasks enqueued during a running batch. A native scheduler may replace this implementation if it preserves the acceptance cuts."
+  },
+  "effna-fiber-async": {
+    "trace": "callback calls callbackOptions; a resumed guard selects one winner. A synchronous resume is returned as the next instruction; an asynchronous resume calls fiber.evaluate after suspension. yieldWith marks the callback spent when interruption resumes the fiber; an asyncFinalizer disables interruption while it aborts the optional controller and runs the registration's cleanup effect before propagating the interrupt cause. Late callbacks are ignored. Preserve the synchronous registration handoff and cleanup-before-terminal-exit cut.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L1208-L1247", "packages/effect/src/internal/effect.ts#L1260-L1284", "packages/effect/src/internal/effect.ts#L619-L637", "packages/effect/src/internal/effect.ts#L594-L614"],
+    "requires": {},
+    "boundary": "AbortController is allocated only when registration accepts a signal; there is nothing to abort otherwise. Cleanup is an Effect and runs on interruption, not on normal completion; synchronous completion bypasses installation. The local shielding used by cleanup is a smaller mechanism than the full nested-mask acceptance in effna-fiber-mask."
+  },
+  "effna-fiber-mask": {
+    "trace": "interruptUnsafe accumulates the cause even when interruptible is false, and only resumes a suspended fiber when interruptible. uninterruptibleMask records a restoration frame when entering from interruptible state and supplies interruptible as restore; entering while already masked supplies identity. Restoring calls setFiberInterruptible, which pushes a frame returning to the prior masked state and immediately returns pending interruption; setInterruptible checks pending interruption on later unwind. Preserve pending interruption and both nested restoration directions.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L594-L614", "packages/effect/src/internal/effect.ts#L4663-L4689", "packages/effect/src/internal/effect.ts#L4720-L4741"],
+    "requires": {},
+    "boundary": "A native shield with a remembered pending cancellation and nesting-aware restoration can suffice; ordinary one-shot native shielding alone does not prove restore into an interruptible wait."
+  },
+  "effna-fiber-observe": {
+    "trace": "evaluate stores the final Exit before notifying and clearing its observer array; addObserver immediately calls late subscribers when _exit exists, and otherwise returns a per-observer remover. fiberAwait double-checks the exit and resumes with succeed(exit), whereas fiberJoin resumes with the exit itself, replaying failure. A cancelled await runs its observer-removal cleanup without cancelling other observers. Preserve publication-before-notification and independent removal.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L575-L593", "packages/effect/src/internal/effect.ts#L652-L665", "packages/effect/src/internal/effect.ts#L865-L874", "packages/effect/src/internal/effect.ts#L912-L919", "packages/effect/src/internal/effect.ts#L1208-L1247", "packages/effect/src/internal/effect.ts#L1260-L1274"],
+    "requires": {"effna-fiber-async": "The traced await and join suspend via callback, using its interruption cleanup to remove just that observer while another remains registered."},
+    "boundary": "pollUnsafe returns the stored Exit or undefined; public poll representation can wrap that value. A native multi-waiter completion primitive with detachable waiters can supply the same guarantee without exposing the upstream observer-array representation."
+  },
+  "effna-fiber-supervise": {
+    "trace": "forkChild patches child-interruption middleware and forkUnsafe registers a non-daemon child with its parent before immediate evaluation; forkDetach uses daemon=true. forkScoped delegates to forkIn, which creates a detached child, then registers a scope finalizer that interrupts and awaits it and removes the finalizer on child completion; an already-closed scope interrupts an unstarted fiber. runLoop defers an interrupt received during the running parent's immediate startup until the primitive returns, so forkIn can register the surviving child first. Preserve registration before the deferred interrupt is delivered.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L594-L614", "packages/effect/src/internal/effect.ts#L687-L724", "packages/effect/src/internal/effect.ts#L5583-L5640", "packages/effect/src/internal/effect.ts#L5661-L5668", "packages/effect/src/internal/effect.ts#L5695-L5698", "packages/effect/src/internal/effect.ts#L5728-L5743", "packages/effect/src/internal/effect.ts#L5765-L5771"],
+    "requires": {"effna-fiber-observe": "Scoped registration attaches an observer to remove the scope finalizer on terminal completion; interruption of the child is awaited before scope closure finishes.", "effna-scope-drain": "The scoped-child acceptance closes the owning scope, whose registered child finalizer must execute and wait for the child's cleanup."},
+    "boundary": "Scope registration follows immediate child evaluation, not precedes startup; its safety here depends on the non-reentrant deferred-interrupt cut and closed-scope check, rather than an assumed atomic registration before launch. Detached children are not parent-owned."
+  },
+  "effna-fiber-registry": {
+    "trace": "FiberHandle.setUnsafe installs the replacement and adds it to the owned set before interrupting the previous fiber, avoiding finalizer reentry against stale current state. Each observer removes its own fiber and clears the current slot only if identity still matches, so late old completion cannot erase a replacement. make acquires a handle with a scope release that marks it closed then interrupts and awaits all still-owned fibers, including replacements still cleaning up.",
+    "evidence": ["packages/effect/src/FiberHandle.ts#L62-L72", "packages/effect/src/FiberHandle.ts#L155-L164", "packages/effect/src/FiberHandle.ts#L332-L376", "packages/effect/src/FiberHandle.ts#L654-L675"],
+    "requires": {"effna-fiber-observe": "The handle's identity-guarded completion observer removes only the finished owned fiber; scope drain also waits for interrupted workers.", "effna-scope-acquire": "FiberHandle.make uses acquireRelease so the owner scope runs the close action and drains its workers."},
+    "boundary": "This acceptance is specifically for a replaceable handle; keyed FiberMap and grouped FiberSet are related but not required to realize that case. A smaller owned-set plus detachable observation can implement it."
+  },
+  "effna-fiber-run": {
+    "trace": "runSyncExitWith fast-paths an existing Exit; otherwise it runs a new fiber with MixedScheduler in sync mode and flushes its dispatcher, then returns the stored exit or Die(AsyncFiberError(fiber)) if still suspended. runPromiseExitWith starts the same kind of fiber and resolves from its completion observer; it does not manufacture completion. Preserve the distinction between flushing runnable dispatch tasks and waiting for timer or I/O completion.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L5777-L5802", "packages/effect/src/internal/effect.ts#L5858-L5873", "packages/effect/src/internal/effect.ts#L5900-L5915", "packages/effect/src/Scheduler.ts#L249-L269"],
+    "requires": {"effna-fiber-dispatch": "The synchronous runner flushes queued immediately runnable dispatcher tasks before deciding whether the fiber suspended.", "effna-fiber-observe": "The asynchronous exit runner registers a completion observer that resolves with the actual terminal Exit."},
+    "boundary": "The sync runner's returned Die(AsyncFiberError) is a runner result, not the suspended fiber's terminal exit, and this code does not claim to cancel the fiber. A native equivalent may use a different flush mechanism."
+  },
+  "effna-fiber-context": {
+    "trace": "provideService updates the current fiber context via updateContext; updateContext saves the old value, installs the new one and pushes an onExitUnsafe restoration before returning the body. OnExit's unconditional frame runs for success or failure and restores the old context; forkUnsafe constructs a child with the parent's then-current context, so later per-fiber replacement does not mutate an existing sibling's pointer. Preserve install-and-register as one interruption-safe interpreter step, and restore before the outer finalizer runs.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L2271-L2295", "packages/effect/src/internal/effect.ts#L2429-L2436", "packages/effect/src/internal/effect.ts#L4272-L4304", "packages/effect/src/internal/effect.ts#L4323-L4332", "packages/effect/src/internal/effect.ts#L5625-L5638", "packages/effect/src/internal/effect.ts#L594-L614"],
+    "requires": {"effna-fiber-continuations": "The restoration is an unconditional OnExit frame that must unwind before the outer finalizer even when interruption occurs before the body."},
+    "boundary": "Sibling isolation relies on persistent/copy-on-write context updates as well as per-fiber context slots; merely inheriting a shared mutable map would not suffice. Scheduler cache changes are refreshed by setContext, and no scope finalizer registry is needed for this local override."
+  }
+}

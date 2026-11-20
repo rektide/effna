@@ -3,6 +3,7 @@ import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
 import {Effect, catchIf, mapError, provideFrom, succeed} from 'rektide:effna/effect';
+import {Interrupted, awaitExit} from 'rektide:effna/exit';
 import {expectCancelledAt} from './support/cancellation.zena';
 import {expectFailure, expectSuccess} from './support/result.zena';
 
@@ -111,6 +112,57 @@ export let tests = suite('effect boundaries', () => {
     let raw = run(null);
     await expectNativeFailure(raw, fault);
     equal(translations, 1);
+  });
+
+  test('mapError starts synchronously on each run and preserves the original values', async () => {
+    let delivered = new Unrecorded();
+    let rejected = new Refused();
+    let translated = new Error('delivery rejected');
+    var starts = 0;
+    var seen: Refused? = null;
+    var translations = 0;
+    let run = mapError<Unrecorded, Refused, Error, boolean>(
+      (success: boolean): Future<Result<Unrecorded, Refused>> => {
+        starts += 1;
+        let result = new Completer<Result<Unrecorded, Refused>>();
+        result.complete(if (success) (true, delivered) else (false, rejected));
+        return result.future;
+      }, (error: Refused): Error => {
+        translations += 1;
+        seen = error;
+        return translated;
+      });
+    equal(starts, 0);
+    let success = run(true);
+    equal(starts, 1);
+    equal(expectSuccess<Unrecorded, Error>(await success) === delivered, true);
+    equal(translations, 0);
+    let failure = run(false);
+    equal(starts, 2);
+    equal(expectFailure<Unrecorded, Error>(await failure) === translated, true);
+    equal(seen === rejected, true);
+    equal(translations, 1);
+  });
+
+  test('mapError does not translate a settled typed failure when cancellation wins the continuation', async () => {
+    let owner = new TaskGroup();
+    let result = new Completer<Result<i32, String>>();
+    var translations = 0;
+    let run = mapError<i32, String, String, null>((_: null) => result.future, (error: String) => {
+      translations += 1;
+      return error;
+    });
+    let worker = owner.spawn(() => run(null));
+    let observation = awaitExit<i32, String>(worker);
+    drainMicrotasks();
+    result.complete((false, 'typed rejection'));
+    let continuationPending = !worker.isCompleted;
+    owner.cancel();
+    let exit = await observation;
+    await owner.join();
+    equal(continuationPending, true);
+    equal(exit is Interrupted, true);
+    equal(translations, 0);
   });
 
   test('provideFrom and mapError preserve native cancellation without translation', async () => {

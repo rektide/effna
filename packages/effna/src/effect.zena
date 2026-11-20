@@ -92,11 +92,18 @@ export function flatMapUnion<A, B, E extends anyref, F extends anyref, R>(first:
   };
 }
 
-/** Translate only the typed failure, preserving the success and environment. */
+/** Translate only typed failures. On cancellation, wait for the started source
+ * to settle without invoking the translator. */
 export function mapError<A, E, F, R>(program: Effect<A, E, R>, translate: (error: E) => F): Effect<A, F, R> {
   return async (env: R): Future<Result<A, F>> => {
-    let result = await program(env);
-    if (let (false, error) = result) { return (false, translate(error)); }
+    let running = program(env);
+    let result = try { await running } finally {
+      for (var pending = !running.isCompleted; pending; pending = false) shielded { await running; }
+    };
+    if (let (false, error) = result) {
+      checkCancellation();
+      return (false, translate(error));
+    }
     if (let (true, value) = result) { return (true, value); }
     throw new Error('unreachable result');
   };

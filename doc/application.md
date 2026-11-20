@@ -9,7 +9,7 @@ generated:
   at: 2026-11-19
 sources:
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
-    title: Checked late admission on both sides of the worker and service gates in pinned ManagedRuntime
+    title: Checked late admission across both shutdown gates and how pinned ManagedRuntime reports a release defect to overlapping disposers
   - resource: "opencode://ses_e0549602dffeQVZUobnuTs6l98"
     title: Verified that overlapping external disposers wait for live-service request cleanup and the same gated release
   - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
@@ -38,5 +38,11 @@ while service release was gated, and after disposal, Effect 4.1.4's
 `runtime.runPromiseExit` rejected the late call with `Die("ManagedRuntime disposed")`.
 Effna returns `AdmissionClosed` at all three cuts. In either case the user
 operation did not run. Reserve `Interrupted` for a worker that actually started.
+
+Waiting for the same release doesn't always mean getting the same diagnostic.
+With a gated layer finalizer that died, the first Effect `disposeEffect`
+failed with that defect; an overlapping disposer and a later disposer both
+succeeded. Effna's `app.dispose()` observes the stored host exit, so a
+repeated call rethrows the same teardown error without retrying release.
 
 Run `zena run examples/dispatch-application.zena`: two submissions share one transport, the late submission never sends, and the single disconnect follows the interrupted journal worker's last gated use. In [the application tests](../packages/effna/test/application_test.zena), two overlapping external disposers wait while a request's cleanup is gated, then keep waiting through a second gate in the service release. The request still uses the shared service before release starts; release runs once and finishes before either disposer returns. Run `zena test --single packages/effna/test/application_test.zena` for this case and the coverage of peer interruption, startup, observer isolation, and teardown faults.

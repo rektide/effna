@@ -8,13 +8,13 @@ generated:
   by: model:openai/gpt-6.2-astra#medium
   at: 2026-11-19
 updated:
-  by: model:openai/gpt-6.2-sol#xhigh
+  by: model:openai/gpt-6.2-astra
   at: 2026-11-20
 sources:
   - resource: "opencode://ses_e04ef9b56ffeT48CT5h0Xdd4z7"
     title: Reproduced early interruption through the receipt mapper after repairing bind and recovery, then qualified optionalNotice end to end
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
-    title: Compared direct delivery, receipt mapping, sendNotice, and optionalNotice before the repairs
+    title: Compared early interruption before the repairs and ran a gated batch of optional notices against both Effna and pinned Effect
   - resource: "opencode://ses_e08e85471ffeMm1pr7weMKb57a"
     title: Wired the dispatch clients through a shared Layer and verified split connections and constructor failure
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
@@ -66,6 +66,16 @@ zena run notice-queue.zena
 5. [Queue delivery requests](../examples/notice-queue.zena). Ada fills the only slot and Ben's producer parks. The worker takes Ada and starts the existing `sendNotice` program, but Ada's mailer call waits on a gate. Ben's offer succeeds while that gate is still closed. The driver calls `end`, releases Ada, and checks that the worker stops after exactly `ada;ben;`. The worker records each take in `inFlight` before starting delivery. See the [queue contract](queue.md) for graceful drain, shutdown, and why the worker starts the take outside its shield.
 
    The worker uses [`acquireRelease` inside `scoped`](scope.md) to hold a session over a connection. The driver holds disconnect on a second gate: the worker cannot report completion before it logs out and disconnect finishes. A rejected delivery for Ben stays a typed `MailboxFull` after teardown. In a third run the driver cancels while Ada's delivery is parked; disconnect still finishes before native cancellation, and `inFlight` still identifies Ada. The example then explicitly discards the buffered Ben rather than claiming cancellation drained the queue.
+
+## Cancellation of a batch that borrows a mailer
+
+We ran a separate in-memory check
+on both Effna and Effect 4.1.4: scope one mailer, sequence lookup and delivery,
+map the receipt, wrap the send in recovery, and run two items with sequential
+`partition`. We cancelled the first delivery and held its cleanup at a gate.
+On both runtimes the observer stayed pending. Opening the gate let delivery
+make its last use of the open mailer, then the scope disconnected it, then
+the observer saw interruption. The second item never started.
 
 ## Share a transport between independently built clients
 

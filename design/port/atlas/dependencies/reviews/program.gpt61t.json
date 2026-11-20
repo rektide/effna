@@ -1,0 +1,44 @@
+{
+  "effna-program-construct": {
+    "trace": "sync builds a Sync primitive holding a thunk, called only by its evaluator on each run. runLoop catches a thrown instruction as exitDie. try instead suspends a thunk that catches the exception and returns fail(catcher(error)), so it becomes typed failure. Preserve per-run evaluation and the distinct defect versus declared error boundary.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L1034-L1056", "packages/effect/src/internal/effect.ts#L1132-L1152", "packages/effect/src/internal/effect.ts#L726-L735"],
+    "requires": {"effna-fiber-evaluate": "The sync thunk's host exception is turned into Die by the interpreter's runLoop catch."},
+    "boundary": "The counter and try acceptance needs no user-defined Effectable machinery; a lazy native computation plus explicit exception classification suffices."
+  },
+  "effna-program-sequence": {
+    "trace": "flatMap constructs a ContImpl with a success continuation. On failure the fiber's getCont(contE) pops past success-only frames, so the second callback is not invoked and the first cause propagates; on success the continuation constructs the second effect in the same fiber context. Its signature unions error and service requirements, although those unions are type-level rather than an independent runtime operation.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L1875-L1890", "packages/effect/src/internal/effect.ts#L738-L758", "packages/effect/src/internal/effect.ts#L1034-L1045", "packages/effect/src/internal/effect.ts#L792-L806"],
+    "requires": {"effna-fiber-continuations": "Success-only bind frames must be skipped on a failure and invoked on success without altering the current fiber context."},
+    "boundary": "Same-context execution suffices for this case; composition of heterogeneous service requirements is a separate type-design issue, not proof that two contexts are merged at runtime."
+  },
+  "effna-program-generator": {
+    "trace": "fnUntraced captures each invocation's arguments and suspends creation of a fresh iterator. fromIteratorUnsafe advances on success, pushes its success-only continuation for non-Exit yields, and returns a yielded failure directly, so no subsequent generator body step executes. fn selects addSpan only for the name-first form; makeFn wraps that result in useSpan and supplies the parent span, while unnamed fn and fnUntraced do not create this function span.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L1320-L1336", "packages/effect/src/internal/effect.ts#L1348-L1373", "packages/effect/src/internal/effect.ts#L1399-L1423", "packages/effect/src/internal/effect.ts#L1489-L1520"],
+    "requires": {"effna-fiber-continuations": "A yielded non-immediate effect suspends the iterator in a success-only frame, which must be skipped on failure."},
+    "boundary": "The named form's span requires the tracer integration selected by useSpan; unnamed fn still installs a stack frame, which is not the same as creating a function span. Native generator or state-machine syntax can replace this representation."
+  },
+  "effna-program-recover": {
+    "trace": "catchReason composes catchIf with outer error tag and nested reason tag checks, then calls the matching handler or returns the unchanged error when unmatched without an orElse. Typed catch selects findRecoverableError: if any Die exists it returns the elected cause rather than a typed error, so a bare defect bypasses this handler. The handler's own failure becomes the new result.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L177-L200", "packages/effect/src/internal/effect.ts#L2757-L2771", "packages/effect/src/internal/effect.ts#L3292-L3308"],
+    "requires": {},
+    "boundary": "A tagged error/reason matcher and a distinct defect channel suffice for this case; the full cause algebra is not required just to select one nested reason. With an explicit orElse an unmatched reason may instead be handled."
+  },
+  "effna-program-traverse": {
+    "trace": "forEach resolves concurrency and allocates indexed output before invoking the concurrent iterator. Its pump forks non-immediate work and pauses when the live fiber set reaches the budget, resumes pumping when a child exits, and stores successes by original index. Mapper exceptions in the active pump enter failDefect, which interrupts and awaits started siblings uninterruptibly; terminal failure also interrupts live workers and resumes after they finish. Preserve budget, index identity and cleanup on callback throw.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L5053-L5079", "packages/effect/src/internal/effect.ts#L5167-L5215", "packages/effect/src/internal/effect.ts#L5224-L5297", "packages/effect/src/internal/effect.ts#L5305-L5320"],
+    "requires": {"effna-fiber-observe": "Worker completion observers free slots and the interruption path waits for started workers and their finalizers."},
+    "boundary": "Immediate Exit results are processed without occupying a running slot; bounded concurrency applies to live asynchronous workers. Native task coordination can implement the pump without a general-purpose race combinator."
+  },
+  "effna-program-race": {
+    "trace": "race delegates to raceAll, whose observer records failures until all fail but resumes on first success; raceFirst delegates to raceAllFirst, which resumes on the first exit regardless of channel. Both track live detached children, signal losers immediately after settling and install an onExit finalizer that interrupts and awaits all still-live children before the parent returns. Preserve arbitration distinction and loser cleanup before exposing completion.",
+    "evidence": ["packages/effect/src/internal/effect.ts#L1690-L1742", "packages/effect/src/internal/effect.ts#L1745-L1793", "packages/effect/src/internal/effect.ts#L1796-L1832", "packages/effect/src/internal/effect.ts#L1836-L1872", "packages/effect/src/internal/effect.ts#L993-L1005"],
+    "requires": {"effna-fiber-observe": "Each competitor observer records completion, and interrupt-all awaits remaining fibers including their finalizers."},
+    "boundary": "Immediate raceFirst completion can stop the fork loop before later contestants start; loser-cleanup acceptance therefore requires an actually started pending loser, not a loser that was never launched."
+  },
+  "effna-program-memo": {
+    "trace": "Cache.get reuses an unexpired entry and awaits its single lookup fiber; on a miss EntryImpl forks the lookup immediately, stores the entry, and each caller joins the same fiber. The observer removes interrupted entries or calculates expiry, and per-waiter exit cleanup detaches and interrupts the lookup only when the last waiter leaves. invalidate removes the map entry so a subsequent get constructs another lookup. Preserve entry identity checks against stale completion.",
+    "evidence": ["packages/effect/src/Cache.ts#L430-L473", "packages/effect/src/Cache.ts#L476-L512", "packages/effect/src/Cache.ts#L995-L1001"],
+    "requires": {"effna-fiber-observe": "A shared lookup fiber exposes completion through poll, join and observer notification to both readers."},
+    "boundary": "Cache.invalidate removes the mapping; it does not itself interrupt an in-flight old lookup. Existing waiters may still receive that lookup's result while later gets start a fresh one. Scoped resource ownership effna-scope-cache is a separate capability."
+  }
+}

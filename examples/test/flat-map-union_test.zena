@@ -1,9 +1,9 @@
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {Ports, sendRecorded} from '../examples/dispatch/program.zena';
-import {Refused} from '../examples/dispatch/outbox.zena';
-import {Unrecorded} from '../examples/dispatch/journal.zena';
+import {Ports, sendRecorded} from '../dispatch/program.zena';
+import {Refused} from '../dispatch/outbox.zena';
+import {Unrecorded} from '../dispatch/journal.zena';
 
 export let tests = suite('Composing distinct typed errors', () => {
   test('refusal preserves the first error instance and skips the journal', async (): Future<void> => {

@@ -11,12 +11,14 @@ case $("$zena" --version) in
 esac
 command -v strace >/dev/null
 
-scratch=$(mktemp -d "${TMPDIR:-$HOME/.cache/opencode/tmp}/effna-ndjson.XXXXXX")
+scratch_root=${TMPDIR:-$HOME/.cache/opencode/tmp}
+mkdir -p "$scratch_root"
+scratch=$(mktemp -d "$scratch_root/effna-ndjson.XXXXXX")
 printf 'Scratch: %s\n' "$scratch"
-cp -R "$here" "$scratch/ndjson"
-mkdir "$scratch/effna"
-cp -R "$root/src" "$root/zena-package.json" "$scratch/effna/"
-cd "$scratch/ndjson"
+mkdir -p "$scratch/integration" "$scratch/packages/effna"
+cp -R "$here" "$scratch/integration/ndjson"
+cp -R "$root/packages/effna/src" "$root/packages/effna/zena-package.json" "$scratch/packages/effna/"
+cd "$scratch/integration/ndjson"
 
 trace() {
   log=$1

@@ -1,16 +1,8 @@
 {
-  "name": "rektide:effna",
-  "version": "0.1.0",
-  "description": "Composable, lazy Zena programs with typed failures and explicit services",
-  "main": "effect",
-  "exports": {"effect": {}, "collection": {}, "queue": {}, "scope": {}, "clock": {}, "schedule": {}, "layer": {}, "semaphore": {}, "exit": {}},
-  "workspace": {"packages": ["examples"]},
-  "files": ["src"],
+  "workspace": {"packages": ["packages/*", "examples", "conformance", "integration/ndjson", "design/execution/witness"]},
   "scripts": {
     "test": {
-      "type": "zena:test",
-      "tests": "test/*_test.zena",
-      "files": ["src/**/*.zena", "test/**/*.zena"]
+      "dependencies": ["./packages/effna:test", "./examples:test"]
     }
   }
 }

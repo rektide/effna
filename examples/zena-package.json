@@ -1,4 +1,12 @@
 {
   "name": "effna-examples",
-  "dependencies": {"rektide:effna": {"path": ".."}}
+  "dependencies": {"rektide:effna": {"path": "../packages/effna"}},
+  "scripts": {
+    "test": {
+      "type": "zena:test",
+      "tests": "test/*_test.zena",
+      "files": ["**/*.zena"],
+      "dependencies": ["../packages/effna:source"]
+    }
+  }
 }

@@ -19,7 +19,7 @@ fi
 scratch=$(mktemp -d "${TMPDIR:-$HOME/.cache/opencode/tmp}/effna-component.XXXXXX")
 printf 'Scratch: %s\n' "$scratch"
 cp -R "$here"/. "$scratch/"
-ln -s "$here/../../src" "$scratch/packages/effna"
+ln -s "$here/../../packages/effna/src" "$scratch/packages/effna"
 ln -s "$zhakram_root/node_modules" "$scratch/node_modules"
 cd "$scratch"
 

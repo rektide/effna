@@ -1,0 +1,32 @@
+{
+  "effna-persistence-kv": {
+    "trace": "KeyValueStore.prefix wraps get/set/remove with prefix+key, isolating distinct noncolliding namespaces. Persistence.make selects backing storage by storeId and maps persistable keys through PrimaryKey.value; single get returns undefined on backing miss or deserializes the Exit. The KVS backing JSON-decodes value and expiry, deletes expired records and returns undefined, but reports malformed JSON as PersistenceError. Preserve namespace separation, expiry-as-miss and decode-error distinction for single get.",
+    "evidence": ["packages/effect/src/persistence/KeyValueStore.ts#L344-L366", "packages/effect/src/persistence/Persistence.ts#L152-L165", "packages/effect/src/persistence/Persistence.ts#L209-L216", "packages/effect/src/persistence/Persistence.ts#L1083-L1119"],
+    "requires": {},
+    "boundary": "Raw prefix concatenation requires noncolliding prefixes/key combinations; it is not an intrinsically collision-free tuple encoding. getMany intentionally treats schema decode failure as a miss and schedules removal (Persistence.ts#L175-L207), unlike single get. Memory backing is process-local; durability requires a durable backend."
+  },
+  "effna-persistence-cache": {
+    "trace": "PersistedCache.make opens a Persistence store by storeId, then creates an independent in-memory Cache. A memory miss reads the persistent store and replays a present Exit; a persistent miss invokes lookup, captures its Exit and stores it with persistent TTL. inMemoryTTL independently controls memory expiry, so another cache or a later memory miss can reuse the persistent result until persistent expiry.",
+    "evidence": ["packages/effect/src/persistence/PersistedCache.ts#L88-L115", "packages/effect/src/persistence/Persistence.ts#L152-L165", "packages/effect/src/persistence/Persistence.ts#L209-L216", "packages/effect/src/persistence/Persistence.ts#L265-L281"],
+    "requires": {"effna-persistence-kv": "Persistent reads and TTL writes supply cross-cache reuse and eventual expiration.", "effna-program-memo": "The front Cache stores each lookup result with an independent in-memory TTL."},
+    "boundary": "The implementation stores failure Exits too, subject to configured TTL, not only successful lookups. SchemaError on persistent get is deliberately converted to miss and triggers a new lookup; other persistence failures are not generally suppressed."
+  },
+  "effna-persistence-queue": {
+    "trace": "PersistedQueue factory encodes offered values and delegates to a named store; take opens a scope around store.take, decoding and invoking the handler so the store's finalizer sees its Exit. The memory store marks an item processing and registers a finalizer: success marks completed, ordinary failure returns it to pending after retry delay unless attempts are exhausted, and interruption is returned without consuming an attempt. Redis uses persistent pending/lock records, requeues buffered items on shutdown and periodically resets expired locks; its finalizer acknowledges or retries.",
+    "evidence": ["packages/effect/src/persistence/PersistedQueue.ts#L252-L295", "packages/effect/src/persistence/PersistedQueue.ts#L297-L322", "packages/effect/src/persistence/PersistedQueue.ts#L670-L724", "packages/effect/src/persistence/PersistedQueue.ts#L852-L885", "packages/effect/src/persistence/PersistedQueue.ts#L1038-L1081"],
+    "requires": {"effna-scope-drain": "A scoped take registers finalization keyed to the handler's Exit, which acknowledges or returns the item for retry."},
+    "boundary": "A memory store survives reopening only while the same store instance lives; process restart requires Redis/SQL or another durable backend. Delivery is at-least-once around crash-before-ack, not exactly-once processing; exhausted or dead-lettered items do not retry."
+  },
+  "effna-persistence-limit": {
+    "trace": "RateLimiter.consume defaults to fixed-window and passes key, token count, limit and refill rate to its store. The memory fixedWindow uses a map keyed separately per key, creates or resets that key's counter when its own expiresAt passes, and rejects a count over limit without committing it. Advancing the injected clock permits the expired key to reopen without clearing other counters.",
+    "evidence": ["packages/effect/src/persistence/RateLimiter.ts#L98-L115", "packages/effect/src/persistence/RateLimiter.ts#L140-L170", "packages/effect/src/persistence/RateLimiter.ts#L741-L750", "packages/effect/src/persistence/RateLimiter.ts#L771-L793"],
+    "requires": {},
+    "boundary": "A keyed counter and clock suffice in one process. Cross-process limits need atomic backend updates, not merely the KV get/set acceptance effna-persistence-kv. The alternate token-bucket and delay modes have different mechanics."
+  },
+  "effna-persistence-breaker": {
+    "trace": "CircuitBreaker.execute calls store.admit before invoking the service, classifies its Exit and records the outcome with the admission generation. The memory store increments a closed-state failure streak and opens at the consecutive threshold, recording openUntil and advancing generation. admit rejects while now is earlier than openUntil; after expiry it enters HalfOpen and marks a single probe. record ignores stale generations, closes on probe success and reopens on probe failure.",
+    "evidence": ["packages/effect/src/persistence/CircuitBreaker.ts#L529-L573", "packages/effect/src/persistence/CircuitBreaker.ts#L688-L693", "packages/effect/src/persistence/CircuitBreaker.ts#L1158-L1178", "packages/effect/src/persistence/CircuitBreaker.ts#L1181-L1242", "packages/effect/src/persistence/CircuitBreaker.ts#L1244-L1277"],
+    "requires": {},
+    "boundary": "Default onStoreError is allow and callers can request onRejection=allow; rejection-before-service holds under the normal failing admission policy and a functioning store. Shared distributed breaker semantics require an atomic store; a simple persisted KV interface alone is insufficient."
+  }
+}

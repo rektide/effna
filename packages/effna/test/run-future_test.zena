@@ -1,0 +1,104 @@
+import {Completer, TaskGroup, checkCancellation, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, fail, fromNative, onExit, sync} from '../src/internal/kernel.zena';
+import {Exit, Fail, Failure, Interrupt, Success} from '../src/internal/outcome.zena';
+import {runFutureExit} from '../src/internal/run-future.zena';
+
+type Answer = Exit<String, String>;
+type Resume<A> = (answer: Result<A, String>) => boolean;
+
+function isInterrupt(exit: Answer): boolean {
+  return exit is Failure<String> && exit.cause.length == 1 && exit.cause.reason(0) is Interrupt;
+}
+
+export let tests = suite('private owning future runner', () => {
+  test('returns success and typed failure as Exit values', async (): Future<void> => {
+    let good = await runFutureExit(sync<String, String, String>((env: String): String => 'read:' + env), 'input');
+    equal(good is Success<String> && good.value == 'read:input', true);
+
+    let bad = await runFutureExit(fail<String, String, null>('missing'), null);
+    if (!(bad is Failure<String>)) { throw new Error('expected Failure'); }
+    equal(bad.cause.length, 1);
+    let reason = bad.cause.reason(0);
+    equal(reason is Fail<String> && reason.error == 'missing', true);
+  });
+
+  test('returns recorded kernel interruption as an Exit without cancelling the owner', async (): Future<void> => {
+    let p = fromNative<String, String, null>((_: null, _resume: Resume<String>): Future<void> => {
+      let stopped = new TaskGroup();
+      stopped.cancel();
+      return stopped.spawn(async (): Future<void> => { checkCancellation(); });
+    });
+    equal(isInterrupt(await runFutureExit(p, null)), true);
+  });
+
+  test('a pre-cancelled owner never evaluates the first instruction', async (): Future<void> => {
+    let owner = new TaskGroup();
+    var starts = 0;
+    let p = sync<String, String, null>((_: null): String => { starts += 1; return 'started'; });
+    owner.cancel();
+    let result = owner.spawn(() => runFutureExit(p, null));
+
+    let observer = new TaskGroup();
+    var cancelled = false;
+    observer.spawn(async (): Future<void> => {
+      // A separate scope distinguishes cancellation of the result from cancellation of the awaiter.
+      try { await result; } cancel { cancelled = true; }
+    });
+    await observer.join();
+    await owner.join();
+    equal(cancelled, true);
+    equal(starts, 0);
+  });
+
+  test('owner cancellation interrupts the parked run and waits for both teardowns', async (): Future<void> => {
+    let parked = new Completer<void>();
+    let drainBody = new Completer<void>();
+    let finishRelease = new Completer<void>();
+    var trace = '';
+    var bodyInterrupted = false;
+    let body = fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+      trace += 'parked;';
+      try { await parked.future; } cancel {
+        trace += 'interrupted;';
+        for (var once = true; once; once = false) shielded { await drainBody.future; }
+        trace += 'drained;';
+      }
+    });
+    let p = onExit(body, (exit: Answer): Effect<null, String, null> => {
+      bodyInterrupted = isInterrupt(exit);
+      return fromNative<null, String, null>(async (_: null, resume: Resume<null>): Future<void> => {
+        trace += 'releasing;';
+        await finishRelease.future;
+        equal(resume((true, null)), true);
+        trace += 'released;';
+      });
+    });
+
+    let owner = new TaskGroup();
+    let result = owner.spawn(() => runFutureExit(p, null, 16));
+    let observer = new TaskGroup();
+    observer.spawn(async (): Future<void> => {
+      try { await result; trace += 'returned;'; } cancel { trace += 'cancelled;'; }
+    });
+    equal(trace, 'parked;');
+
+    owner.cancel();
+    drainMicrotasks();
+    equal(trace, 'parked;interrupted;');
+    equal(result.isCompleted, false);
+
+    drainBody.complete();
+    drainMicrotasks();
+    equal(bodyInterrupted, true);
+    equal(trace, 'parked;interrupted;drained;releasing;');
+    equal(result.isCompleted, false);
+
+    finishRelease.complete();
+    await observer.join();
+    await owner.join();
+    equal(trace, 'parked;interrupted;drained;releasing;released;cancelled;');
+  });
+});

@@ -1,0 +1,19 @@
+import {checkCancellation} from 'zena:async';
+import {Effect, fork} from './kernel.zena';
+import {Exit} from './outcome.zena';
+
+/** Own one run. Kernel exits are values; cancellation of the owner interrupts
+ * the fiber and remains native after that same fiber has drained. */
+export async function runFutureExit<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32 = 256): Future<Exit<A, E>> {
+  // fork can run instructions before returning its handle.
+  checkCancellation();
+  let fiber = fork<A, E, R>(p, env, budget);
+  try {
+    return await fiber.awaitExit();
+  } cancel {
+    fiber.interrupt();
+    // Start a fresh observation under the shield, not a fresh run. The
+    // one-pass loop is the preview parser workaround inside a try clause.
+    for (var once = true; once; once = false) shielded { await fiber.awaitExit(); }
+  }
+}

@@ -39,11 +39,14 @@ From `~/src/effna`, with `EFFECT_ROOT` optionally overriding the checkout locati
 python -B design/port/atlas/atlas.py --render
 python -B design/port/atlas/ledger.py
 python -B design/port/atlas/atlas.py --verify
+python -B design/port/atlas/atlas.py --verify-pass-one
 rkt check --okf design/port/atlas/*.md design/port/atlas/strata/*.md
 ```
 
 The [catalog](contracts/) records each epic's purpose, invariant and boundary; each child has a proposed acceptance observation, source files and an upstream test or documented invariant. [atlas.py](atlas.py) checks pinned files and specified line anchors and renders the same descriptions that went into Beads. `--verify` reads **live `bd export`**, checks exact ID, type, title, body, acceptance and each edge. `--create` is for deliberate population of a matching empty tracker: it skips existing IDs and never rewrites their histories. The tracker was empty (`bd list --all --limit 0 --json` → `[]`), prefix `effna`. The tracked `.beads/issues.jsonl` is a snapshot; Dolt is the live tracker.
 
 [ledger.py](ledger.py) enumerates the workspace globs from `pnpm-workspace.yaml`, matches the tracked manifests, expands export targets against tracked files, then applies the winning exact or most-specific wildcard rule (including null exclusions). This is why nested helpers exposed by `./*` count and internal targets shadowed by null rules do not. It checks headings by source range, outbound guide links individually, actual `@category` sets for broad modules, unmapped imports, and the reverse path from every ticket to at least one public module. External JS hosts, vendor driver/provider packages, UI bindings and developer tooling have individual package rows and expanded keys; their runtime-independent counterparts remain in scope. This is a source-export audit, not a test of packed npm tarballs or Zena conformance.
+
+The [subsequent implementation review](dependencies/README.md) appended findings and prerequisites. `--verify-pass-one` checks the frozen, parent-only tracker at `d9ff6860`. `--verify` now checks the live tracker against the reconciled notes and direct prerequisites as well as the original ticket content.
 
 **Result:** 32 headings, 41 guide references, 52 workspace packages and 834 import paths have dispositions; 10 bin declarations are accounted for separately. Of 462 `effect` import paths, 431 point to behavior contracts, four have named module exclusions, and 27 are namespace or manifest routes. The reverse check covers every child. The actionable uncertainties are [in the pass-two brief](pass-two.md).

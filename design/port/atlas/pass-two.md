@@ -12,6 +12,8 @@ sources:
 
 # Investigate edges, by dependent
 
+**Result:** [upstream underpinnings and prerequisite review](dependencies/README.md). The actual review used four Terra High sessions, each assigned only one epic at a time. The table below is the original suggested partition.
+
 Use the [atlas](README.md) and `bd children <epic-id>`. Assign each proposed **dependent** to exactly one reviewer by its owning epic. Reviewers can inspect prerequisites anywhere. These groups allocate research, not build waves:
 
 | Reviewer scope (all epic IDs have prefix `effna-`) | Boundary to challenge |

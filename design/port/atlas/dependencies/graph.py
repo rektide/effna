@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -86,7 +87,11 @@ def make_notes(data,adj,direct,demoted,decisions):
     return notes
 
 def live_issues():
-    return {r['id']:r for r in map(json.loads,atlas.cmds('export').splitlines())}
+    # bd may print status text to stdout. Read the explicit JSONL destination.
+    cache_dir=Path.home()/'.cache/opencode/tmp'; cache_dir.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache_dir) as work:
+        dest=Path(work)/'live.jsonl'; atlas.cmds('export','-o',str(dest))
+        with dest.open() as lines: return {r['id']:r for r in map(json.loads,lines)}
 
 def validate(live,direct,notes,publish=False):
     ids=set(atlas.epics)|set(atlas.tasks)
@@ -115,13 +120,20 @@ def validate(live,direct,notes,publish=False):
         subprocess.run(['bd','dep','add','--file','-'],cwd=atlas.ROOT,input=''.join(json.dumps(e)+'\n' for e in to_add),text=True,check=True)
 
 def render(direct,notes):
-    def ticket(i): return f'[{i}](../strata/{atlas.tasks[i][0][6:]}.md#{i})'
+    def ticket(i): return f'[{i}](internals.md#{i})'
     levels=waves(direct)
     lines=[atlas.front('dependencies/waves.md','Build waves from reviewed prerequisites','Minimum topological layers of the ticket graph.'),'# Build waves\n',f'{len(notes)} behavior tickets, {sum(map(len,direct.values()))} direct blockers, {len(levels)} layers. Read each row as **ticket → direct prerequisite(s)**. Each wave is the earliest layer allowed by the graph. Open design questions and host/provider availability still apply. For the reason, pinned source, and relationships that do not impose an order, use `bd show <ticket>` or the [epic reviews](reviews/).']
     for n,level in enumerate(levels,1):
         lines += [f'\n## Wave {n} ({len(level)} tickets)\n','| Ticket | Direct prerequisites |','|---|---|']
         for i in level: lines.append(f'| {ticket(i)} | '+(', '.join(ticket(p) for p in sorted(direct[i])) or '—')+' |')
     (HERE/'waves.md').write_text('\n'.join(lines)+'\n')
+    lines=[atlas.front('dependencies/internals.md','Upstream implementation notes by ticket','Pinned paths and port boundaries, as published to Beads.'),'# Implementation notes by ticket\n','These are the notes on the live Beads children. Follow the contract link for the original acceptance case and existing Effna evidence. [Review method](README.md) · [Prerequisite graph](waves.md)']
+    for ep,(title,*_) in atlas.epics.items():
+        lines += [f'\n## {title}\n']
+        for i,(parent,t,*_) in atlas.tasks.items():
+            if ep==parent:
+                lines += [f'### {i}\n',f'[{t}](../strata/{ep[6:]}.md#{i})\n',notes[i]+'\n']
+    (HERE/'internals.md').write_text('\n'.join(lines))
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)

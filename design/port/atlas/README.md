@@ -17,6 +17,8 @@ sources:
 
 Each link below opens an epic and its children. The Beads epic ID is `effna-` plus the link label; each child heading is its complete Beads ID. For example, `bd children effna-scope` lists the lifetime contracts and `bd show effna-scope-acquire` opens the acquisition race case.
 
+**For implementation:** read the [pinned call paths and port boundaries for each ticket](dependencies/internals.md). The [reviewed prerequisite graph](dependencies/waves.md) links directly to those notes. [Review method and findings](dependencies/README.md) explains how to interpret a ticket with no whole-ticket blocker.
+
 | Architectural stratum | What belongs together | Epics |
 |---|---|---|
 | Values | Compare and transform data; retain old collection versions where promised. | [values](strata/values.md), [collections](strata/collections.md) |

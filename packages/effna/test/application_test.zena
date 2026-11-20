@@ -10,6 +10,17 @@ import {Scope, scoped} from 'rektide:effna/scope';
 class StartupError {}
 type Answer = Result<null, StartupError>;
 
+class SharedService {
+  var closed = false;
+  var uses = 0;
+
+  use(): i32 {
+    if (this.closed) { throw new Error('cannot use a closed service'); }
+    this.uses += 1;
+    return this.uses;
+  }
+}
+
 async function shutdownPeers(explicit: boolean): Future<void> {
   let published = new Completer<Application<i32>>();
   let closeOwner = new Completer<void>();
@@ -113,53 +124,86 @@ export let tests = suite('Managed application', () => {
     equal(trace, 'release;released;reported;');
   });
 
-  test('dispose decides admission before awaiting, and all calls wait for the same release', async (): Future<void> => {
-    let gate = new Completer<void>();
-    let parked = new Completer<void>();
-    let published = new Completer<Application<i32>>();
+  test('external disposers drain request cleanup through the shared service, then await its one release', async (): Future<void> => {
+    let finishCleanup = new Completer<void>();
+    let finishRelease = new Completer<void>();
+    let park = new Completer<void>();
+    let published = new Completer<Application<SharedService>>();
     let ownerGate = new Completer<void>();
+    let shared = new SharedService();
     var trace = '';
+    var completions = '';
     let sink = new GrowableArray<Error>();
     let owner = scoped<null, StartupError, null>((scope: Scope) => async (_: null): Future<Answer> => {
-      let root = resource<i32, StartupError, null>(sync<i32, StartupError, null>(() => { trace += 'build;'; return 42; }),
-        async (_: i32, _: null): Future<void> => { trace += 'disconnect;'; });
-      let startup = await startIn<i32, StartupError, null>(scope, root, null, sink);
-      if (startup is Success<Application<i32>>) { published.complete(startup.value); }
+      let root = resource<SharedService, StartupError, null>(
+        sync<SharedService, StartupError, null>(() => { trace += 'build;'; return shared; }),
+        async (service: SharedService, _: null): Future<void> => {
+          equal(service == shared && !service.closed, true);
+          service.closed = true;
+          trace += 'releasing;';
+          await finishRelease.future;
+          trace += 'released;';
+        });
+      let startup = await startIn<SharedService, StartupError, null>(scope, root, null, sink);
+      if (startup is Success<Application<SharedService>>) { published.complete(startup.value); }
       else { throw new Error('startup did not succeed'); }
       await ownerGate.future;
       return (true, null);
     }, sink)(null);
     let app = await published.future;
-    let immediate = await app.submit<i32, String>(sync<i32, String, i32>(() => 7));
-    if (immediate is Success<i32>) { equal(immediate.value, 7); }
-    else { throw new Error('expected success'); }
-    let work: Effect<i32, String, i32> = async (service: i32): Future<Result<i32, String>> => {
-      equal(service, 42);
+    let use: Effect<i32, String, SharedService> = async (service: SharedService): Future<Result<i32, String>> =>
+      (true, service.use());
+    let work: Effect<i32, String, SharedService> = async (service: SharedService): Future<Result<i32, String>> => {
+      equal(service == shared, true);
       trace += 'admitted;';
-      try { await parked.future; return (true, service); } finally {
+      try { await park.future; return (true, service.use()); } finally {
         for (var once = true; once; once = false) shielded {
           trace += 'cleaning;';
-          await gate.future;
-          trace += 'cleaned;';
+          await finishCleanup.future;
+          equal(service.use(), 2, 'request cleanup still needs the live shared service');
+          trace += 'request cleaned;';
         }
       }
     };
     let running = app.submit<i32, String>(work);
-    let first = app.dispose();
-    let repeat = app.dispose();
-    let late = await app.submit<i32, String>(work);
-    equal(late is AdmissionClosed, true);
+    let concurrent = await app.submit<i32, String>(use);
+    if (concurrent is Success<i32>) { equal(concurrent.value, 1); }
+    else { throw new Error('expected a concurrent call to use the service'); }
+    equal(trace, 'build;admitted;');
+
+    let dispose = async (name: String): Future<void> => {
+      await app.dispose();
+      completions += `${name};`;
+      trace += 'disposed;';
+    };
+    let first = dispose('first');
+    equal((await app.submit<i32, String>(use)) is AdmissionClosed, true);
     drainMicrotasks();
     equal(trace, 'build;admitted;cleaning;');
-    equal(first.isCompleted || repeat.isCompleted || running.isCompleted, false);
-    gate.complete();
+    let second = dispose('second');
+    drainMicrotasks();
+    equal(trace, 'build;admitted;cleaning;');
+    equal(first.isCompleted || second.isCompleted || running.isCompleted || shared.closed, false);
+    equal(shared.uses, 1);
+
+    finishCleanup.complete();
+    drainMicrotasks();
+    equal(trace, 'build;admitted;cleaning;request cleaned;releasing;');
     equal((await running) is Interrupted, true);
+    equal(first.isCompleted || second.isCompleted, false);
+    equal((await app.submit<i32, String>(use)) is AdmissionClosed, true);
+
+    finishRelease.complete();
     await first;
-    await repeat;
+    await second;
+    equal(completions == 'first;second;' || completions == 'second;first;', true);
     await app.dispose();
+    equal((await app.submit<i32, String>(use)) is AdmissionClosed, true);
     ownerGate.complete();
     await owner;
-    equal(trace, 'build;admitted;cleaning;cleaned;disconnect;');
+    equal(trace, 'build;admitted;cleaning;request cleaned;releasing;released;disposed;disposed;');
+    equal(shared.uses, 2);
+    equal(sink.length, 0);
   });
 
   test('owner closing during startup interrupts publication but awaits registered release', async (): Future<void> => {

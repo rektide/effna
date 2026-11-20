@@ -1,0 +1,20 @@
+{
+  "effna-graphql-call": {
+    "trace": "layerTest builds methods from named handlers; a test call suspends the handler with supplied variables. pages starts without after, extracts pageInfo, and only requests another page with the previous endCursor when hasNextPage; missing or unchanged cursors fail. For real responses strict decode constructs ResponseError from the GraphQL errors unchanged, including their path/extensions; a failed HTTP status without GraphQL errors becomes TransportError.",
+    "evidence": ["packages/effect/src/graphql/GraphQLClient.ts#L628-L673", "packages/effect/src/graphql/GraphQLClient.ts#L841-L851", "packages/effect/src/graphql/GraphQLClient.ts#L892-L898", "packages/effect/src/graphql/GraphQLClient.ts#L904-L925", "packages/effect/src/graphql/GraphQLClientError.ts#L47-L55", "packages/effect/src/internal/graphql.ts#L26-L36", "packages/effect/src/internal/graphql.ts#L219-L246"],
+    "requires": {},
+    "boundary": "layerTest returns handler effects directly and does not exercise the real protocol decoder; test error preservation with a real or fake protocol response separately. Cursor-loop state, schema/value checks, and distinct error variants suffice without subscription or batching."
+  },
+  "effna-graphql-transport": {
+    "trace": "The graphql-ws operation acquires a registration, awaits connection acknowledgement, registers an id-specific queue and sends subscribe. Its scope finalizer removes the operation, sends complete if still active, and closes an idle socket according to idleTimeout. Incoming messages are routed only to an existing id on that connection, so a late next for the removed id is dropped.",
+    "evidence": ["packages/effect/src/graphql/GraphQLProtocol.ts#L835-L876", "packages/effect/src/graphql/GraphQLProtocol.ts#L966-L1001"],
+    "requires": {},
+    "boundary": "A multiplexed session, id registry, stream cancellation and cleanup suffice. Releasing a subscriber tears down the operation immediately, but the shared socket remains open until idle timeout or layer scope closure; acceptance should distinguish operation teardown from immediate connection close. This traces WebSocket, not SSE."
+  },
+  "effna-graphql-batch": {
+    "trace": "GraphQLResolver.aliased encodes each request's variables, groups equal encodings, assigns each distinct slice a unique prefix and renders one document with renamed selections and variables. It splits the response using prefix plus each selected response key, not response field iteration order, and completes the entries associated with each slice. Preserve alias identity through request rendering, response splitting and per-entry completion.",
+    "evidence": ["packages/effect/src/graphql/GraphQLResolver.ts#L525-L599", "packages/effect/src/internal/graphql.ts#L140-L154", "packages/effect/src/internal/graphql.ts#L279-L303"],
+    "requires": {"effna-graphql-call": "An actual operation method supplies the template, variable encoding, raw execution and strict per-slice result decoding used to send one aliased request and complete its callers."},
+    "boundary": "Mock/custom methods without the raw executor fall back to separate calls, so layerTest alone cannot demonstrate the single-document guarantee. Concurrent request collection and transport are necessary smaller mechanisms; neither the full subscription transport nor every general request-resolver feature is required."
+  }
+}

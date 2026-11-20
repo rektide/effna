@@ -2,6 +2,7 @@ import {Completer, TaskGroup, checkCancellation} from 'zena:async';
 import {Box, Result} from 'zena:core';
 import {Effect} from './effect.zena';
 import {Exit, awaitExit} from 'rektide:effna/exit';
+import {interruptWorkersOnClose} from './internal/scope-policy.zena';
 
 /** A finalizer's own cancellation, recorded as a cleanup fault. */
 export final class ReleaseCancelled extends Error {
@@ -21,10 +22,11 @@ type Release = () => Future<void>;
 
 class RegisteredRelease {
   run: Release;
+  worker: TaskGroup?;
   var next: RegisteredRelease? = null;
   var previous: RegisteredRelease? = null;
   var linked = true;
-  new(this.run);
+  new(this.run, this.worker);
 }
 
 symbol openScope;
@@ -39,6 +41,7 @@ symbol workerHandle;
 /** A sequential resource lifetime. Only scoped creates and closes it. */
 export final class Scope {
   var #closing = false;
+  var #broadcast = false;
   var #acquiring: Completer<void>? = null;
   var #last: RegisteredRelease? = null;
 
@@ -58,8 +61,10 @@ export final class Scope {
 
   [scopeClosing](): boolean { return this.#closing; }
 
-  [registerRelease](release: Release): RegisteredRelease {
-    let entry = new RegisteredRelease(release);
+  [interruptWorkersOnClose](): void { this.#broadcast = true; }
+
+  [registerRelease](release: Release, worker: TaskGroup? = null): RegisteredRelease {
+    let entry = new RegisteredRelease(release, worker);
     let last = this.#last;
     entry.next = last;
     if (last != null) { last.previous = entry; }
@@ -80,6 +85,16 @@ export final class Scope {
 
   async [closeScope](failures: GrowableArray<Error>): Future<void> {
     this.#closing = true;
+    if (this.#broadcast) {
+      // Request cancellation of all peer workers before awaiting any of
+      // them. The normal release list still controls joins and resource LIFO.
+      var entry = this.#last;
+      while (entry != null) {
+        let worker = entry.worker;
+        if (worker != null) { worker.cancel(); }
+        entry = entry.next;
+      }
+    }
     let acquiring = this.#acquiring;
     if (acquiring != null) { await acquiring.future; }
     if (this.#last == null) { return; }
@@ -153,7 +168,7 @@ export function forkIn<A, E, R>(scope: Scope, program: Effect<A, E, R>): Effect<
     let child = TaskGroup.detached();
     var entry: RegisteredRelease? = null;
     if (scope.[scopeClosing]()) { child.cancel(); }
-    else { entry = scope.[registerRelease](() => stopWorker(child)); }
+    else { entry = scope.[registerRelease](() => stopWorker(child), child); }
     // No suspension between registering ownership and starting the child.
     // Start even on a closed scope, but its checkpoint prevents user work.
     let started = new StartedWorker<A, E>();

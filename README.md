@@ -11,6 +11,8 @@ updated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-19
 sources:
+  - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
+    title: Added the managed application entry point and tested shutdown before disconnect
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
     title: Added bounded queues and resource scopes and verified both lifetime boundaries in the notice worker
   - resource: "opencode://ses_e0c627795ffeN2NF3gUOWzDCqQ"
@@ -34,6 +36,8 @@ sources:
 ---
 
 # effna
+
+**Run a long-lived application:** `startIn` from `rektide:effna/layer` builds one service graph for independent submissions. Shutdown rejects new work, interrupts all admitted workers, and waits for cleanup before releasing shared resources. See the [application guide](doc/application.md) or run `zena run examples/dispatch-application.zena`.
 
 Two examples exercise the library across modules: [share an owned mailer between senders](examples/notice-build.zena) with `provideScoped`, or [retry a refused delivery on a virtual clock](examples/notice-retry.zena). The [application guide](doc/effect-path.md) explains where to place retry when an attempt owns a connection.
 

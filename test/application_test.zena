@@ -1,4 +1,4 @@
-import {Completer, drainMicrotasks} from 'zena:async';
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
@@ -10,7 +10,85 @@ import {Scope, scoped} from 'rektide:effna/scope';
 class StartupError {}
 type Answer = Result<null, StartupError>;
 
+async function shutdownPeers(explicit: boolean): Future<void> {
+  let published = new Completer<Application<i32>>();
+  let closeOwner = new Completer<void>();
+  let park = new Completer<void>();
+  let aInterrupted = new Completer<void>();
+  let releaseWorkers = new Completer<void>();
+  let sink = new GrowableArray<Error>();
+  var trace = '';
+  var settled = 0;
+  let owner = scoped<null, StartupError, null>((scope: Scope) => async (_: null): Future<Answer> => {
+    let graph = resource<i32, StartupError, null>(sync<i32, StartupError, null>(() => 42),
+      async (_: i32, _: null): Future<void> => {
+        equal(settled, 2, 'cannot disconnect while workers still use the graph');
+        trace += 'disconnect;';
+      });
+    let started = await startIn<i32, StartupError, null>(scope, graph, null, sink);
+    if (started is Success<Application<i32>>) { published.complete(started.value); }
+    else { throw new Error('expected application startup'); }
+    await closeOwner.future;
+    if (!explicit) { trace += 'owner returned;'; }
+    return (true, null);
+  }, sink)(null);
+  let app = await published.future;
+  let a: Effect<i32, String, i32> = async (value: i32): Future<Result<i32, String>> => {
+    trace += 'A;';
+    try { await park.future; return (true, value); } cancel {
+      aInterrupted.complete();
+    } finally {
+      for (var once = true; once; once = false) shielded { await releaseWorkers.future; settled += 1; }
+    }
+  };
+  let b: Effect<i32, String, i32> = async (value: i32): Future<Result<i32, String>> => {
+    trace += 'B;';
+    try { await park.future; return (true, value); } finally {
+      for (var once = true; once; once = false) shielded {
+        trace += 'B waiting for A;';
+        await aInterrupted.future;
+        trace += 'B saw A interrupted;';
+        await releaseWorkers.future;
+        settled += 1;
+      }
+    }
+  };
+  let aResult = app.submit<i32, String>(a);
+  // This observer does not own B. Losing its wait must not interrupt B or
+  // remove B from the application shutdown set.
+  let observer = new TaskGroup();
+  observer.spawn(async (): Future<void> => { await app.submit<i32, String>(b); });
+  observer.cancel();
+  await observer.join();
+  equal(trace, 'A;B;');
+  equal(aInterrupted.future.isCompleted, false);
+
+  if (!explicit) { closeOwner.complete(); }
+  drainMicrotasks();
+  // Inspect fallback before calling dispose, so dispose cannot make the
+  // fallback probe pass by triggering the stop itself.
+  if (!explicit) { equal(aInterrupted.future.isCompleted, true, 'owner close must interrupt A before joining B: ' + trace); }
+  let shutdown = app.dispose();
+  drainMicrotasks();
+  equal(aInterrupted.future.isCompleted, true, 'dispose must interrupt A before joining B');
+  let prefix = if (explicit) 'A;B;' else 'A;B;owner returned;';
+  equal(trace, prefix + 'B waiting for A;B saw A interrupted;');
+  equal((await app.submit<i32, String>(b)) is AdmissionClosed, true);
+  equal(shutdown.isCompleted || aResult.isCompleted, false);
+  equal(settled, 0);
+  releaseWorkers.complete();
+  equal((await aResult) is Interrupted, true);
+  await shutdown;
+  await app.dispose();
+  if (explicit) { closeOwner.complete(); }
+  await owner;
+  equal(trace, prefix + 'B waiting for A;B saw A interrupted;disconnect;');
+  equal(sink.length, 0);
+}
+
 export let tests = suite('Managed application', () => {
+  test('dispose signals every admitted worker before joining any', () => shutdownPeers(true));
+  test('owner close signals every admitted worker before joining any', () => shutdownPeers(false));
   test('startup failure returns the original typed failure only after partial cleanup', async (): Future<void> => {
     let failed = new StartupError();
     let release = new Completer<void>();

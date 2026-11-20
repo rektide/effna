@@ -1,0 +1,2 @@
+// Package-internal: an application build owns a set of peer workers.
+export symbol interruptWorkersOnClose;

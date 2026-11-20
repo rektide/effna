@@ -3,6 +3,7 @@ import {Box, Result} from 'zena:core';
 import {Effect} from 'rektide:effna/effect';
 import {Exit, Success, Failure, Defect, Interrupted} from 'rektide:effna/exit';
 import {Scope, ScopedWorker, acquireRelease, forkIn, scoped} from 'rektide:effna/scope';
+import {interruptWorkersOnClose} from './internal/scope-policy.zena';
 
 class RecipeKey {}
 
@@ -120,17 +121,33 @@ export function runScoped<A, S, E, R>(layer: Layer<S, E, R>, use: Effect<A, E, S
 function runInBuildScope<A, S, E, R>(layer: Layer<S, E, R>, use: (scope: Scope) => Effect<A, E, S>,
     cancelledReleases: GrowableArray<Error>): Effect<A, E, R> {
   return scoped<A, E, R>((scope: Scope) => async (env: R): Future<Result<A, E>> => {
+    // Preview.1 can leave the ambient scope shielded after a suspended
+    // shielded await. Capture the consumer's cancellation parent first.
+    let consumer = new TaskGroup();
     let building = layer.[resolve](new Build(scope), env);
     var result: Result<S, E>? = null;
     shielded { result = await building; }
     if (let (false, error) = result) { return (false, error); }
     if (let (true, services) = result) {
       checkCancellation();
-      let running = use(scope)(services);
-      shielded { return await running; }
+      let output = new BuildUseResult<A, E>();
+      let running = consumer.spawn(() => consumeBuild<A, E, S>(use, scope, services, output));
+      shielded { await running; }
+      return (output.result as Box<Result<A, E>>).value;
     }
     throw new Error('unreachable layer build');
   }, cancelledReleases);
+}
+
+class BuildUseResult<A, E> {
+  var result: Box<Result<A, E>>? = null;
+}
+
+async function consumeBuild<A, E, S>(use: (scope: Scope) => Effect<A, E, S>, scope: Scope,
+    services: S, output: BuildUseResult<A, E>): Future<void> {
+  checkCancellation();
+  let running = use(scope)(services);
+  shielded { output.result = new Box<Result<A, E>>(await running); }
 }
 
 /** This operation never started: application shutdown already closed admission. */
@@ -204,6 +221,7 @@ export async function startIn<S, E, R>(owner: Scope, layer: Layer<S, E, R>, env:
     cancelledReleases: GrowableArray<Error>): Future<Exit<Application<S>, E>> {
   let state = new Startup<S, E>();
   let serve = (scope: Scope): Effect<null, E, S> => async (services: S): Future<Result<null, E>> => {
+    scope.[interruptWorkersOnClose]();
     let app = new Application<S>.[application](services, scope, currentScope(), state.stop, () => state.closed());
     state.ready.complete(new Success<Application<S>>(app));
     await state.stop.future;

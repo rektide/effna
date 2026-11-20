@@ -1,0 +1,68 @@
+{
+  "effna-flow-end": {
+    "trace": "A pull is an effect: successful evaluation yields an element, while Cause.done carries the completion value as a failure reason. Pull.catchDone uses filterDoneLeftover, whose filterDone scans every reason: a Done plus any non-interrupt failure strips Done and propagates the rest, while Done alone (possibly with interruption) recovers its value. Preserve the entire mixed cause rather than using the weaker any-Done predicate.",
+    "evidence": ["packages/effect/src/Pull.ts#L165-L177", "packages/effect/src/Pull.ts#L195-L195", "packages/effect/src/Pull.ts#L238-L255", "packages/effect/src/Pull.ts#L324-L330", "packages/effect/src/Pull.ts#L354-L356"],
+    "requires": {},
+    "boundary": "A tagged outcome plus structured causes suffices; no stream, channel, or scheduler capability is intrinsically required. This implementation treats Done mixed solely with interruption as completion, not every mixed cause as failure."
+  },
+  "effna-flow-pipe": {
+    "trace": "Channel.pipeTo builds the upstream transform under the shared scope and passes its pull to the downstream transform, rather than draining upstream eagerly. Channel.map applies Effect.map to each successful pull, leaving failure untouched. runHead requests one pull and signals Done; its enclosing run scope must close to release the upstream. Preserve pull laziness and close on early completion.",
+    "evidence": ["packages/effect/src/Channel.ts#L350-L367", "packages/effect/src/Channel.ts#L2070-L2080", "packages/effect/src/Channel.ts#L7040-L7048", "packages/effect/src/Channel.ts#L7703-L7724", "packages/effect/src/Channel.ts#L8486-L8499"],
+    "requires": {},
+    "boundary": "A scoped demand-driven pull protocol is sufficient; effna-flow-end and effna-flow-lifetime describe related completion and cleanup behaviors, not necessarily prerequisite public modules. ChannelSchema encoding is outside this acceptance case. Early downstream completion need not close upstream immediately until the surrounding execution scope closes."
+  },
+  "effna-flow-source": {
+    "trace": "Stream.paginate creates per-run state and a suspended pull; each invocation calls f(state), updates next state or marks done, and emits a nonempty page. Empty pages are skipped recursively before a single successful pull. Stream.callback delegates to Channel.callbackArray; asyncQueue installs queue shutdown in the scope and runs registration in a scoped fiber. Callback code must register its own source-release finalizer; after queue shutdown offerUnsafe rejects later values.",
+    "evidence": ["packages/effect/src/Stream.ts#L725-L731", "packages/effect/src/Stream.ts#L999-L1007", "packages/effect/src/Stream.ts#L1573-L1594", "packages/effect/src/Channel.ts#L475-L493", "packages/effect/src/Channel.ts#L548-L555", "packages/effect/src/Channel.ts#L791-L815", "packages/effect/src/Queue.ts#L749-L751"],
+    "requires": {},
+    "boundary": "Demand, scoped interruption, finalizer registration and a queue suffice; no full buffering/broadcast API is necessary. The no-second-request claim assumes the first page is nonempty and is consumed without a subsequent pull; empty pages cause more requests within the same pull. Callback registration is responsible for unregistering the external source."
+  },
+  "effna-flow-elements": {
+    "trace": "changesWith retains first and last in per-transform state outside the pull callback, suppressing equal adjacent items even across arrays and pulling again when an entire array is filtered. Stream.mapEffect flattens batches then invokes Channel.mapEffect; the ordered concurrent path starts workers but enqueues their joins in input order, and a separate fiber takes and joins them sequentially before emitting. Preserve state across batches and ordered observation despite concurrent work.",
+    "evidence": ["packages/effect/src/Stream.ts#L1959-L1972", "packages/effect/src/Stream.ts#L9800-L9822", "packages/effect/src/Channel.ts#L2207-L2210", "packages/effect/src/Channel.ts#L2287-L2327"],
+    "requires": {},
+    "boundary": "A previous-value slot and ordered queue of join handles suffice; unordered:true deliberately changes the ordering guarantee. Queue and fibers need not be exposed as a separate coarse stream-buffer capability."
+  },
+  "effna-flow-buffer": {
+    "trace": "Channel.buffer constructs a capacity-limited queue, forks a loop that pulls then offers, and returns Queue.take; suspend strategy blocks offers at capacity, so producer lead is bounded (including an in-flight value). Stream.broadcastN creates every subscription before forking the source publisher; each branch closes its own subscription scope on exit, releasing that branch's backpressure while others continue. Preserve shutdown and branch-specific unsubscribe.",
+    "evidence": ["packages/effect/src/Channel.ts#L7310-L7331", "packages/effect/src/Channel.ts#L7342-L7346", "packages/effect/src/Stream.ts#L9265-L9275", "packages/effect/src/Stream.ts#L9345-L9364"],
+    "requires": {},
+    "boundary": "Bounded suspending queue and a scoped multicast primitive suffice; dropping, sliding and unbounded policies do not provide the stated lossless bounded-backpressure guarantee. Source may already have pulled one value while blocked offering."
+  },
+  "effna-flow-merge": {
+    "trace": "Stream.switchMap delegates to Channel.switchMap, which maps children and calls mergeAll with switch enabled and default concurrency one. mergeAll obtains the next child, interrupts the oldest active worker and closes its child scope before forking its replacement. zipWith tracks per-batch cursors, pairs only min remaining counts, and zipWithArray saves unmatched arrays until the other pull arrives; end of either pull prevents a trailing pair.",
+    "evidence": ["packages/effect/src/Stream.ts#L2411-L2437", "packages/effect/src/Channel.ts#L6383-L6389", "packages/effect/src/Channel.ts#L6504-L6557", "packages/effect/src/Stream.ts#L3521-L3540", "packages/effect/src/Stream.ts#L3613-L3645"],
+    "requires": {},
+    "boundary": "Scoped fibers and cancellation, paired pulls and cursors suffice without a general broadcast implementation. A gated finalizer delays replacement: Fiber.interrupt waits. Upstream intentionally discards replaced-worker finalizer failures, so do not infer propagation of those failures from this acceptance."
+  },
+  "effna-flow-window": {
+    "trace": "grouped uses chunks(rechunk): rechunk accumulates across pulls, emits at the count, and on any terminal cause emits a pending short chunk once while saving the cause for the next pull. groupedWithin instead passes Sink.take(count) and Schedule.spaced to aggregateWithin. Its zero-capacity buffer coordinates a scoped producer, first input opens the timer latch, a scheduled marker ends the current sink input, and leftover is fed before further upstream pulls. Preserve the timer-start boundary and final partial emission.",
+    "evidence": ["packages/effect/src/Stream.ts#L7513-L7558", "packages/effect/src/Stream.ts#L8682-L8688", "packages/effect/src/Stream.ts#L8720-L8735", "packages/effect/src/Stream.ts#L9190-L9230", "packages/effect/src/Stream.ts#L9233-L9262"],
+    "requires": {"effna-flow-consume": "The pinned groupedWithin directly uses Sink.take to stop at the count and returns its leftover to the next aggregation; the timer may also terminate the sink early."},
+    "boundary": "A dedicated count/timer accumulator could implement the same behavior without a public sink API; effna-flow-stream-time shares clock primitives but debounce is not a prerequisite. rechunk flushes pending elements even before propagating a non-Done error, not only normal end."
+  },
+  "effna-flow-lifetime": {
+    "trace": "Channel.scoped provides a forked scope to acquisition and pull; fromTransformBracket closes that scope on pull termination using doneExitFromCause, so a mixed defect is not converted to successful end. Channel.retry wraps repeatLoop: each run forks a fresh scope, closes it on termination and only then uses the retry policy and reconstructs the transform. runHead stops after one result and surrounding scoped execution closes resources on early stop.",
+    "evidence": ["packages/effect/src/Channel.ts#L413-L430", "packages/effect/src/Channel.ts#L3358-L3379", "packages/effect/src/Channel.ts#L6241-L6264", "packages/effect/src/Channel.ts#L7195-L7203", "packages/effect/src/Channel.ts#L7703-L7724", "packages/effect/src/Channel.ts#L8486-L8499", "packages/effect/src/Pull.ts#L238-L255"],
+    "requires": {},
+    "boundary": "Per-run scope/finalizer and cause-aware cancellation are the smaller foundation; a general stream retry or scheduler is not needed merely to demonstrate one retry. effna-flow-end is a partial semantic overlap: the defect must survive end interpretation."
+  },
+  "effna-flow-consume": {
+    "trace": "Sink.take accumulates until count, slices the unconsumed suffix of the crossing batch, signals Done internally and catches it into [taken,leftover]. Sink.flatMap runs the next sink on a suspended pull that returns that suffix exactly once before resuming the same upstream; it also remembers upstream termination and preserves an unconsumed leftover if the second sink stops immediately. This makes the result invariant to input batch boundaries.",
+    "evidence": ["packages/effect/src/Sink.ts#L1207-L1240", "packages/effect/src/Sink.ts#L1273-L1305"],
+    "requires": {},
+    "boundary": "An indexed batch cursor, terminal marker and continuation suffice; a full channel/stream implementation is not inherently required. Later chunks not yet pulled are supplied by the shared upstream, not by the first sink's single leftover array."
+  },
+  "effna-flow-transform-sink": {
+    "trace": "Sink.mapInput maps each incoming batch before self.transform. take consumes the transformed batch and returns the transformed suffix as its leftover. mapLeftover maps only the leftover member of the returned End, while map maps only its result member through mapEnd. Therefore result mapping must not remap the suffix; input mapping applies to the whole pulled batch including its eventual leftovers.",
+    "evidence": ["packages/effect/src/Sink.ts#L945-L951", "packages/effect/src/Sink.ts#L983-L989", "packages/effect/src/Sink.ts#L1023-L1036", "packages/effect/src/Sink.ts#L1080-L1096", "packages/effect/src/Sink.ts#L1185-L1191", "packages/effect/src/Sink.ts#L1207-L1239"],
+    "requires": {"effna-flow-consume": "The acceptance explicitly composes a take-one sink and inspects its unconsumed suffix; the take implementation produces that suffix from the crossing transformed batch."},
+    "boundary": "The three mapping directions are independent tuple/input operations; an equivalent local take-one fixture suffices if the full general consumer capability is not yet exposed. Leftovers are already input-mapped, not original input values."
+  },
+  "effna-flow-stream-time": {
+    "trace": "debounce acquires the clock and forks a scoped pull loop; each arriving batch replaces lastArr and moves emitAtMs. The consumer races sleep with an end latch, rechecks the clock after waking, and emits only the last element of the latest batch once the deadline has passed. Interrupting the surrounding scope cancels the fork and waiting pull; there is no detached delayed emitter. Preserve rechecking after newer input and scoped cancellation.",
+    "evidence": ["packages/effect/src/Stream.ts#L8337-L8405", "packages/effect/src/Channel.ts#L413-L430"],
+    "requires": {},
+    "boundary": "An interruptible clock, latch and scoped task suffice; a complete Schedule API or timed grouping is not required. On upstream end the implementation wakes and emits the pending last element immediately, rather than waiting for silence; acceptance's silence case must keep upstream open."
+  }
+}

@@ -5,7 +5,12 @@ description: A pinned downstream trial compares Effna with native shutdown and s
 resource: /doc/consumer/zebra.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
 sources:
+  - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
+    title: Traced the tool name to the upstream Zena package rename
+  - resource: https://github.com/elematic/zena/commit/09224918021af15f0414bf6c4ef88219fe35410e
+    title: Zena renamed its zb build runner to zebra
   - resource: "opencode://ses_e05486098ffebEeIbT3wckgk2n"
     title: Compared Zebra watch ownership on Linux and traced a real service stop fault back to the pool catch
   - resource: https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/zebra/src/runner.zena#L834-L933
@@ -21,6 +26,10 @@ sources:
 ---
 
 # Zebra: scope integration works; the first reporting fix is in the pool
+
+**Zebra** is Zena's incremental build runner. Zena's maintainers [renamed
+`packages/zb` to `packages/zebra`](https://github.com/elematic/zena/commit/09224918021af15f0414bf6c4ef88219fe35410e).
+We tried it here because its watch mode keeps service subprocesses alive across builds.
 
 This is a **local downstream trial**, not upstream adoption. In scratch copies
 of `elematic/zena` at `v0.0.2-preview.1`, Zebra compiled against a path dependency

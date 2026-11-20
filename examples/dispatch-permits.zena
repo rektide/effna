@@ -1,0 +1,109 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {TestClock} from 'rektide:effna/clock';
+import {Semaphore, make, withPermit} from 'rektide:effna/semaphore';
+import {Refused} from './dispatch/outbox.zena';
+import {Unrecorded} from './dispatch/journal.zena';
+import {JournalTimedOut, TimedDeliveryIssue, TimedPorts, sendRecordedWithin} from './dispatch/program.zena';
+
+type Answer = Result<i32, TimedDeliveryIssue>;
+
+function dispatch(sem: Semaphore, address: String, budget: i32, ports: TimedPorts): Future<Answer> {
+  return withPermit<i32, TimedDeliveryIssue, TimedPorts>(sem, sendRecordedWithin(address, budget))(ports);
+}
+
+export async function main(): Future<void> {
+  let made = await make<String, null>(2)(null);
+  if (let (true, sem) = made) { await trial(sem); }
+  else { throw new Error('expected a semaphore'); }
+}
+
+async function trial(sem: Semaphore): Future<void> {
+  let time = new TestClock();
+  let parkA = new Completer<void>();
+  let cleanupA = new Completer<void>();
+  let parkB = new Completer<void>();
+  var sends = '';
+  var accepted = 0;
+  var active = 0;
+  var peak = 0;
+  var trace = '';
+  let ports: TimedPorts = {
+    clock: time.clock(),
+    outbox: {send: async (address: String): Future<Result<i32, Refused>> => {
+      sends += address;
+      accepted += 1;
+      return (true, accepted);
+    }},
+    journal: {append: async (id: i32): Future<Result<i32, Unrecorded>> => {
+      active += 1;
+      if (active > peak) { peak = active; }
+      try {
+        if (id == 1) { await parkA.future; }
+        if (id == 2) { await parkB.future; }
+        return (true, id);
+      } finally {
+        for (var once = true; once; once = false) shielded {
+          if (id == 1) {
+            trace += 'cleaning A;';
+            await cleanupA.future;
+            trace += 'cleaned A;';
+          }
+          active -= 1;
+        }
+      }
+    }},
+  };
+
+  let a = dispatch(sem, 'A', 10, ports);
+  let b = dispatch(sem, 'B', 100, ports);
+  drainMicrotasks();
+  equal(sends, 'AB');
+  equal(active, 2);
+
+  let third = new TaskGroup();
+  var cancelled = false;
+  third.spawn(async (): Future<void> => {
+    let running = dispatch(sem, 'C', 100, ports);
+    try {
+      for (var once = true; once; once = false) shielded { await running; }
+    } cancel { cancelled = true; }
+  });
+  let d = dispatch(sem, 'D', 100, ports);
+  drainMicrotasks();
+  equal(sends, 'AB', 'C and D must wait before touching transport');
+  equal(time.pending(), 2, 'waiting dispatches must not start journal timers');
+  third.cancel();
+  await third.join();
+  equal(cancelled, true);
+
+  equal(time.advanceTo(10), 1);
+  drainMicrotasks();
+  equal(trace, 'cleaning A;');
+  equal(active, 2);
+  equal(sends, 'AB', 'deadline must not release the permit during cleanup');
+  equal(a.isCompleted, false);
+  equal(d.isCompleted, false);
+
+  cleanupA.complete();
+  drainMicrotasks();
+  equal(trace, 'cleaning A;cleaned A;');
+  equal(sends, 'ABD');
+  equal(peak, 2);
+  equal(active, 1);
+  if (let (false, issue) = await a) {
+    if (issue is JournalTimedOut) { equal(issue.receipt, 1); }
+    else { throw new Error('wrong outcome for A'); }
+  } else { throw new Error('A should have timed out'); }
+  if (let (true, receipt) = await d) { equal(receipt, 3); }
+  else { throw new Error('D should have run exactly once'); }
+
+  parkB.complete();
+  if (let (true, receipt) = await b) { equal(receipt, 2); }
+  else { throw new Error('B should have finished normally'); }
+  equal(active, 0);
+  equal(time.pending(), 0);
+  equal(sends, 'ABD');
+  console.log('two active dispatches; C cancelled before admission; D entered once after A finished timeout cleanup');
+}

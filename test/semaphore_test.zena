@@ -1,0 +1,129 @@
+import {Completer, TaskGroup, drainMicrotasks, scheduleMicrotask} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Effect, sync} from 'rektide:effna/effect';
+import {Semaphore, make, withPermit} from 'rektide:effna/semaphore';
+import {expectFailure, expectSuccess} from './support/result.zena';
+
+class Rejected {}
+type Answer = Result<i32, Rejected>;
+
+async function open(): Future<Semaphore> {
+  return expectSuccess<Semaphore, Rejected>(await make<Rejected, null>(1)(null));
+}
+
+async function assertCancelled(f: Future<Answer>): Future<void> {
+  let watcher = new TaskGroup();
+  var cancelled = false;
+  watcher.spawn(async (): Future<void> => {
+    try { await f; } cancel { cancelled = true; }
+  });
+  await watcher.join();
+  equal(cancelled, true);
+}
+
+export let tests = suite('Semaphore permits', () => {
+  test('make validates on run and returns fresh semaphores', async (): Future<void> => {
+    let create = make<Rejected, null>(1);
+    let a = expectSuccess<Semaphore, Rejected>(await create(null));
+    let b = expectSuccess<Semaphore, Rejected>(await create(null));
+    equal(a != b, true);
+    let invalid = make<Rejected, null>(0);
+    var message = '';
+    try { await invalid(null); } catch (e) { message = e.message; }
+    equal(message, 'semaphore capacity must be positive');
+  });
+
+  test('returns successes and original typed and thrown errors, releasing once each', async (): Future<void> => {
+    let sem = await open();
+    let issue = new Rejected();
+    let fault = new Error('transport broke');
+    var invoked = 0;
+    let source: Effect<i32, Rejected, i32> = (mode: i32): Future<Answer> => {
+      invoked += 1;
+      if (mode == 2) { throw fault; }
+      let ready = new Completer<Answer>();
+      if (mode == 1) { ready.complete((false, issue)); }
+      else { ready.complete((true, mode)); }
+      return ready.future;
+    };
+    let wrapped = withPermit<i32, Rejected, i32>(sem, source);
+    equal(invoked, 0);
+    equal(expectSuccess<i32, Rejected>(await wrapped(0)), 0);
+    equal(expectFailure<i32, Rejected>(await wrapped(1)) == issue, true);
+    var caught = false;
+    try { await wrapped(2); } catch (e) { caught = e == fault; }
+    equal(caught, true);
+    equal(expectSuccess<i32, Rejected>(await wrapped(3)), 3);
+    equal(invoked, 4);
+    let gate = new Completer<Answer>();
+    let hold: Effect<i32, Rejected, null> = (_: null) => gate.future;
+    let held = withPermit<i32, Rejected, null>(sem, hold)(null);
+    let next = wrapped(4);
+    equal(next.isCompleted, false, 'must not gain a second permit');
+    gate.complete((true, 42));
+    await held;
+    equal(expectSuccess<i32, Rejected>(await next), 4);
+  });
+
+  test('cancelling the signalled head before start hands readiness to the next waiter', async (): Future<void> => {
+    let sem = await open();
+    let gate = new Completer<Answer>();
+    let hold: Effect<i32, Rejected, null> = (_: null) => gate.future;
+    let held = withPermit<i32, Rejected, null>(sem, hold)(null);
+    var order = '';
+    let run = (name: String): Effect<i32, Rejected, null> => withPermit<i32, Rejected, null>(sem,
+      sync<i32, Rejected, null>(() => { order += name; return 1; }));
+    let owner = new TaskGroup();
+    let cancelled = owner.spawn(() => run('A')(null));
+    let next = run('B')(null);
+    equal(order, '');
+    gate.complete((true, 0));
+    let cut = new Completer<void>();
+    var observed = false;
+    scheduleMicrotask(() => {
+      observed = held.isCompleted && !cancelled.isCompleted && order == '';
+      owner.cancel();
+      run('C')(null);
+      cut.complete();
+    });
+    await cut.future;
+    equal(observed, true, 'holder released but the signalled waiter had not started');
+    await owner.join();
+    await assertCancelled(cancelled);
+    await next;
+    drainMicrotasks();
+    equal(order, 'BC');
+  });
+
+  test('active cancellation keeps the permit through actual cleanup', async (): Future<void> => {
+    let sem = await open();
+    let parked = new Completer<void>();
+    let finish = new Completer<void>();
+    var trace = '';
+    let work: Effect<i32, Rejected, null> = async (_: null): Future<Answer> => {
+      try { await parked.future; return (true, 1); } finally {
+        for (var once = true; once; once = false) shielded {
+          trace += 'cleanup;';
+          await finish.future;
+          trace += 'released;';
+        }
+      }
+    };
+    let holder = withPermit<i32, Rejected, null>(sem, work);
+    let owner = new TaskGroup();
+    let held = owner.spawn(() => holder(null));
+    let queued = withPermit<i32, Rejected, null>(sem,
+      sync<i32, Rejected, null>(() => { trace += 'next;'; return 2; }))(null);
+    owner.cancel();
+    drainMicrotasks();
+    equal(held.isCompleted, false);
+    equal(trace, 'cleanup;');
+    finish.complete();
+    await owner.join();
+    await assertCancelled(held);
+    equal(expectSuccess<i32, Rejected>(await queued), 2);
+    equal(trace, 'cleanup;released;next;');
+  });
+});

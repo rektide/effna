@@ -1,0 +1,119 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {TestClock} from 'rektide:effna/clock';
+import {Exit, Interrupted, Defect, Failure, awaitExit} from 'rektide:effna/exit';
+import {Unrecorded, record} from '../examples/dispatch/journal.zena';
+import {Refused} from '../examples/dispatch/outbox.zena';
+import {JournalTimedOut, TimedDeliveryIssue, TimedPorts, sendRecordedWithin} from '../examples/dispatch/program.zena';
+import {Transport} from '../examples/dispatch/transport.zena';
+
+export async function runJournalDeadlineProbe(): Future<void> {
+  for (let deadlineFirst in [true, false]) {
+    let trace = new JsonArray();
+    let native = new JsonArray();
+    let note = (event: String): void => { trace.push(event); };
+    let time = new TestClock();
+    let transport = new Transport();
+    let outbox = transport.outbox();
+    let journal = transport.journal();
+    let writeGate = new Completer<void>();
+    let cleanupGate = new Completer<void>();
+    var parked = false;
+    var cleans = 0;
+    let ports: TimedPorts = {clock: time.clock(),
+      outbox: {send: async (address: String): Future<Result<i32, Refused>> => {
+        let result = await outbox.send(address);
+        if (let (true, receipt) = result) { note(`accepted:${receipt}`); }
+        return result;
+      }},
+      journal: {append: async (receipt: i32): Future<Result<i32, Unrecorded>> => {
+        note(`parked:${receipt}`);
+        parked = true;
+        try {
+          await writeGate.future;
+          return await journal.append(receipt);
+        } finally {
+          for (var once = true; once; once = false) shielded {
+            note('cleaning');
+            await cleanupGate.future;
+            cleans += 1;
+            note('cleaned');
+          }
+        }
+      }},
+    };
+    let owner = new TaskGroup();
+    let worker = owner.spawn(() => sendRecordedWithin('ada', 10)(ports));
+    let watch = async (): Future<Exit<i32, TimedDeliveryIssue>> => {
+      let exit = await awaitExit<i32, TimedDeliveryIssue>(worker);
+      note('observed');
+      return exit;
+    };
+    let observation = watch();
+    drainMicrotasks();
+    equal(time.pending(), 1);
+    equal(parked, true);
+    note(`clock:9:woke=${time.advanceTo(9)}`);
+    drainMicrotasks();
+    note(`before:worker=${worker.isCompleted}:observer=${observation.isCompleted}`);
+    if (deadlineFirst) {
+      note('clock:10:advance');
+      equal(time.advanceTo(10), 1);
+    } else {
+      note(`cancel:at=${time.now()}`);
+      owner.cancel();
+    }
+    drainMicrotasks();
+    note(`held:worker=${worker.isCompleted}:observer=${observation.isCompleted}:cleanups=${cleans}`);
+    note('write:open');
+    writeGate.complete();
+    drainMicrotasks();
+    note(`late-write:recorded=${transport.recorded}:worker=${worker.isCompleted}:observer=${observation.isCompleted}`);
+    note('cleanup:open');
+    cleanupGate.complete();
+    let exit = await observation;
+    try { await owner.join(); } catch (error) { if (!(exit is Defect) || exit.error != error) { throw error; } }
+    equal(time.pending(), 0);
+    if (!deadlineFirst) { note(`clock:10:woke=${time.advanceTo(10)}`); }
+    note(`settled:recorded=${transport.recorded}`);
+
+    var kind = 'failure';
+    var value = 'unexpected exit';
+    if (exit is Interrupted) {
+      native.push('Interrupted');
+      value = 'interrupted';
+    } else if (exit is Defect) {
+      native.push(`Defect:${exit.error.message}`);
+    } else if (exit is Failure<TimedDeliveryIssue>) {
+      native.push('Failure');
+      let issue = exit.error;
+      if (issue is JournalTimedOut) {
+        native.push(`JournalTimedOut:receipt=${issue.receipt}:TimeoutError:delayMs=${issue.deadline.delayMs}`);
+        value = 'timeout';
+        // Repair with the receipt the actual example returned, not one guessed
+        // from the test driver's state and not another call to dispatch.
+        note(`repair:receipt=${issue.receipt}`);
+        let repaired = await record(issue.receipt)(journal);
+        if (let (true, receipt) = repaired) { note(`repaired:${receipt}`); }
+        else { note('repair:failed'); }
+      } else if (issue is Unrecorded) { native.push(`Unrecorded:${issue.receipt}`); }
+      else { native.push('Refused'); }
+    } else {
+      native.push('Success');
+      kind = 'success';
+    }
+    note(`final:accepted=${transport.accepted}:recorded=${transport.recorded}:cleanups=${cleans}`);
+    transport.disconnect();
+    let outcome = new JsonObject();
+    outcome['kind'] = kind;
+    outcome['value'] = value;
+    let observationRecord = new JsonObject();
+    observationRecord['id'] = if (deadlineFirst) 'journal-deadline' else 'journal-deadline-caller-cancel';
+    observationRecord['outcome'] = outcome;
+    observationRecord['trace'] = trace;
+    observationRecord['native'] = native;
+    console.log(`CONTRACT ${stringify(observationRecord)}`);
+  }
+}

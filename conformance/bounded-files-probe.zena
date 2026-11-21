@@ -1,0 +1,120 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {Result} from 'zena:core';
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {traverseBounded} from 'rektide:effna/collection';
+import {Effect} from 'rektide:effna/effect';
+
+final class InvalidFile {
+  line: i32;
+  new(this.line);
+}
+
+type Answer = Result<i32, InvalidFile>;
+
+export async function runBoundedFilesProbe(): Future<void> {
+  for (let mode in ['ordered', 'cancel', 'defect']) {
+    let trace = new JsonArray();
+    let native = new JsonArray();
+    let note = (event: String): void => { trace.push(event); };
+    let reads = [new Completer<void>(), new Completer<void>(), new Completer<void>()];
+    let cleanup = [new Completer<void>(), new Completer<void>()];
+    let boom = new Error('read defect');
+    var starts = 0;
+    var active = 0;
+    var cleaning = 0;
+    var closes = 0;
+    let check = (index: i32): Effect<i32, InvalidFile, null> => async (_: null): Future<Answer> => {
+      starts += 1;
+      active += 1;
+      note(`start:${index}`);
+      try {
+        await reads[index - 1].future;
+        note(`read:${index}`);
+        if (index == 2 && mode == 'defect') { throw boom; }
+        if (index == 2) { return (false, new InvalidFile(2)); }
+        return (true, if (index == 1) 2 else 1);
+      } finally {
+        for (var once = true; once; once = false) shielded {
+          if (if (mode == 'defect') index == 1 else index == 2 || (mode == 'cancel' && index == 1)) {
+            cleaning += 1;
+            await cleanup[index - 1].future;
+          }
+          active -= 1;
+          closes += 1;
+          note(`close:${index}`);
+        }
+      }
+    };
+    let batch = traverseBounded<i32, i32, InvalidFile, null>([1, 2, 3], 2, check);
+    let owner = new TaskGroup();
+    let worker = owner.spawn(() => batch(null));
+    let watcher = new TaskGroup();
+    var kind = 'failure';
+    var value = 'unexpected exit';
+    var defect: Error? = null;
+    let observation = watcher.spawn(async (): Future<void> => {
+      try {
+        let results = await worker;
+        note('observed');
+        native.push('Returned');
+        kind = 'success';
+        value = '';
+        for (let result in results) {
+          if (value != '') { value += ','; }
+          if (let (true, count) = result) { value += `ok:${count}`; }
+          if (let (false, problem) = result) { value += `bad:line:${problem.line}`; }
+        }
+      } cancel {
+        note('observed');
+        native.push('Interrupted');
+        value = 'interrupted';
+      } catch (error) {
+        note('observed');
+        native.push(`Defect:${error.message}`);
+        defect = error;
+        if (error == boom) { value = 'read defect'; }
+      }
+    });
+    let cut = (label: String): void => {
+      drainMicrotasks();
+      note(`${label}:starts=${starts}:active=${active}:cleaning=${cleaning}:closes=${closes}:worker=${worker.isCompleted}:observer=${observation.isCompleted}`);
+    };
+    cut('initial');
+    if (mode == 'ordered') {
+      reads[1].complete();
+      cut('second-cleaning');
+      cleanup[1].complete();
+      cut('refilled');
+      reads[2].complete();
+      cut('first-held');
+      reads[0].complete();
+    } else if (mode == 'cancel') {
+      note('cancel:request');
+      owner.cancel();
+      cut('both-held');
+      cleanup[1].complete();
+      cut('one-held');
+      cleanup[0].complete();
+      // Unpark stray reads as well: a regression should show read/close and
+      // admission mismatches, not leave the observer parked indefinitely.
+      for (let read in reads) { read.complete(); }
+    } else {
+      reads[1].complete();
+      cut('defect-held');
+      cleanup[0].complete();
+      reads[0].complete();
+      reads[2].complete();
+    }
+    await watcher.join();
+    try { await owner.join(); } catch (error) { if (error != defect) { throw error; } }
+    let outcome = new JsonObject();
+    outcome['kind'] = kind;
+    outcome['value'] = value;
+    let record = new JsonObject();
+    record['id'] = `bounded-files-${mode}`;
+    record['outcome'] = outcome;
+    record['trace'] = trace;
+    record['native'] = native;
+    console.log(`CONTRACT ${stringify(record)}`);
+  }
+}

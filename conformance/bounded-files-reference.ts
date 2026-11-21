@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 
 type InvalidFile = { readonly line: number };
+type FileResult = { readonly _tag: 'Success'; readonly success: number } |
+  { readonly _tag: 'Failure'; readonly failure: InvalidFile };
 
 export async function runBoundedFilesReference(source: URL) {
   const [Effect, Deferred, Fiber] = await Promise.all(
@@ -28,7 +30,7 @@ export async function runBoundedFilesReference(source: URL) {
       if (index === 2) return yield* Effect.fail<InvalidFile>({ line: 2 });
       return index === 1 ? 2 : 1;
     }), Effect.gen(function* () {
-      if (mode !== 'ordered' && (index === 1 || (mode === 'cancel' && index === 2))) {
+      if (mode === 'defect' ? index === 1 : index === 2 || (mode === 'cancel' && index === 1)) {
         cleaning++;
         yield* Deferred.await(cleanup[index - 1]);
       }
@@ -47,7 +49,7 @@ export async function runBoundedFilesReference(source: URL) {
       native.push(`Exit.${exit._tag}`);
       if (exit._tag === 'Success') {
         kind = 'success';
-        value = exit.value.map((result: any) => result._tag === 'Success' ?
+        value = exit.value.map((result: FileResult) => result._tag === 'Success' ?
           `ok:${result.success}` : `bad:line:${result.failure.line}`).join(',');
       } else {
         for (const reason of exit.cause.reasons) {
@@ -71,6 +73,8 @@ export async function runBoundedFilesReference(source: URL) {
     await cut('initial');
     if (mode === 'ordered') {
       open(reads[1]);
+      await cut('second-cleaning');
+      open(cleanup[1]);
       await cut('refilled');
       open(reads[2]);
       await cut('first-held');

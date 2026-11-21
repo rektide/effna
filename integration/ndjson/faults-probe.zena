@@ -4,7 +4,7 @@ import {Result} from 'zena:core';
 import {Defect, Interrupted, awaitExit} from 'rektide:effna/exit';
 import {ScopeCleanupError, provideScoped} from 'rektide:effna/scope';
 import {Problem, checkFile} from './check.zena';
-import {Input, InputProblem, closeInput, openInput} from './input.zena';
+import {ChunkSize, Input, InputProblem, closeInput, openInput} from './input.zena';
 import {RecordProblem} from './validate.zena';
 
 let injected = new Error('injected after descriptor drop');
@@ -38,18 +38,18 @@ async function typedFailure(): Future<void> {
   throw new Error('expected combined body and release failure');
 }
 
-async function cancelledBody(): Future<void> {
+async function cancelledBody(path: String): Future<void> {
   let entered = new Completer<void>();
   let parked = new Completer<void>();
   let faults = new GrowableArray<Error>();
   let program = provideScoped<i32, InputProblem, Input, String>(async (input: Input): Future<Result<i32, InputProblem>> => {
-    await input.read();
+    await input.readInto(new FixedArray<u8>(ChunkSize, 0));
     entered.complete();
     await parked.future;
     return (true, 0);
   }, openInput, closeThenFault, faults);
   let owner = new TaskGroup();
-  let running = owner.spawn(() => program('fixtures/passes.ndjson'));
+  let running = owner.spawn(() => program(path));
   await entered.future;
   owner.cancel();
   let outcome = await awaitExit<i32, InputProblem>(running);
@@ -90,7 +90,8 @@ async function cancelledDuringRelease(): Future<void> {
 export async function main(): Future<void> {
   let args = getArguments();
   if (args.length == 2 && args[1] == 'late-cancel') { await cancelledDuringRelease(); return; }
-  if (args.length != 1) { throw new Error('expected no arguments or late-cancel'); }
+  if (args.length == 2 && args[1] == 'cancel-long') { await cancelledBody('fixtures/long.ndjson'); return; }
+  if (args.length != 1) { throw new Error('expected no arguments, late-cancel, or cancel-long'); }
   await typedFailure();
-  await cancelledBody();
+  await cancelledBody('fixtures/passes.ndjson');
 }

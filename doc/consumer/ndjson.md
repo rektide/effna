@@ -1,14 +1,14 @@
 ---
 type: Report
 title: Standalone NDJSON checker on the Zena preview
-description: A separate package uses Effna to scope real file descriptors and exposes the remaining failure and service wiring.
+description: A separate package uses Effna to validate NDJSON incrementally and qualify descriptor release and typed failures.
 resource: /doc/consumer/ndjson.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
 updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-21 }
 sources:
   - resource: "opencode://ses_e048ffa3fffeJVeYyWmS4kW68N"
-    title: Compared limit-two traversal against pinned Effect and traced both real descriptors through cancellation cleanup
+    title: Compared bounded traversal and incremental line checking against pinned Effect, including real descriptor shutdown
   - resource: "opencode://ses_e04ef9b56ffeT48CT5h0Xdd4z7"
     title: Reproduced early descriptor close through sequencing and checked native cancellation in both operand positions
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
@@ -27,6 +27,10 @@ sources:
     title: Last reads and real descriptor closes for the two cancelled files in a bounded batch
   - resource: /conformance/bounded-files-reference.ts
     title: Gated per-file results using pinned Effect.forEach and Effect.result
+  - resource: /conformance/incremental-lines-reference.ts
+    title: Pinned Stream.decodeText and splitLines with scripted pulls, EOF and typed validation
+  - resource: /design/consumer/incremental-lines0.gpt62a.md
+    title: Acceptance cases for bounded file reading and early stop
   - resource: https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/stdlib/zena/fs/component.zena
     title: Zena preview descriptor opening, reading, and ownership
 ---
@@ -36,11 +40,11 @@ sources:
 This is an **external-compatible prototype**, not adoption in another maintained
 repository. It is the [roadmap's](../../ROADMAP.md) fallback after the
 [zhakram parser blocker](zhakram.md). By default it checks one file at a time.
-Each nonblank line must be a JSON object with a non-empty string `id`. It reports the
-first record failure per file with a 1-based line number, reports open/read
-failures, and keeps checking later files. It reads each file into memory; this
-is not a streaming validator. Exit status is `0` on success, `1` on per-file
-failure, `2` with no inputs. Unexpected defects are not turned into file rejections.
+Each nonblank line must be a UTF-8 JSON object with a non-empty string `id`.
+The checker validates lines as bytes arrive, reports the first record failure
+per file with a 1-based line number, reports open/read failures, and keeps
+checking later files. Exit status is `0` on success, `1` on per-file failure,
+and `2` with no inputs. Unexpected defects are not turned into file rejections.
 
 ## Run and inspect the evidence
 
@@ -82,6 +86,48 @@ descriptor to release. The fault probe also confirmed one close before each
 of its reports. These are host file-descriptor observations, not claims about
 zhakram's component resource tables or arbitrary host failures.
 
+## Incremental reads and line boundaries
+
+[`checkRecords`](../../integration/ndjson/check.zena) reuses a 4 KiB buffer and
+accumulates only the unfinished line. At each boundary it checks the line's
+UTF-8, decodes it and validates it before asking for more bytes. Per-file live
+data depends on the chunk size and longest line, not total file size or record
+count. One very long record still needs space for its bytes, decoded text and
+parsed value. The WASI bridge also has its own bounded read-ahead; a guest pull
+is not a syscall boundary.
+
+The [paired reference](../../conformance/incremental-lines-reference.ts) uses
+pinned Effect 4.1.4's `Stream.decodeText` and `Stream.splitLines`. Both checkers
+preserve `é` split between two chunks, count a split CRLF as one terminator,
+count blank lines in physical line numbers without counting them as records,
+and handle clean EOF: an unterminated final record is checked, an empty file
+has zero lines, and a trailing LF does not create another line. A read error
+does not make an unfinished line into an EOF record. After a malformed record,
+neither checker validates later records already in that chunk or requests the
+next gated chunk. This does not promise that the host reads no byte past the
+bad line.
+
+Two differences are intentional:
+
+- **Bare CR.** Effect splits on a lone CR. The checker preserves LF-based
+  numbering: CR is stripped only immediately before LF. Two JSON objects
+  separated solely by CR are therefore one invalid record on line 1.
+- **Invalid UTF-8.** Effect substitutes U+FFFD, and an invalid byte in the
+  quoted `id` can therefore still pass JSON validation. The checker returns a
+  typed `invalid UTF-8` record error on the physical line, including for an
+  incomplete multibyte sequence at EOF. A filesystem read failure remains a
+  typed input error instead.
+
+The standalone Linux trace reads a generated file larger than 2 MiB containing
+90,003 records, including a line longer than the host read buffer and an
+unterminated final record. It reads to EOF and closes before reporting. A
+similarly sized file with a malformed line 3 closes after reading a single
+256 KiB host block on the pinned runtime, without reading to EOF. Cancelling
+after the first chunk of the valid long file also closes without draining the
+file; the release-fault probe observes native interruption and the injected
+post-close error separately. These are descriptor observations, not limits on
+other hosts' read-ahead or measurements of process RSS.
+
 ## Opt in to two checks at a time
 
 Pass `--concurrency=2` before the first path:
@@ -93,9 +139,8 @@ zena run --no-cache --dir . main.zena --concurrency=2 fixtures/passes.ndjson fix
 The default invocation still reports each file as soon as it settles. The
 opt-in waits for the batch and then reports once per path in argument order,
 including rejections and missing files. Exit codes and report lines are unchanged.
-A slot covers the whole file check, including descriptor release, not just the
-read. Up to two whole-file reads can be active; this is not a streaming or
-parallel-CPU mode.
+A slot covers the whole incremental file check, including descriptor release.
+Up to two file readers can be active; this is not a parallel-CPU mode.
 
 [`traverseBounded`](../../packages/effna/src/collection.zena) from
 `rektide:effna/collection` takes inputs, a positive limit, and a lazy per-item
@@ -127,7 +172,7 @@ interruption is reported, and the tail path is never opened.
 ## Cancellation during a composed read
 
 The [sequencing probe](../../integration/ndjson/sequence-probe.zena) uses the
-checker's `openInput`, `provideScoped`, and `flatMapUnion`. It parks the read
+checker's `openInput` and `provideScoped` around a `flatMapUnion`. It parks the read
 operand and cancels its owner, then holds native cancellation cleanup at a gate
 before the operand's final use of `Input`. On the original implementation the
 provider joined the bind as promised, but the bind had already stopped waiting
@@ -156,7 +201,7 @@ settles.
 descriptor and then injects a release defect; it does not simulate a failed
 OS close. The actual line-2 rejection remains in `ScopeCleanupError.bodyResult`
 and the original release error is in `.releases`. When an owned worker is
-cancelled after reading the file, its observer gets `Interrupted`; the original
+cancelled after reading a chunk, its observer gets `Interrupted`; the original
 release error survives in the run-local sink after the worker has settled.
 No information the checker needs is lost, but a reporting boundary now must
 inspect either an exception payload or a separately retained sink. `awaitExit`
@@ -200,18 +245,17 @@ require a general Cause algebra or another cleanup combinator.
 
 [`provideScoped`](../scope.md) removed explicit `try`/`finally` and release
 coordination across success, returned failure and cancellation from the batch
-policy. The application still had to adapt native ownership: `disown` moves the
-descriptor into a private `Input` slot, and the finalizer clears the slot and
-`adopt`s it back for lexical drop. The resource no longer has compile-time
-leak protection while managed this way. A synchronous lexical-only file reader
-would not need this adapter; the checker deliberately exercised Effna's lifetime.
+policy. The preview's high-level `Descriptor` offers whole-file reads or a
+stream that consumes the descriptor. The [adapter](../../integration/ndjson/input.zena)
+uses the WASI descriptor's stream and completion future instead, keeping the
+descriptor in a private `Input` slot. The finalizer stops the backpressured
+stream and awaits its completion before dropping the descriptor. The bridge
+must remain alive during cancellation to acknowledge that stop. Moving the
+descriptor with `disown` and `adopt` trades compile-time leak protection for
+this explicit scope.
 
-The independently written reader needs `Input`; the validator needs no
-environment (`null`), and the provider needs only a path (`String`).
-[Composition](../../integration/ndjson/check.zena) adds one `provideFrom` to
-ignore the file input during validation, a reference-valued error union through
-`flatMapUnion`, and one `mapError` to widen acquisition errors to that union.
-Widening is error-channel friction, not a service lookup problem. Nothing here
-needs keyed lookup or a Layer graph. Keep explicit environments unless multiple
-independent services cause repeated wiring across real consumers; then compare
-that wiring against keyed provision with a compile-failing missing-service probe.
+The scanner needs only a pull function, the line validator only a line and its
+number, and the provider only a path. [Composition](../../integration/ndjson/check.zena)
+widening still needs one `mapError` for acquisition. None of this requires
+keyed lookup or a Layer graph; keep explicit environments unless independently
+written services cause repeated wiring across consumers.

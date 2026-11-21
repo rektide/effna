@@ -1,15 +1,75 @@
-import {Effect, flatMapUnion, mapError, provideFrom} from 'rektide:effna/effect';
+import {Result} from 'zena:core';
+import {checkCancellation} from 'zena:async';
+import {isValidUtf8} from 'zena:encoding';
+import {Effect, mapError} from 'rektide:effna/effect';
 import {provideScoped} from 'rektide:effna/scope';
-import {Input, InputProblem, closeInput, openInput, readInput} from './input.zena';
-import {RecordProblem, validate} from './validate.zena';
+import {ChunkSize, Input, InputProblem, ReadInput, closeInput, openInput, readInput} from './input.zena';
+import {RecordProblem, validateLine} from './validate.zena';
 
 export type Problem = InputProblem | RecordProblem;
 
+/** Pull into one scratch chunk. LF frames physical lines; decode only the
+ * completed line, so UTF-8 may span any number of pulls. Zero is clean EOF.
+ */
+export async function checkRecords(pull: (chunk: FixedArray<u8>) => Future<Result<i32, InputProblem>>,
+    onLine: (line: String, number: i32) => void = (_, _) => {}): Future<Result<i32, Problem>> {
+  let chunk = new FixedArray<u8>(ChunkSize, 0);
+  let line = new GrowableArray<u8>();
+  var number = 0;
+  var count = 0;
+  let finishLine = (terminated: boolean): RecordProblem? => {
+    number += 1;
+    if (terminated && line.length > 0 && line[line.length - 1] == 0x0d) { line.pop(); }
+    let bytes = FixedArray.from(line);
+    line.clear();
+    if (!isValidUtf8(bytes)) { return new RecordProblem(number, 'invalid UTF-8'); }
+    let decoded = String.fromBytes(bytes);
+    onLine(decoded, number);
+    let outcome = validateLine(decoded, number);
+    if (let (false, problem) = outcome) { return problem; }
+    if (let (true, accepted) = outcome) { if (accepted) { count += 1; } }
+    return null;
+  };
+  while (true) {
+    checkCancellation();
+    let running = pull(chunk);
+    // A read can still be using the descriptor while unwinding. Let native
+    // cancellation reach the read, but don't let the wait abandon it.
+    var outcome: Result<i32, InputProblem>? = null;
+    for (var once = true; once; once = false) shielded { outcome = await running; }
+    checkCancellation();
+    let settled = outcome;
+    if (settled == null) { throw new Error('missing NDJSON read result'); }
+    if (let (false, problem) = settled) { return (false, problem); }
+    if (let (true, n) = settled) {
+      if (n == 0) {
+        if (line.length != 0) {
+          let problem = finishLine(false);
+          if (problem != null) { return (false, problem); }
+        }
+        return (true, count);
+      }
+      if (n < 0 || n > chunk.length) { throw new Error('invalid NDJSON read size'); }
+      for (var i = 0; i < n; i += 1) {
+        let byte = chunk[i];
+        if (byte == 0x0a) {
+          let problem = finishLine(true);
+          if (problem != null) { return (false, problem); }
+        } else { line.push(byte); }
+      }
+    } else { throw new Error('invalid NDJSON read result'); }
+  }
+  throw new Error('unreachable NDJSON result');
+}
+
+function checkInput(input: Input, read: ReadInput): Future<Result<i32, Problem>> {
+  return checkRecords((chunk: FixedArray<u8>) => read(input, chunk));
+}
+
 export function checkFile(faults: GrowableArray<Error>,
     release: (input: Input, path: String) => Future<void> = closeInput,
-    read: Effect<String, InputProblem, Input> = readInput): Effect<i32, Problem, String> {
-  let check = flatMapUnion<String, i32, InputProblem, RecordProblem, Input>(read,
-      (text: String) => provideFrom<i32, RecordProblem, null, Input>(validate(text), (_: Input) => null));
+    read: ReadInput = readInput): Effect<i32, Problem, String> {
+  let check = (input: Input): Future<Result<i32, Problem>> => checkInput(input, read);
   let acquire = mapError<Input, InputProblem, Problem, String>(openInput, (e: InputProblem): Problem => e);
   return provideScoped<i32, Problem, Input, String>(check, acquire, release, faults);
 }

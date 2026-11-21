@@ -3,7 +3,7 @@ import {Result} from 'zena:core';
 import {traverseBounded} from 'rektide:effna/collection';
 import {Effect} from 'rektide:effna/effect';
 import {checkFile, Problem} from './check.zena';
-import {Input, InputProblem, closeInput} from './input.zena';
+import {Input, InputProblem, ReadInput, closeInput} from './input.zena';
 
 // Park two actual open inputs in the checker's read operand, then keep
 // each descriptor in use during cancellation cleanup until its gate opens.
@@ -23,7 +23,7 @@ export async function main(): Future<void> {
     let faults = new GrowableArray<Error>();
     if (path == paths[2]) { return (_: null): Future<Result<i32, Problem>> => checkFile(faults)(path); }
     let slot = if (path == paths[0]) 0 else 1;
-    let read: Effect<String, InputProblem, Input> = async (input: Input): Future<Result<String, InputProblem>> => {
+    let read: ReadInput = async (input: Input, chunk: FixedArray<u8>): Future<Result<i32, InputProblem>> => {
       entered[slot].complete();
       try { await park.future; } cancel {
         for (var once = true; once; once = false) shielded {
@@ -31,7 +31,8 @@ export async function main(): Future<void> {
           await lastUse[slot].future;
           console.log(`NDJSON_BOUNDED_FINAL_READ_${slot}`);
           try {
-            let actual = await input.read();
+            let n = await input.readInto(chunk);
+            let actual = String.fromBytes(chunk.slice(0, n));
             if (actual != text[slot]) { throw new Error(`wrong fixture content for ${path}`); }
           } catch (error) { readErrors.push(error); }
         }

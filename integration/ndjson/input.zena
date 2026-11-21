@@ -1,24 +1,105 @@
+import {TaskGroup} from 'zena:async';
 import {Result, adopt, disown, Unmanaged} from 'zena:core';
-import {Descriptor, DescriptorFlags, FsError, resolvePreopen} from 'zena:fs';
+import {FsError} from 'zena:fs';
+import {Stream} from 'zena:stream';
+import {getDirectories} from 'wasi:filesystem/preopens';
+import {Descriptor, OpenFlags, pathFlagsSymlinkFollow, descriptorFlagsRead,
+  ErrorCode, ErrorCodeAccess, ErrorCodeBadDescriptor, ErrorCodeExist, ErrorCodeInsufficientSpace,
+  ErrorCodeInvalid, ErrorCodeInvalidSeek, ErrorCodeIsDirectory, ErrorCodeLoop, ErrorCodeNameTooLong,
+  ErrorCodeNoEntry, ErrorCodeNotDirectory, ErrorCodeNotEmpty, ErrorCodeNotPermitted, ErrorCodeReadOnly,
+  ErrorCodeTooManyLinks} from 'wasi:filesystem/types';
 import {Effect} from 'rektide:effna/effect';
+
+export let ChunkSize = 4096;
+
+function fsError(code: ErrorCode, operation: String): FsError {
+  let (errno, detail) = match (code) {
+    case ErrorCodeAccess: (2, 'permission denied')
+    case ErrorCodeBadDescriptor: (8, 'bad descriptor')
+    case ErrorCodeExist: (20, 'already exists')
+    case ErrorCodeNoEntry: (44, 'no such file or directory')
+    case ErrorCodeIsDirectory: (31, 'is a directory')
+    case ErrorCodeNotDirectory: (54, 'not a directory')
+    case ErrorCodeNotEmpty: (55, 'directory not empty')
+    case ErrorCodeReadOnly: (69, 'read-only file system')
+    case ErrorCodeInvalidSeek: (70, 'invalid seek')
+    case ErrorCodeInvalid: (28, 'invalid argument')
+    case ErrorCodeLoop: (72, 'too many links')
+    case ErrorCodeTooManyLinks: (72, 'too many links')
+    case ErrorCodeNameTooLong: (37, 'filename too long')
+    case ErrorCodeInsufficientSpace: (51, 'no space left')
+    case ErrorCodeNotPermitted: (63, 'operation not permitted')
+    case _: (29, 'I/O error')
+  };
+  return new FsError(errno, `${operation}: ${detail}`);
+}
+
+// Preview.1 exposes the stream/error pair only on the WASI descriptor, not
+// on zena:fs's borrowed Descriptor. Keep its preopen selection rules here.
+let preopens = getDirectories();
+
+function resolve(path: String): (Unmanaged<Descriptor>, String) {
+  if (preopens.length == 0) { throw new FsError(44, 'No preopened directories available'); }
+  var base = preopens[0][0];
+  var prefix = -1;
+  var relative = path;
+  let absolute = path.startsWith('/');
+  for (let (descriptor, name) in preopens) {
+    if (!absolute) {
+      if (name == '.' && prefix < 0) { base = descriptor; prefix = 0; }
+    } else if (name.startsWith('/') && name.length > prefix &&
+        (name == '/' || path == name || (path.startsWith(name) && path.getByteAt(name.length) == 0x2f))) {
+      base = descriptor;
+      prefix = name.length;
+      relative = path.sliceBytes(prefix, path.length);
+    }
+  }
+  if (absolute && prefix < 0) { throw new FsError(44, `no preopened directory holds '${path}'`); }
+  var normalized = '';
+  for (let segment in relative.split('/')) {
+    if (segment != '' && segment != '.') { normalized = if (normalized == '') segment else `${normalized}/${segment}`; }
+  }
+  return (base, if (normalized == '') '.' else normalized);
+}
 
 export final class Input {
   var #file: Unmanaged<Descriptor>?;
+  var #stream: Stream<u8>? = null;
+  var #done: Future<Result<void, ErrorCode>>? = null;
+  #bridge = TaskGroup.detached();
 
   new(file: Unmanaged<Descriptor>) : #file = file;
 
-  async read(): Future<String> {
+  async readInto(chunk: FixedArray<u8>): Future<i32> {
     let file = this.#file;
     if (file == null) { throw new Error('input already closed'); }
-    return await file.readString();
+    if (this.#stream == null) {
+      // The compiler starts the WASI stream pump in the scope of this call.
+      // Let the scope release stop and drain it even if the consumer cancels.
+      this.#bridge.spawn(async (): Future<void> => {
+        let (stream, done) = file.readViaStream(0 as u64);
+        this.#stream = stream;
+        this.#done = done;
+        await done;
+      });
+    }
+    let stream = this.#stream as Stream<u8>;
+    let n = await stream.read(chunk);
+    if (n == 0) {
+      let done = this.#done as Future<Result<void, ErrorCode>>;
+      if (let (false, cause) = await done) { throw fsError(cause, 'read'); }
+    }
+    return n;
   }
 
-  close(): void {
+  async close(): Future<void> {
     let file = this.#file;
     if (file == null) { throw new Error('input already closed'); }
     this.#file = null;
-    // Move back under Zena's lexical drop at the end of this function.
+    // Adopt first so even an unexpected bridge fault releases the descriptor.
     let owner = adopt(file);
+    this.#stream?.stop();
+    await this.#bridge.join();
   }
 }
 
@@ -30,21 +111,26 @@ export final class InputProblem {
 
 export let openInput: Effect<Input, InputProblem, String> = async (path: String): Future<Result<Input, InputProblem>> => {
   try {
-    let (base, relative) = resolvePreopen(path);
-    let file = await base.openAt(relative, DescriptorFlags.Read);
-    return (true, new Input(disown(file)));
+    let (base, relative) = resolve(path);
+    let flags = (0 as u32) as OpenFlags;
+    return match (await base.openAt(pathFlagsSymlinkFollow, relative, flags, descriptorFlagsRead)) {
+      case (true, let file): (true, new Input(disown(file)))
+      case (false, let cause): (false, new InputProblem('open', fsError(cause, `open '${relative}'`)))
+    };
   } catch (e) {
     if (e is FsError) { return (false, new InputProblem('open', e)); }
     throw e;
   }
 };
 
-export let readInput: Effect<String, InputProblem, Input> = async (input: Input): Future<Result<String, InputProblem>> => {
-  try { return (true, await input.read()); }
+export type ReadInput = (input: Input, chunk: FixedArray<u8>) => Future<Result<i32, InputProblem>>;
+
+export let readInput: ReadInput = async (input: Input, chunk: FixedArray<u8>): Future<Result<i32, InputProblem>> => {
+  try { return (true, await input.readInto(chunk)); }
   catch (e) {
     if (e is FsError) { return (false, new InputProblem('read', e)); }
     throw e;
   }
 };
 
-export async function closeInput(input: Input, _: String): Future<void> { input.close(); }
+export async function closeInput(input: Input, _: String): Future<void> { await input.close(); }

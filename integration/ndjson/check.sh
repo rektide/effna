@@ -39,10 +39,8 @@ trace() {
     -o "$log" "$zena" run --no-cache --dir . "$@"
 }
 
-# Match the same successful descriptor at open, read and close, then
-# require the guest's stdout report after that specific close.
-verify_file() {
-  awk -v path="$2" -v report="$3" -v before_read="${4:-}" '
+joined_trace() {
+  awk '
     / <unfinished \.\.\.>$/ {
       pending[$1] = $0; sub(/ <unfinished \.\.\.>$/, "", pending[$1]); next
     }
@@ -51,10 +49,22 @@ verify_file() {
       tid = $1; sub(/^[0-9]+ +<\.\.\. [^ ]+ resumed>/, "")
       $0 = pending[tid] $0; delete pending[tid]
     }
+    { print }
+  ' "$1"
+}
+
+# Match the same successful descriptor at open, read and close, then
+# require the guest's stdout report after that specific close.
+verify_file() {
+  joined_trace "$1" | awk -v path="$2" -v report="$3" -v before_read="${4:-}" \
+    -v mode="${5:-}" -v file_bytes="${6:-0}" '
     /openat2?\(/ && index($0, "\"" path "\"") && / = [0-9]+</ {
       opens++; fd = $0; sub(/^.* = /, "", fd); sub(/>.*/, ">", fd)
     }
-    fd && / (read|pread64)\(/ && index($0, "(" fd ",") && / = [1-9]/ { reads++; read_at = NR }
+    fd && / (read|pread64)\(/ && index($0, "(" fd ",") {
+      if (/ = [1-9]/) { reads++; read_at = NR; bytes += $NF }
+      if (/ = 0$/) { eof++ }
+    }
     fd && / close\(/ && index($0, "(" fd ")") && / = 0$/ { closes++; closed_at = NR }
     before_read != "" && / write\(1</ && index($0, before_read) { markers++; marked_at = NR }
     / write\(1</ && index($0, report) { reports++; reported_at = NR }
@@ -64,9 +74,15 @@ verify_file() {
         print "Missing host evidence for " path ": open/read/close/report = " opens+0 "/" reads+0 "/" closes+0 "/" reports+0
         exit 1
       }
+      if ((mode == "full" && (reads < 2 || bytes != file_bytes || eof != 1)) ||
+          (mode == "stop" && (bytes <= 0 || bytes >= file_bytes || eof != 0))) {
+        print "Unexpected read coverage for " path ": reads/bytes/EOF = " reads+0 "/" bytes+0 "/" eof+0
+        exit 1
+      }
       print path ": host opened, read, closed once, then reported"
+      if (mode != "") { print path ": read " bytes+0 "/" file_bytes " bytes, EOF reads=" eof+0 }
     }
-  ' "$1"
+  '
 }
 
 "$zena" run --no-cache --dir . main.zena fixtures/passes.ndjson > "$scratch/success.log"
@@ -84,7 +100,7 @@ grep -Fxq 'fixtures/passes.ndjson: OK (2 records)' "$scratch/batch.log"
 grep -Fxq 'fixtures/rejects.ndjson:2: expected an object with a non-empty string id' "$scratch/batch.log"
 grep -Fq 'fixtures/no-such-file.ndjson: open:' "$scratch/batch.log"
 grep -Fxq 'fixtures/after.ndjson: OK (1 records)' "$scratch/batch.log"
-grep -E 'openat2?\(.*"fixtures/no-such-file.ndjson".* = -1 ENOENT' "$scratch/batch.strace"
+joined_trace "$scratch/batch.strace" | grep -E 'openat2?\(.*"fixtures/no-such-file.ndjson".* = -1 ENOENT'
 verify_file "$scratch/batch.strace" fixtures/passes.ndjson 'fixtures/passes.ndjson: OK'
 verify_file "$scratch/batch.strace" fixtures/rejects.ndjson 'fixtures/rejects.ndjson:2:'
 verify_file "$scratch/batch.strace" fixtures/after.ndjson 'fixtures/after.ndjson: OK'
@@ -94,7 +110,7 @@ trace "$scratch/bounded.strace" main.zena --concurrency=2 fixtures/passes.ndjson
   fixtures/no-such-file.ndjson fixtures/after.ndjson > "$scratch/bounded.log" || status=$?
 test "$status" = 1
 cmp "$scratch/batch.log" "$scratch/bounded.log"
-grep -E 'openat2?\(.*"fixtures/no-such-file.ndjson".* = -1 ENOENT' "$scratch/bounded.strace"
+joined_trace "$scratch/bounded.strace" | grep -E 'openat2?\(.*"fixtures/no-such-file.ndjson".* = -1 ENOENT'
 # Bounded reporting begins only after every submitted file has settled.
 verify_file "$scratch/bounded.strace" fixtures/passes.ndjson 'fixtures/passes.ndjson: OK'
 verify_file "$scratch/bounded.strace" fixtures/rejects.ndjson 'fixtures/passes.ndjson: OK'
@@ -122,7 +138,35 @@ verify_file "$scratch/sequence.strace" fixtures/passes.ndjson 'NDJSON_INTERRUPTE
 trace "$scratch/bounded-cancel.strace" bounded-probe.zena
 verify_file "$scratch/bounded-cancel.strace" fixtures/passes.ndjson 'NDJSON_BOUNDED_INTERRUPTED_AFTER_CLOSES' 'NDJSON_BOUNDED_FINAL_READ_0'
 verify_file "$scratch/bounded-cancel.strace" fixtures/rejects.ndjson 'NDJSON_BOUNDED_INTERRUPTED_AFTER_CLOSES' 'NDJSON_BOUNDED_FINAL_READ_1'
-if grep -E 'openat2?\(.*"fixtures/after.ndjson"' "$scratch/bounded-cancel.strace"; then
+if joined_trace "$scratch/bounded-cancel.strace" | grep -E 'openat2?\(.*"fixtures/after.ndjson"'; then
   echo 'The cancelled batch opened the tail fixture' >&2
   exit 1
 fi
+
+# Many short records, one record spanning multiple host and guest reads,
+# and a final record without LF. No large fixture is stored in the package.
+awk 'BEGIN {
+  print "{\"id\":\"first\"}"
+  printf "{\"id\":\""
+  for (i = 0; i < 270336; i++) { printf "x" }
+  print "\"}"
+  for (i = 0; i < 90000; i++) { print "{\"id\":\"another record\"}" }
+  printf "{\"id\":\"tail\"}"
+}' > fixtures/long.ndjson
+{ printf '{"id":"ok"}\n\n{broken}\n'; cat fixtures/long.ndjson; } > fixtures/early-bad.ndjson
+status=0
+trace "$scratch/incremental.strace" main.zena --concurrency=2 fixtures/long.ndjson fixtures/early-bad.ndjson fixtures \
+  > "$scratch/incremental.log" || status=$?
+test "$status" = 1
+cat > "$scratch/incremental.expected" <<'EOF'
+fixtures/long.ndjson: OK (90003 records)
+fixtures/early-bad.ndjson:3: invalid JSON
+fixtures: read: read: is a directory
+EOF
+cat "$scratch/incremental.log"
+cmp "$scratch/incremental.expected" "$scratch/incremental.log"
+verify_file "$scratch/incremental.strace" fixtures/long.ndjson 'fixtures/long.ndjson: OK' '' full "$(wc -c < fixtures/long.ndjson)"
+verify_file "$scratch/incremental.strace" fixtures/early-bad.ndjson 'fixtures/early-bad.ndjson:3:' '' stop "$(wc -c < fixtures/early-bad.ndjson)"
+
+trace "$scratch/incremental-cancel.strace" faults-probe.zena cancel-long
+verify_file "$scratch/incremental-cancel.strace" fixtures/long.ndjson 'native interruption + release fault:' '' stop "$(wc -c < fixtures/long.ndjson)"

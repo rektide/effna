@@ -1,0 +1,6 @@
+{
+  "name": "effna-quickstart",
+  "dependencies": {
+    "rektide:effna": {"path": "../package"}
+  }
+}

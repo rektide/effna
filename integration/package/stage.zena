@@ -1,0 +1,26 @@
+import {OrderedHashMap} from 'zena:collections';
+import {FileType, exists, listDir, mkdir, readFile, readFileBytes, writeFileBytes} from 'zena:fs';
+import {dirname} from 'zena:path';
+import {packSource, unpackSource} from 'package-manager/archive';
+import {PublishedFiles} from 'package-manager/files';
+import {Manifest, readManifest} from 'package-manager/manifest';
+
+// check.ts appends the pinned CLI's sourceFiles/addFiles, which are private.
+export async function main(): Future<void> {
+  let manifest = readManifest(await readFile('/input/zena-package.json'));
+  let archive = packSource(await sourceFiles('/input', manifest));
+  await writeFileBytes('/out/effna.car', archive);
+  for (let file in unpackSource(await readFileBytes('/out/effna.car'))) {
+    let path = `/out/package/${file.path}`;
+    await ensureDirectory(dirname(path));
+    await writeFileBytes(path, file.contents);
+    console.log(`PACK ${file.path}`);
+  }
+}
+
+async function ensureDirectory(path: String): Future<void> {
+  if (!(await exists(path))) {
+    await ensureDirectory(dirname(path));
+    await mkdir(path);
+  }
+}

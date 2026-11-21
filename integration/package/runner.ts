@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+
+const here = import.meta.dirname;
+const root = resolve(here, '../..');
+const deps = join(root, 'conformance/.deps');
+const zenaPin = '7e040feb3c2d78aa2479640be43fb4dfecd51946';
+const effectPin = '82904fe2d693f175e1cad7e0d755d6538ae8490a';
+const required = 'src/internal/scope-policy.zena';
+const exec = promisify(execFile);
+
+function run(file: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) {
+  return exec(file, args, { cwd, env, timeout: 120_000, killSignal: 'SIGKILL' });
+}
+
+async function snapshot(checkout: string, pin: string, dest: string, paths: string[]) {
+  await mkdir(dest);
+  const archive = `${dest}.tar`;
+  await run('git', ['-C', checkout, 'archive', `--output=${archive}`, pin, ...paths], dest);
+  await run('tar', ['-xf', archive], dest);
+  await unlink(archive);
+}
+
+async function cleanEnv(dir: string) {
+  const home = join(dir, 'home');
+  await mkdir(home);
+  return {
+    PATH: process.env.PATH,
+    LC_ALL: 'C',
+    HOME: home,
+    TMPDIR: home,
+    ZENA_CACHE_DIR: join(home, 'cache'),
+  };
+}
+
+async function stage(zena: string, scratch: string, checkout: string) {
+  const packer = join(scratch, 'packer');
+  const out = join(scratch, 'archive');
+  const input = join(root, 'packages/effna');
+  const cli = 'packages/cli/zena/pkg/publish.zena';
+  await snapshot(checkout, zenaPin, packer, [cli, ...['atproto', 'package-manager', 'semver'].flatMap((name) => [
+    `packages/${name}/src`, `packages/${name}/zena-package.json`,
+  ])]);
+
+  // Reuse the publisher's private tree walk too, not a look-alike globber.
+  const publish = await readFile(join(packer, cli), 'utf8');
+  const start = publish.indexOf('async function sourceFiles(');
+  const end = publish.indexOf('\nfunction nowNanos()', start);
+  assert(start >= 0 && end > start, 'Cannot locate the preview publisher’s source file collection');
+  const helper = await readFile(join(here, 'stage.zena'), 'utf8');
+  await writeFile(join(packer, 'stage.zena'), `${helper}\n${publish.slice(start, end)}`);
+  await writeFile(join(packer, 'zena-package.json'), JSON.stringify({
+    name: 'effna-release-check-packer',
+    dependencies: { 'package-manager': { path: './packages/package-manager' } },
+  }));
+  await mkdir(out);
+  const { stdout } = await run(zena, ['run', '--no-cache', '--dir', `${input}::/input`, '--dir', `${out}::/out`,
+    'stage.zena'], packer, await cleanEnv(packer));
+  process.stdout.write(stdout);
+
+  const staged = join(out, 'package');
+  assert.deepEqual(await readFile(join(staged, 'zena-package.json')), await readFile(join(input, 'zena-package.json')),
+    'The staged manifest must be the original package manifest');
+  assert((await lstat(join(staged, required))).isFile(), `Missing withdrawal control file ${required}`);
+  return staged;
+}
+
+async function consumer(scratch: string, variant: string, staged: string) {
+  const dir = join(scratch, variant);
+  const app = join(dir, 'app');
+  const pkg = join(dir, 'package');
+  await mkdir(app, { recursive: true });
+  await Promise.all([
+    cp(staged, pkg, { recursive: true }),
+    ...['main.zena', 'zena-package.json'].map((file) => copyFile(join(here, 'consumer', file), join(app, file))),
+  ]);
+  return { app, pkg, env: await cleanEnv(dir) };
+}
+
+async function downstream(zena: string, scratch: string, staged: string) {
+  const full = await consumer(scratch, 'full', staged);
+  const { stdout } = await run(zena, ['run', '--no-cache', 'main.zena'], full.app, full.env);
+  await writeFile(join(scratch, 'full.log'), stdout);
+  const withdrawn = await consumer(scratch, 'withdrawn', staged);
+  await unlink(join(withdrawn.pkg, required));
+  await assert.rejects(
+    run(zena, ['build', '--no-cache', '-o', 'main.wasm', 'main.zena'], withdrawn.app, withdrawn.env),
+    error => {
+      const { code, stdout, stderr } = error as { code?: number; stdout?: string; stderr?: string };
+      const diagnostic = `${stdout ?? ''}${stderr ?? ''}`;
+      assert.equal(code, 1, `Expected a compiler error, not a command or tool failure:\n${diagnostic}`);
+      const errors = diagnostic.split(/\r?\n/).filter((line) => line.includes(' - Error: '));
+      assert.equal(errors.length, 1, `Expected just the missing import of ${required}:\n${diagnostic}`);
+      assert(errors[0].startsWith(`${withdrawn.pkg}/src/scope.zena:`), `Wrong compilation unit:\n${diagnostic}`);
+      assert.match(errors[0], / - Error: Library not found: '\.\/internal\/scope-policy\.zena'\.$/);
+      console.log(`WITHDRAWN ${required} (compiler exit ${code})\n${diagnostic.trimEnd()}`);
+      return true;
+    },
+    `Consumer unexpectedly compiled without ${required}`,
+  );
+  return stdout;
+}
+
+async function reference(scratch: string, checkout: string) {
+  const dir = join(scratch, 'effect');
+  await snapshot(checkout, effectPin, dir, ['packages/effect/package.json', 'packages/effect/src']);
+  const manifest = JSON.parse(await readFile(join(dir, 'packages/effect/package.json'), 'utf8'));
+  assert.equal(manifest.version, '4.1.4');
+  await copyFile(join(here, 'effect-reference.ts'), join(dir, 'effect-reference.ts'));
+  const { stdout } = await run(process.execPath, ['effect-reference.ts', dir], dir, await cleanEnv(dir));
+  await writeFile(join(scratch, 'effect.log'), stdout);
+  return stdout;
+}
+
+function compare(effna: string, effect: string) {
+  const scenarios = [
+    { scenario: 'success', effna: ['Success', 'receipt:7'], effect: ['Exit.Success', 'receipt:7'] },
+    { scenario: 'refusal', effna: ['Failure', 'mailbox-full'], effect: ['Exit.Failure', 'Fail:mailbox-full'] },
+    { scenario: 'interruption', effna: ['Interrupted'], effect: ['Exit.Failure', 'Interrupt:23'] },
+  ];
+  const records = (stdout: string) => stdout.split(/\r?\n/).filter((line) => line.startsWith('QUICKSTART '))
+    .map((line) => JSON.parse(line.slice('QUICKSTART '.length)));
+  for (const [side, stdout] of [['effna', effna], ['effect', effect]] as const) {
+    assert.deepEqual(records(stdout), scenarios.map(({ scenario, ...native }) => ({
+      scenario,
+      trace: ['open:mailer', 'send:mailer:ada', ...(scenario === 'interruption' ? ['parked', 'interrupt:request'] : []),
+        'close:mailer', 'held:worker=false:observer=false', 'release:go', 'closed:mailer', 'observed'],
+      native: native[side],
+    })), `${side}: release quickstart differed from the expected trace or native outcome`);
+  }
+  for (const { scenario, effna, effect } of scenarios) {
+    console.log(`MATCH ${scenario}: Effna ${effna.join(' ')}; Effect ${effect.join(' ')}`);
+  }
+}
+
+export async function main(args: string[]) {
+  assert(args.length === 0, 'Usage: node integration/package/check.ts');
+  const setting = process.env.ZENA ?? 'zena';
+  const zena = setting.includes('/') ? resolve(setting) : setting;
+  const zenaCheckout = resolve(process.env.ZENA_CHECKOUT ?? join(deps, 'zena-source'));
+  const effectCheckout = resolve(process.env.EFFECT_CHECKOUT ?? join(deps, 'effect'));
+  const scratchBase = join(homedir(), '.cache/opencode/tmp');
+  if (!process.env.PACKAGE_CHECK_SCRATCH) await mkdir(scratchBase, { recursive: true });
+  const base = await realpath(process.env.PACKAGE_CHECK_SCRATCH || scratchBase);
+  const rel = relative(await realpath(root), base);
+  assert(rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel), 'Scratch must be outside the Effna workspace');
+  for (let parent = base; ; parent = dirname(parent)) {
+    // In particular, do not let a custom scratch base inherit a Zena workspace.
+    const zenaProject = await lstat(join(parent, 'zena-package.json')).catch((e) => {
+      if (e.code !== 'ENOENT') throw e;
+    });
+    assert(!zenaProject, `Scratch must not be under a Zena package: ${parent}`);
+    if (dirname(parent) === parent) break;
+  }
+  const scratch = await mkdtemp(join(base, 'effna-package.'));
+  console.log(`Scratch: ${scratch}`);
+  const { stdout: version } = await run(zena, ['--version'], scratch, await cleanEnv(scratch));
+  assert.match(version.trim(), /^zena 0\.0\.2-preview\.1 \(compiler 0\.0\.2-preview\.1, package-manager 0\.0\.1-preview\.1\)$/);
+  const [effna, effect] = await Promise.all([
+    stage(zena, scratch, zenaCheckout).then((staged) => downstream(zena, scratch, staged)),
+    reference(scratch, effectCheckout),
+  ]);
+  compare(effna, effect);
+}

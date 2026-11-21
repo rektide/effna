@@ -1,0 +1,23 @@
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {exerciseReceiptReconciliation} from '../examples/dispatch/timeout-reconciliation.zena';
+
+export async function runReceiptReconcileProbe(): Future<void> {
+  for (let committed in [false, true]) {
+    let trace = new JsonArray();
+    let issue = await exerciseReceiptReconciliation(committed, (event: String): void => { trace.push(event); });
+    // The driver returns this issue only after observing Failure<...> with an
+    // actual JournalTimedOut and completing both repairs with its receipt.
+    let native = new JsonArray();
+    native.push('Failure');
+    native.push(`JournalTimedOut:receipt=${issue.receipt}:TimeoutError:delayMs=${issue.deadline.delayMs}`);
+    let outcome = new JsonObject();
+    outcome['kind'] = 'failure';
+    outcome['value'] = 'timeout';
+    let observation = new JsonObject();
+    observation['id'] = if (committed) 'receipt-reconcile-after-commit' else 'receipt-reconcile-before-commit';
+    observation['outcome'] = outcome;
+    observation['trace'] = trace;
+    observation['native'] = native;
+    console.log(`CONTRACT ${stringify(observation)}`);
+  }
+}

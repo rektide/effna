@@ -1,5 +1,5 @@
 import {Result} from 'zena:core';
-import {Effect} from 'rektide:effna/effect';
+import {Effect, flatMapUnion, succeed} from 'rektide:effna/effect';
 
 // Receipt identifies a delivery already accepted. Repair the record, not the send.
 export class Unrecorded { receipt: i32; new(this.receipt); }
@@ -7,4 +7,23 @@ export type Journal = {append: (receipt: i32) => Future<Result<i32, Unrecorded>>
 
 export function record(receipt: i32): Effect<i32, Unrecorded, Journal> {
   return (journal: Journal) => journal.append(receipt);
+}
+
+export final class ReceiptLookupFailed { receipt: i32; new(this.receipt); }
+export type ReconcilableJournal = {
+  contains: (receipt: i32) => Future<Result<boolean, ReceiptLookupFailed>>,
+  append: (receipt: i32) => Future<Result<i32, Unrecorded>>,
+};
+export type ReconcileIssue = ReceiptLookupFailed | Unrecorded;
+
+/** Repair an accepted receipt after the original append has settled, without
+ * resending. Needs an authoritative lookup and serialized repair for this
+ * receipt. The lookup and append are not an atomic operation. */
+export function reconcileReceipt(receipt: i32): Effect<i32, ReconcileIssue, ReconcilableJournal> {
+  let lookup: Effect<boolean, ReceiptLookupFailed, ReconcilableJournal> = (journal: ReconcilableJournal) =>
+    journal.contains(receipt);
+  return flatMapUnion<boolean, i32, ReceiptLookupFailed, Unrecorded, ReconcilableJournal>(lookup,
+    (present: boolean): Effect<i32, Unrecorded, ReconcilableJournal> =>
+      if (present) succeed<i32, Unrecorded, ReconcilableJournal>(receipt)
+      else (journal: ReconcilableJournal) => record(receipt)(journal));
 }

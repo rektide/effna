@@ -1,0 +1,145 @@
+import {Completer, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {TestClock} from 'rektide:effna/clock';
+import {Exit, Failure, awaitExit} from 'rektide:effna/exit';
+import {ReceiptLookupFailed, ReconcilableJournal, Unrecorded, reconcileReceipt, record} from './journal.zena';
+import {Refused} from './outbox.zena';
+import {JournalTimedOut, TimedDeliveryIssue, TimedPorts, sendRecordedWithin} from './program.zena';
+import {Transport} from './transport.zena';
+
+/** Exercise the same repair on either side of the commit boundary. The gates
+ * model a transport that can store a receipt before it acknowledges the write. */
+export async function exerciseReceiptReconciliation(commitBeforeDeadline: boolean,
+    note: (event: String) => void): Future<JournalTimedOut> {
+  let time = new TestClock();
+  let transport = new Transport();
+  let journal = transport.journal();
+  let outbox = transport.outbox();
+  let beforeCommit = new Completer<void>();
+  let beforeAck = new Completer<void>();
+  let cleanup = new Completer<void>();
+  var sends = 0;
+  var writes = 0;
+  var lookups = 0;
+  var parked = '';
+  var acknowledged = false;
+  var cleaning = false;
+  var cleaned = false;
+  let storage: ReconcilableJournal = {
+    contains: async (receipt: i32): Future<Result<boolean, ReceiptLookupFailed>> => {
+      lookups += 1;
+      let found = await journal.contains(receipt);
+      if (let (true, present) = found) { note(`lookup:${receipt}:${if (present) 'present' else 'absent'}`); }
+      return found;
+    },
+    append: async (receipt: i32): Future<Result<i32, Unrecorded>> => {
+      writes += 1;
+      let written = await record(receipt)(journal);
+      if (let (true, id) = written) { note(`committed:${id}`); }
+      return written;
+    },
+  };
+  let ports: TimedPorts = {clock: time.clock(),
+    outbox: {send: async (address: String): Future<Result<i32, Refused>> => {
+      sends += 1;
+      let sent = await outbox.send(address);
+      if (let (true, receipt) = sent) { note(`accepted:${receipt}`); }
+      return sent;
+    }},
+    journal: {append: async (receipt: i32): Future<Result<i32, Unrecorded>> => {
+      try {
+        parked = 'commit';
+        note(`commit:parked:${receipt}`);
+        await beforeCommit.future;
+        let written = await storage.append(receipt);
+        if (let (false, _) = written) { return written; }
+        parked = 'ack';
+        note(`ack:parked:${receipt}`);
+        await beforeAck.future;
+        acknowledged = true;
+        note(`ack:${receipt}`);
+        return written;
+      } finally {
+        for (var once = true; once; once = false) shielded {
+          cleaning = true;
+          note('cleanup:waiting');
+          await cleanup.future;
+          cleaned = true;
+          note('cleanup:finished');
+        }
+      }
+    }},
+  };
+
+  let delivery = sendRecordedWithin('ada', 10)(ports);
+  let watch = async (): Future<Exit<i32, TimedDeliveryIssue>> => {
+    let exit = await awaitExit<i32, TimedDeliveryIssue>(delivery);
+    note('observed');
+    return exit;
+  };
+  let observation = watch();
+  drainMicrotasks();
+  equal(parked, 'commit');
+  equal(time.pending(), 1);
+  equal(transport.accepted, 1);
+  equal(transport.recorded, 0);
+  equal(time.advanceTo(9), 0);
+  if (commitBeforeDeadline) {
+    note('commit:open');
+    beforeCommit.complete();
+    drainMicrotasks();
+    equal(parked, 'ack');
+  }
+  let entriesAtDeadline = if (commitBeforeDeadline) 1 else 0;
+  equal(transport.recorded, entriesAtDeadline);
+  equal(writes, entriesAtDeadline);
+  equal(delivery.isCompleted, false);
+  equal(observation.isCompleted, false);
+  equal(cleaning, false);
+
+  note('deadline:advance');
+  equal(time.advanceTo(10), 1);
+  drainMicrotasks();
+  equal(cleaning, true);
+  note(`held:delivery=${delivery.isCompleted}:observer=${observation.isCompleted}`);
+  equal(delivery.isCompleted, false);
+  equal(observation.isCompleted, false);
+  note(`late:open:${parked}`);
+  if (commitBeforeDeadline) { beforeAck.complete(); }
+  else { beforeCommit.complete(); }
+  drainMicrotasks();
+  equal(writes, entriesAtDeadline, 'a late gate must not resume the cancelled commit');
+  equal(observation.isCompleted, false);
+  note('cleanup:open');
+  cleanup.complete();
+  let exit = await observation;
+  equal(cleaned, true);
+  equal(time.pending(), 0);
+  equal(acknowledged, false, 'a late gate must not resume the cancelled acknowledgement');
+  equal(transport.recorded, entriesAtDeadline);
+  note(`records:at-timeout=${transport.recorded}`);
+  if (exit is Failure<TimedDeliveryIssue>) {
+    let issue = exit.error;
+    if (issue is JournalTimedOut) {
+      equal(issue.receipt, 1);
+      equal(issue.deadline.delayMs, 10);
+      // The actual caller uses only the receipt and the journal; there is no
+      // outbox or clock in the repair environment or in its error policy.
+      for (let attempt in [1, 2]) {
+        let repaired = await reconcileReceipt(issue.receipt)(storage);
+        if (let (true, id) = repaired) { equal(id, issue.receipt); note(`repair:${attempt}:${id}`); }
+        else { throw new Error('receipt reconciliation failed'); }
+        equal(transport.recorded, 1);
+      }
+      equal(sends, 1);
+      equal(transport.accepted, 1);
+      equal(writes, 1, 'do not append if lookup sees the receipt');
+      equal(lookups, 2);
+      note(`final:sends=${sends}:writes=${writes}:records=${transport.recorded}:lookups=${lookups}`);
+      transport.disconnect();
+      return issue;
+    }
+  }
+  throw new Error('expected a typed journal deadline carrying the accepted receipt');
+}

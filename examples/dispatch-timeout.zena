@@ -1,63 +1,9 @@
-import {Completer, drainMicrotasks} from 'zena:async';
-import {equal} from 'zena:assert';
-import {Result} from 'zena:core';
-import {TestClock} from 'rektide:effna/clock';
-import {Unrecorded, record} from './dispatch/journal.zena';
-import {JournalTimedOut, TimedPorts, sendRecordedWithin} from './dispatch/program.zena';
-import {Transport} from './dispatch/transport.zena';
+import {exerciseReceiptReconciliation} from './dispatch/timeout-reconciliation.zena';
 
 export async function main(): Future<void> {
-  let time = new TestClock();
-  let transport = new Transport();
-  let journal = transport.journal();
-  let writeGate = new Completer<void>();
-  let cleanupGate = new Completer<void>();
-  var trace = '';
-  let ports: TimedPorts = {outbox: transport.outbox(), clock: time.clock(), journal: {
-    append: async (receipt: i32): Future<Result<i32, Unrecorded>> => {
-      trace += 'journal parked;';
-      try {
-        await writeGate.future;
-        return await journal.append(receipt);
-      } finally {
-        for (var once = true; once; once = false) shielded {
-          trace += 'cleanup waiting;';
-          await cleanupGate.future;
-          trace += 'cleanup done;';
-        }
-      }
-    },
-  }};
-
-  let delivery = sendRecordedWithin('ada', 10)(ports);
-  drainMicrotasks();
-  equal(transport.accepted, 1);
-  equal(transport.recorded, 0);
-  equal(trace, 'journal parked;');
-  equal(time.advanceTo(10), 1);
-  drainMicrotasks();
-  equal(trace, 'journal parked;cleanup waiting;');
-  equal(delivery.isCompleted, false);
-  writeGate.complete();
-  drainMicrotasks();
-  equal(transport.recorded, 0, 'a late gate must not resume the cancelled write');
-  cleanupGate.complete();
-
-  let outcome = await delivery;
-  equal(trace, 'journal parked;cleanup waiting;cleanup done;');
-  equal(time.pending(), 0);
-  if (let (false, issue) = outcome) {
-    if (issue is JournalTimedOut) {
-      equal(issue.deadline.delayMs, 10);
-      let repair = await record(issue.receipt)(journal);
-      if (let (true, repaired) = repair) { equal(repaired, issue.receipt); }
-      else { throw new Error('receipt repair failed'); }
-      equal(transport.accepted, 1);
-      equal(transport.recorded, 1);
-      transport.disconnect();
-      console.log('journal deadline waited for cleanup; repaired the accepted receipt without resending');
-      return;
-    }
+  for (let committed in [false, true]) {
+    let cut = if (committed) 'after commit, before acknowledgement' else 'before commit';
+    console.log(`Journal deadline ${cut}:`);
+    await exerciseReceiptReconciliation(committed, (event: String): void => { console.log(`  ${event}`); });
   }
-  throw new Error('expected the accepted receipt with a journal timeout');
 }

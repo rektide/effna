@@ -1,0 +1,45 @@
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {ReceiptLookupFailed, ReconcilableJournal, Unrecorded, reconcileReceipt} from '../dispatch/journal.zena';
+import {exerciseReceiptReconciliation} from '../dispatch/timeout-reconciliation.zena';
+import {Transport} from '../dispatch/transport.zena';
+
+export let tests = suite('Reconcile an accepted receipt without resending', () => {
+  test('deadline before commit: first repair writes; second finds the receipt', async (): Future<void> => {
+    await exerciseReceiptReconciliation(false, (_: String): void => {});
+  });
+
+  test('deadline after commit: neither repair writes when the acknowledgement is lost', async (): Future<void> => {
+    await exerciseReceiptReconciliation(true, (_: String): void => {});
+  });
+
+  test('lookup failure does not look like an absent receipt', async (): Future<void> => {
+    let failure = new ReceiptLookupFailed(7);
+    let ports: ReconcilableJournal = {
+      contains: async (receipt: i32): Future<Result<boolean, ReceiptLookupFailed>> => {
+        equal(receipt, 7);
+        return (false, failure);
+      },
+      append: async (_: i32): Future<Result<i32, Unrecorded>> => { throw new Error('unexpected write'); },
+    };
+    if (let (false, issue) = await reconcileReceipt(7)(ports)) {
+      if (issue is ReceiptLookupFailed) { equal(issue == failure, true); return; }
+    }
+    throw new Error('expected the original lookup failure');
+  });
+
+  test('an absent receipt below a later commit can still be recorded', async (): Future<void> => {
+    let transport = new Transport();
+    let outbox = transport.outbox();
+    let journal = transport.journal();
+    await outbox.send('ada');
+    await outbox.send('ada');
+    if (let (true, later) = await journal.append(2)) { equal(later, 2); }
+    else { throw new Error('expected receipt 2 to commit first'); }
+    if (let (true, earlier) = await reconcileReceipt(1)(journal)) { equal(earlier, 1); }
+    else { throw new Error('expected receipt 1 to be repaired'); }
+    equal(transport.accepted, 2);
+    equal(transport.recorded, 2);
+  });
+});

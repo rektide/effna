@@ -249,10 +249,13 @@ policy. The preview's high-level `Descriptor` offers whole-file reads or a
 stream that consumes the descriptor. The [adapter](../../integration/ndjson/input.zena)
 uses the WASI descriptor's stream and completion future instead, keeping the
 descriptor in a private `Input` slot. The finalizer stops the backpressured
-stream and awaits its completion before dropping the descriptor. The bridge
-must remain alive during cancellation to acknowledge that stop. Moving the
-descriptor with `disown` and `adopt` trades compile-time leak protection for
-this explicit scope.
+stream and awaits its completion before dropping the descriptor. Preview.1
+starts the pump at the **first read**, not when it hands out the stream.
+Starting that read in the consumer's scope stalled release when the consumer
+was cancelled after the first chunk of a long file: the pump could no longer
+acknowledge stop. The adapter starts the first read in the bridge's own scope
+and explicitly drains it on release. Moving the descriptor with `disown` and
+`adopt` trades compile-time leak protection for this explicit scope.
 
 The scanner needs only a pull function, the line validator only a line and its
 number, and the provider only a path. [Composition](../../integration/ndjson/check.zena)

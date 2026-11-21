@@ -73,18 +73,21 @@ export final class Input {
   async readInto(chunk: FixedArray<u8>): Future<i32> {
     let file = this.#file;
     if (file == null) { throw new Error('input already closed'); }
+    var first: Future<i32>? = null;
     if (this.#stream == null) {
-      // The compiler starts the WASI stream pump in the scope of this call.
-      // Let the scope release stop and drain it even if the consumer cancels.
+      // The first read starts the WASI stream's pump, not readViaStream.
+      // Start both under the bridge's scope so cancellation reaches the
+      // consumer but leaves the pump alive to acknowledge stop().
       this.#bridge.spawn(async (): Future<void> => {
         let (stream, done) = file.readViaStream(0 as u64);
         this.#stream = stream;
         this.#done = done;
+        first = stream.read(chunk);
         await done;
       });
     }
     let stream = this.#stream as Stream<u8>;
-    let n = await stream.read(chunk);
+    let n = await (first ?? stream.read(chunk));
     if (n == 0) {
       let done = this.#done as Future<Result<void, ErrorCode>>;
       if (let (false, cause) = await done) { throw fsError(cause, 'read'); }

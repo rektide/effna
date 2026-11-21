@@ -9,6 +9,7 @@ import { journalDeadline, journalDeadlineCallerCancel } from './journal-deadline
 import { boundedFilesContracts } from './bounded-files-contract.ts';
 import { noticeQueueEnd, noticeQueueShutdown } from './notice-queue-contracts.ts';
 import { receiptReconcileBeforeCommit, receiptReconcileAfterCommit } from './receipt-reconcile-contracts.ts';
+import { incrementalLinesMatchedCases, incrementalLinesContracts } from './incremental-lines-contract.ts';
 
 const here = import.meta.dirname;
 const effectCommit = '82904fe2d693f175e1cad7e0d755d6538ae8490a';
@@ -34,10 +35,12 @@ const adaptedContracts = new Map<string, { effect: Required<Observation>; effna:
   [noticeQueueShutdown.effect.id, noticeQueueShutdown],
   [receiptReconcileBeforeCommit.effect.id, receiptReconcileBeforeCommit],
   [receiptReconcileAfterCommit.effect.id, receiptReconcileAfterCommit],
+  ...incrementalLinesContracts,
 ]);
 const cases = [
   'typed-short-circuit', 'retry-exhaustion', 'scope-close',
   ...adaptedContracts.keys(),
+  ...incrementalLinesMatchedCases,
   'program-cause-replay', 'program-catch-if', 'program-finalizer-defect',
 ];
 

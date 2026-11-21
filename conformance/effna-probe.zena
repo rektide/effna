@@ -11,6 +11,7 @@ import {runJournalDeadlineProbe} from './journal-deadline-probe.zena';
 import {runBoundedFilesProbe} from './bounded-files-probe.zena';
 import {runNoticeQueueProbe} from './notice-queue-probe.zena';
 import {runReceiptReconcileProbe} from './receipt-reconcile-probe.zena';
+import {runIncrementalLinesProbe} from './incremental-lines-probe.zena';
 import {runProgramProbe} from './program-probe.zena';
 
 type Answer = Result<String, String>;
@@ -96,5 +97,6 @@ export async function main(): Future<void> {
   await runBoundedFilesProbe();
   await runNoticeQueueProbe();
   await runReceiptReconcileProbe();
+  await runIncrementalLinesProbe();
   await runProgramProbe();
 }

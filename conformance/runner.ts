@@ -7,6 +7,8 @@ import { managedDisposalFault } from './managed-contract.ts';
 import { mapErrorDrain } from './map-error-drain-contract.ts';
 import { journalDeadline, journalDeadlineCallerCancel } from './journal-deadline-contracts.ts';
 import { boundedFilesContracts } from './bounded-files-contract.ts';
+import { noticeQueueEnd, noticeQueueShutdown } from './notice-queue-contracts.ts';
+import { receiptReconcileBeforeCommit, receiptReconcileAfterCommit } from './receipt-reconcile-contracts.ts';
 
 const here = import.meta.dirname;
 const effectCommit = '82904fe2d693f175e1cad7e0d755d6538ae8490a';
@@ -28,6 +30,10 @@ const adaptedContracts = new Map<string, { effect: Required<Observation>; effna:
   [journalDeadline.effect.id, journalDeadline],
   [journalDeadlineCallerCancel.effect.id, journalDeadlineCallerCancel],
   ...boundedFilesContracts,
+  [noticeQueueEnd.effect.id, noticeQueueEnd],
+  [noticeQueueShutdown.effect.id, noticeQueueShutdown],
+  [receiptReconcileBeforeCommit.effect.id, receiptReconcileBeforeCommit],
+  [receiptReconcileAfterCommit.effect.id, receiptReconcileAfterCommit],
 ]);
 const cases = [
   'typed-short-circuit', 'retry-exhaustion', 'scope-close',

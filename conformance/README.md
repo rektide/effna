@@ -8,6 +8,8 @@ generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-20
 sources:
+  - resource: "opencode://ses_e048991dfffeXdTQ55eQ1ruNkG"
+    title: Verified graceful draining and forced shutdown with a full queue and a parked notice producer
   - resource: "opencode://ses_e048ffa3fffeJVeYyWmS4kW68N"
     title: Verified bounded file traversal against Effect.forEach and traced descriptor release
   - resource: "opencode://ses_e048ffa36ffermC7D6cMi9a0Lq"
@@ -101,6 +103,10 @@ node conformance/run.ts
 
 See the Effna [retry guide](../doc/retry.md) and [scope guide](../doc/scope.md)
 for the timing and cancellation contracts outside these comparisons.
+
+The [notice queue cases](notice-queue-contracts.ts) gate the delivery of Ada while Ben is buffered and Cy's offer is waiting. Graceful `end` lets the worker deliver all three in order. Immediate `shutdown` refuses Cy, drops Ben, and lets Ada's in-flight delivery finish. The terminal take on shutdown gives `Interrupt` on Effect and `TakeStop.Shutdown` on Effna.
+
+The [receipt reconciliation cases](receipt-reconcile-contracts.ts) interrupt an append before commit or after commit but before acknowledgement. Both callers let the append settle, then look up the receipt before attempting repair. Even after two serial repairs, one send produced one journal entry in each run. The [journal guide](../examples/dispatch/receipt-reconciliation.md) explains the authoritative lookup and serialization this application policy requires.
 
 Three [bounded file cases](bounded-files-contract.ts) compare `traverseBounded` with `Effect.forEach` at concurrency two. One file finishing frees its slot only after cleanup, and results retain input order. Owner cancellation waits for both active files. A defect interrupts and drains the active sibling before the original error is reported. The [NDJSON host test](../integration/ndjson/check.sh) separately traces the real reads and closes.
 

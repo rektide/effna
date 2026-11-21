@@ -5,6 +5,8 @@ import { runManagedReference } from './managed-reference.ts';
 import { runMapErrorDrainReference } from './map-error-drain-reference.ts';
 import { runJournalDeadlineReference } from './journal-deadline-reference.ts';
 import { runBoundedFilesReference } from './bounded-files-reference.ts';
+import { runNoticeQueueReference } from './notice-queue-reference.ts';
+import { runReceiptReconcileReference } from './receipt-reconcile-reference.ts';
 import { runProgramReference } from './program-reference.ts';
 
 // Load public modules from the exact checkout verified by the runner. The
@@ -77,4 +79,6 @@ await runManagedReference(source);
 await runMapErrorDrainReference(source);
 await runJournalDeadlineReference(source);
 await runBoundedFilesReference(source);
+await runNoticeQueueReference(source);
+await runReceiptReconcileReference(source);
 await runProgramReference(source);

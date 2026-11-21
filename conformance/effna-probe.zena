@@ -9,6 +9,8 @@ import {runManagedProbe} from './managed-probe.zena';
 import {runMapErrorDrainProbe} from './map-error-drain-probe.zena';
 import {runJournalDeadlineProbe} from './journal-deadline-probe.zena';
 import {runBoundedFilesProbe} from './bounded-files-probe.zena';
+import {runNoticeQueueProbe} from './notice-queue-probe.zena';
+import {runReceiptReconcileProbe} from './receipt-reconcile-probe.zena';
 import {runProgramProbe} from './program-probe.zena';
 
 type Answer = Result<String, String>;
@@ -92,5 +94,7 @@ export async function main(): Future<void> {
   await runMapErrorDrainProbe();
   await runJournalDeadlineProbe();
   await runBoundedFilesProbe();
+  await runNoticeQueueProbe();
+  await runReceiptReconcileProbe();
   await runProgramProbe();
 }

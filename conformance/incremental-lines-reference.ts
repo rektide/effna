@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 
-type Part = string | readonly number[] | 'read-error';
+type Part = string | readonly number[];
 type Rejection = { kind: 'record' | 'read'; value: string };
 
 export async function runIncrementalLinesReference(source: URL) {
@@ -55,7 +55,9 @@ export async function runIncrementalLinesReference(source: URL) {
         // recording the held cut so the comparison fails rather than hangs.
         Deferred.doneUnsafe(forbidden, Effect.succeed([encode(parts[2]), 3] as const));
       }
-      const exit = await new Promise<any>((resolve) => worker.addObserver(resolve));
+      type FileResult = { _tag: 'Success' } | { _tag: 'Failure'; failure: Rejection };
+      type FileExit = { _tag: 'Success'; value: FileResult } | { _tag: 'Failure'; cause: unknown };
+      const exit = await new Promise<FileExit>((resolve) => worker.addObserver(resolve));
       if (exit._tag !== 'Success') throw new Error(`unexpected Effect exit: ${String(exit.cause)}`);
       const result = exit.value;
       if (result._tag === 'Failure') {

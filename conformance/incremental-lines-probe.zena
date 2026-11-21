@@ -1,0 +1,69 @@
+import {Completer, drainMicrotasks} from 'zena:async';
+import {Result} from 'zena:core';
+import {hex} from 'zena:encoding';
+import {FsError} from 'zena:fs';
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {Problem, checkRecords} from '../integration/ndjson/check.zena';
+import {InputProblem} from '../integration/ndjson/input.zena';
+import {RecordProblem} from '../integration/ndjson/validate.zena';
+
+type Chunk = String | FixedArray<u8>;
+
+async function scenario(id: String, scripts: Array<Array<Chunk>>, gated: boolean = false): Future<void> {
+  let trace = new JsonArray();
+  var kind = 'success';
+  var value = '';
+  for (var i = 0; i < scripts.length; i += 1) {
+    let run = i;
+    let script = scripts[run];
+    let forbidden = new Completer<void>();
+    var pulls = 0;
+    let worker = checkRecords(async (chunk: FixedArray<u8>): Future<Result<i32, InputProblem>> => {
+      let index = pulls;
+      pulls += 1;
+      if (index == script.length) { return (true, 0); }
+      let part = script[index];
+      if (part is String && part == 'read-error') { return (false, new InputProblem('read', new FsError(29, 'scripted fault'))); }
+      if (gated && index == 2) { await forbidden.future; }
+      let bytes = if (part is String) part.toBytes() else part as FixedArray<u8>;
+      for (var offset = 0; offset < bytes.length; offset += 1) { chunk[offset] = bytes[offset]; }
+      return (true, bytes.length);
+    }, (line: String, number: i32): void => { trace.push(`${run}:line:${number}:${line}`); });
+    if (gated) {
+      drainMicrotasks();
+      trace.push(`gate:worker=${worker.isCompleted}:pulls=${pulls}`);
+      forbidden.complete();
+    }
+    let result = await worker;
+    if (value != '') { value += ','; }
+    if (let (true, count) = result) { value += `ok:${count}`; }
+    if (let (false, problem) = result) {
+      kind = 'failure';
+      if (problem is RecordProblem) { value += `record:${problem.line}:${problem.detail}`; }
+      else if (problem is InputProblem) { value += `${problem.phase}:${problem.error.message}`; }
+    }
+    trace.push(`${run}:pulls:${pulls}`);
+  }
+  let outcome = new JsonObject();
+  outcome['kind'] = kind;
+  outcome['value'] = value;
+  let record = new JsonObject();
+  record['id'] = `incremental-lines-${id}`;
+  record['outcome'] = outcome;
+  record['trace'] = trace;
+  if (id == 'bare-cr' || id == 'invalid-utf8') {
+    let native = new JsonArray();
+    native.push(if (id == 'bare-cr') 'LF terminates a line' else 'strict UTF-8 record rejection');
+    record['native'] = native;
+  }
+  console.log(`CONTRACT ${stringify(record)}`);
+}
+
+export async function runIncrementalLinesProbe(): Future<void> {
+  await scenario('framing', [['{"id":"', hex.decode('c3'), hex.decode('a9'), '"}\r', '\n', '\n', '{"id":"tail"}']]);
+  await scenario('eof', [[], ['{"id":"tail"}\n']]);
+  await scenario('early-stop', [['{"id":"ok"}\n\n', '{broken}\n{"id":"already buffered"}\n', '{"id":"later"}\n']], true);
+  await scenario('read-error', [['{"id":"ok"}\n{"id":"partial', 'read-error']]);
+  await scenario('bare-cr', [['{"id":"one"}\r', '{"id":"two"}\n']]);
+  await scenario('invalid-utf8', [['{"id":"', hex.decode('ff'), '"}\n'], ['{"id":"ok"}\n', hex.decode('c3')]]);
+}

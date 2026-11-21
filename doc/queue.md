@@ -6,11 +6,13 @@ resource: /doc/queue.md
 status: exploratory
 updated:
   by: model:openai/gpt-6.2-sol#high
-  at: 2026-11-19
+  at: 2026-11-21
 generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-19
 sources:
+  - resource: "opencode://ses_e048991dfffeXdTQ55eQ1ruNkG"
+    title: Compared end and shutdown of a full one-slot notice queue against pinned Effect
   - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
     title: Distinguished buffered queue capacity from active semaphore permits
   - resource: "opencode://ses_e0c604042ffeAkP503ZU3oKuTP"
@@ -29,7 +31,7 @@ sources:
 
 # Bounded queues in Effna
 
-Use `rektide:effna/queue` to let producers wait for room instead of dropping work. The [notice sender](../examples/notice-queue.zena) uses a one-slot queue: Ben's producer waits while Ada occupies the slot. Once the worker takes Ada, Ben is admitted even though Ada's mailer call is still waiting. The worker then delivers Ada and Ben exactly once in this run.
+Use `rektide:effna/queue` to let producers wait for room instead of dropping work. The [notice sender](../examples/notice-queue.zena) uses a one-slot queue. The worker takes Ada and pauses her delivery, Ben is admitted to the only slot, and Cy's offer waits for room. `end` lets the worker deliver Ada, Ben, and Cy in order. `shutdown` lets the worker finish Ada's in-flight delivery, discards buffered Ben despite his successful offer, and refuses Cy's waiting offer. Both calls refuse new offers.
 
 ## API and closure
 
@@ -46,6 +48,8 @@ All five functions return lazy effects. Run the effect with an environment (use 
 Capacity counts admitted items not yet taken, not waiting producers or items a worker is already processing. To cap the number of active transport operations instead, use a [semaphore](semaphore.md). Live pending producers and receivers each wait in order; a newcomer cannot claim the item or slot that just woke the head. Graceful drain needs a consumer, and neither `end` nor `shutdown` waits for work already taken.
 
 These closure rules follow Effect 4.1.4 at [`82904fe2`](https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect): [bounded](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Queue.ts#L505-L535), [end](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Queue.test.ts#L582-L608), and [shutdown](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Queue.ts#L1217-L1239). Unlike upstream's interruption exit on shutdown of an open queue, Effna returns `TakeStop.Shutdown`; shutting a queue down does not cancel the calling task or unrelated work in its group. Cancellation of a waiting operation by its owner is still **native Zena cancellation**, not `TakeStop` or a rejection. Cancel the scope that **started** the operation, not just a task awaiting its future.
+
+The [paired notice cases](../conformance/notice-queue-contracts.ts) check producer acknowledgements, worker takes, and delivery receipts independently. After `end`, the terminal take is `Fail(Done)` on Effect and `TakeStop.Done` on Effna. After `shutdown` of an open queue, the terminal take is `Interrupt` without an interruptor ID on Effect and `TakeStop.Shutdown` on Effna. The Effna worker records the stop reason separately from the number of successful deliveries.
 
 ## Where the message changes hands
 

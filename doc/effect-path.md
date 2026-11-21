@@ -8,9 +8,11 @@ generated:
   by: model:openai/gpt-6.2-astra#medium
   at: 2026-11-19
 updated:
-  by: model:openai/gpt-6.2-astra
-  at: 2026-11-20
+  by: model:openai/gpt-6.2-sol#high
+  at: 2026-11-21
 sources:
+  - resource: "opencode://ses_e048991dfffeXdTQ55eQ1ruNkG"
+    title: Compared end and shutdown of a full one-slot notice queue against pinned Effect
   - resource: "opencode://ses_e04ef9b56ffeT48CT5h0Xdd4z7"
     title: Reproduced early interruption through the receipt mapper after repairing bind and recovery, then qualified optionalNotice end to end
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
@@ -63,7 +65,7 @@ zena run notice-queue.zena
 
    **Where to put retry:** when a retry needs a fresh connection, wrap the entire scoped attempt in [`retry`](retry.md). The [integration test](../packages/effna/test/scoped-retry_test.zena) advances time while disconnect is held: the backoff starts only after disconnect finishes. A disconnect fault preserves both the original refusal and the cleanup error and stops retry. At the delivery boundary, the [notice policy](../examples/notice-retry.zena) retries a pre-acceptance refusal but leaves a lost receipt for reconciliation rather than sending twice.
 
-5. [Queue delivery requests](../examples/notice-queue.zena). Ada fills the only slot and Ben's producer parks. The worker takes Ada and starts the existing `sendNotice` program, but Ada's mailer call waits on a gate. Ben's offer succeeds while that gate is still closed. The driver calls `end`, releases Ada, and checks that the worker stops after exactly `ada;ben;`. The worker records each take in `inFlight` before starting delivery. See the [queue contract](queue.md) for graceful drain, shutdown, and why the worker starts the take outside its shield.
+5. [Queue delivery requests](../examples/notice-queue.zena). Ada fills the only slot and Ben's producer parks. The worker takes Ada and starts the existing `sendNotice` program, but Ada's mailer call waits on a gate. Ben then fills the slot, and Cy's offer waits for room. The driver makes a fresh run for `end` (deliver Ada, Ben, and Cy) and `shutdown` (deliver in-flight Ada only, discard Ben, refuse Cy). The worker records each take in `inFlight` before starting delivery. See the [queue contract](queue.md) for closure outcomes and why the worker starts the take outside its shield.
 
    The worker uses [`acquireRelease` inside `scoped`](scope.md) to hold a session over a connection. The driver holds disconnect on a second gate: the worker cannot report completion before it logs out and disconnect finishes. A rejected delivery for Ben stays a typed `MailboxFull` after teardown. In a third run the driver cancels while Ada's delivery is parked; disconnect still finishes before native cancellation, and `inFlight` still identifies Ada. The example then explicitly discards the buffered Ben rather than claiming cancellation drained the queue.
 

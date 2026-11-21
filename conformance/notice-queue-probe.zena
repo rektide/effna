@@ -1,0 +1,24 @@
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {TakeStop} from 'rektide:effna/queue';
+import {closeFullNoticeQueue} from '../examples/notice-queue/worker.zena';
+
+export async function runNoticeQueueProbe(): Future<void> {
+  for (let ending in [true, false]) {
+    let trace = new JsonArray();
+    let stop = await closeFullNoticeQueue(ending, (event: String): void => { trace.push(event); });
+    let native = new JsonArray();
+    native.push('Result.Err');
+    if (stop == TakeStop.Done) { native.push('TakeStop.Done'); }
+    else if (stop == TakeStop.Shutdown) { native.push('TakeStop.Shutdown'); }
+    else { throw new Error('unexpected TakeStop'); }
+    let outcome = new JsonObject();
+    outcome['kind'] = 'success';
+    outcome['value'] = 'settled';
+    let record = new JsonObject();
+    record['id'] = if (ending) 'notice-queue-end' else 'notice-queue-shutdown';
+    record['outcome'] = outcome;
+    record['trace'] = trace;
+    record['native'] = native;
+    console.log(`CONTRACT ${stringify(record)}`);
+  }
+}

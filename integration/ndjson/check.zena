@@ -6,8 +6,9 @@ import {RecordProblem, validate} from './validate.zena';
 export type Problem = InputProblem | RecordProblem;
 
 export function checkFile(faults: GrowableArray<Error>,
-    release: (input: Input, path: String) => Future<void> = closeInput): Effect<i32, Problem, String> {
-  let check = flatMapUnion<String, i32, InputProblem, RecordProblem, Input>(readInput,
+    release: (input: Input, path: String) => Future<void> = closeInput,
+    read: Effect<String, InputProblem, Input> = readInput): Effect<i32, Problem, String> {
+  let check = flatMapUnion<String, i32, InputProblem, RecordProblem, Input>(read,
       (text: String) => provideFrom<i32, RecordProblem, null, Input>(validate(text), (_: Input) => null));
   let acquire = mapError<Input, InputProblem, Problem, String>(openInput, (e: InputProblem): Problem => e);
   return provideScoped<i32, Problem, Input, String>(check, acquire, release, faults);

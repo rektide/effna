@@ -72,6 +72,10 @@ verify_file() {
 "$zena" run --no-cache --dir . main.zena fixtures/passes.ndjson > "$scratch/success.log"
 grep -Fx 'fixtures/passes.ndjson: OK (2 records)' "$scratch/success.log"
 status=0
+"$zena" run --no-cache --dir . main.zena > "$scratch/usage.log" || status=$?
+test "$status" = 2
+grep -Fx 'usage: ndjson-check FILE ...' "$scratch/usage.log"
+status=0
 trace "$scratch/batch.strace" main.zena fixtures/passes.ndjson fixtures/rejects.ndjson \
   fixtures/no-such-file.ndjson fixtures/after.ndjson > "$scratch/batch.log" || status=$?
 cat "$scratch/batch.log"
@@ -85,6 +89,24 @@ verify_file "$scratch/batch.strace" fixtures/passes.ndjson 'fixtures/passes.ndjs
 verify_file "$scratch/batch.strace" fixtures/rejects.ndjson 'fixtures/rejects.ndjson:2:'
 verify_file "$scratch/batch.strace" fixtures/after.ndjson 'fixtures/after.ndjson: OK'
 
+status=0
+trace "$scratch/bounded.strace" main.zena --concurrency=2 fixtures/passes.ndjson fixtures/rejects.ndjson \
+  fixtures/no-such-file.ndjson fixtures/after.ndjson > "$scratch/bounded.log" || status=$?
+test "$status" = 1
+cmp "$scratch/batch.log" "$scratch/bounded.log"
+grep -E 'openat2?\(.*"fixtures/no-such-file.ndjson".* = -1 ENOENT' "$scratch/bounded.strace"
+# Bounded reporting begins only after every submitted file has settled.
+verify_file "$scratch/bounded.strace" fixtures/passes.ndjson 'fixtures/passes.ndjson: OK'
+verify_file "$scratch/bounded.strace" fixtures/rejects.ndjson 'fixtures/passes.ndjson: OK'
+verify_file "$scratch/bounded.strace" fixtures/after.ndjson 'fixtures/passes.ndjson: OK'
+
+"$zena" run --no-cache --dir . main.zena --concurrency=2 fixtures/passes.ndjson > "$scratch/bounded-success.log"
+cmp "$scratch/success.log" "$scratch/bounded-success.log"
+status=0
+"$zena" run --no-cache --dir . main.zena --concurrency=2 > "$scratch/bounded-usage.log" || status=$?
+test "$status" = 2
+grep -Fx 'usage: ndjson-check --concurrency=2 FILE ...' "$scratch/bounded-usage.log"
+
 trace "$scratch/faults.strace" faults-probe.zena
 verify_file "$scratch/faults.strace" fixtures/rejects.ndjson 'typed line failure + release fault:'
 verify_file "$scratch/faults.strace" fixtures/passes.ndjson 'native interruption + release fault:'
@@ -96,3 +118,11 @@ verify_file "$scratch/late-cancel.strace" fixtures/rejects.ndjson 'late owner ca
 
 trace "$scratch/sequence.strace" sequence-probe.zena
 verify_file "$scratch/sequence.strace" fixtures/passes.ndjson 'NDJSON_INTERRUPTED_AFTER_CLOSE' 'NDJSON_FINAL_READ'
+
+trace "$scratch/bounded-cancel.strace" bounded-probe.zena
+verify_file "$scratch/bounded-cancel.strace" fixtures/passes.ndjson 'NDJSON_BOUNDED_INTERRUPTED_AFTER_CLOSES' 'NDJSON_BOUNDED_FINAL_READ_0'
+verify_file "$scratch/bounded-cancel.strace" fixtures/rejects.ndjson 'NDJSON_BOUNDED_INTERRUPTED_AFTER_CLOSES' 'NDJSON_BOUNDED_FINAL_READ_1'
+if grep -E 'openat2?\(.*"fixtures/after.ndjson"' "$scratch/bounded-cancel.strace"; then
+  echo 'The cancelled batch opened the tail fixture' >&2
+  exit 1
+fi

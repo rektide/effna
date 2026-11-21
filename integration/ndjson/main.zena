@@ -1,27 +1,48 @@
 import {exit, getArguments} from 'zena:cli';
-import {checkFile} from './check.zena';
+import {Result} from 'zena:core';
+import {traverseBounded} from 'rektide:effna/collection';
+import {checkFile, Problem} from './check.zena';
 import {InputProblem} from './input.zena';
 import {RecordProblem} from './validate.zena';
 
+function report(path: String, result: Result<i32, Problem>): boolean {
+  if (let (true, count) = result) {
+    console.log(`${path}: OK (${count} records)`);
+    return true;
+  }
+  if (let (false, problem) = result) {
+    if (problem is RecordProblem) {
+      console.log(`${path}:${problem.line}: ${problem.detail}`);
+    } else if (problem is InputProblem) {
+      console.log(`${path}: ${problem.phase}: ${problem.error.message}`);
+    }
+  }
+  return false;
+}
+
 export async function main(): Future<void> {
   let args = getArguments();
-  if (args.length < 2) {
-    console.log('usage: ndjson-check FILE ...');
+  let bounded = args.length > 1 && args[1] == '--concurrency=2';
+  let start = if (bounded) 2 else 1;
+  if (args.length <= start) {
+    console.log(if (bounded) 'usage: ndjson-check --concurrency=2 FILE ...' else 'usage: ndjson-check FILE ...');
     exit(2);
     return;
   }
   var failed = false;
-  for (var i = 1; i < args.length; i += 1) {
-    let path = args[i];
-    let result = await checkFile(new GrowableArray<Error>())(path);
-    if (let (true, count) = result) { console.log(`${path}: OK (${count} records)`); }
-    else if (let (false, problem) = result) {
-      failed = true;
-      if (problem is RecordProblem) {
-        console.log(`${path}:${problem.line}: ${problem.detail}`);
-      } else if (problem is InputProblem) {
-        console.log(`${path}: ${problem.phase}: ${problem.error.message}`);
-      }
+  if (bounded) {
+    let paths = new GrowableArray<String>();
+    for (var i = start; i < args.length; i += 1) { paths.push(args[i]); }
+    let run = traverseBounded<String, i32, Problem, null>(paths, 2, (path: String) =>
+      (_: null): Future<Result<i32, Problem>> => checkFile(new GrowableArray<Error>())(path));
+    let results = await run(null);
+    for (var i = 0; i < paths.length; i += 1) {
+      if (!report(paths[i], results[i])) { failed = true; }
+    }
+  } else {
+    for (var i = start; i < args.length; i += 1) {
+      let path = args[i];
+      if (!report(path, await checkFile(new GrowableArray<Error>())(path))) { failed = true; }
     }
   }
   if (failed) { exit(1); }

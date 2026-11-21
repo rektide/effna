@@ -5,8 +5,10 @@ description: A separate package uses Effna to scope real file descriptors and ex
 resource: /doc/consumer/ndjson.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-20 }
+updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-21 }
 sources:
+  - resource: "opencode://ses_e048ffa3fffeJVeYyWmS4kW68N"
+    title: Compared limit-two traversal against pinned Effect and traced both real descriptors through cancellation cleanup
   - resource: "opencode://ses_e04ef9b56ffeT48CT5h0Xdd4z7"
     title: Reproduced early descriptor close through sequencing and checked native cancellation in both operand positions
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
@@ -21,6 +23,10 @@ sources:
     title: Typed validation failure and native cancellation, each with a fault after real descriptor release
   - resource: /integration/ndjson/sequence-probe.zena
     title: Final read with the real descriptor in the unwind of a cancelled flatMapUnion operand
+  - resource: /integration/ndjson/bounded-probe.zena
+    title: Last reads and real descriptor closes for the two cancelled files in a bounded batch
+  - resource: /conformance/bounded-files-reference.ts
+    title: Gated per-file results using pinned Effect.forEach and Effect.result
   - resource: https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/stdlib/zena/fs/component.zena
     title: Zena preview descriptor opening, reading, and ownership
 ---
@@ -29,8 +35,8 @@ sources:
 
 This is an **external-compatible prototype**, not adoption in another maintained
 repository. It is the [roadmap's](../../ROADMAP.md) fallback after the
-[zhakram parser blocker](zhakram.md). It checks each file in input order: each
-nonblank line must be a JSON object with a non-empty string `id`. It reports the
+[zhakram parser blocker](zhakram.md). By default it checks one file at a time.
+Each nonblank line must be a JSON object with a non-empty string `id`. It reports the
 first record failure per file with a 1-based line number, reports open/read
 failures, and keeps checking later files. It reads each file into memory; this
 is not a streaming validator. Exit status is `0` on success, `1` on per-file
@@ -75,6 +81,48 @@ are not process-exit cleanup. The missing path returned `ENOENT` with no
 descriptor to release. The fault probe also confirmed one close before each
 of its reports. These are host file-descriptor observations, not claims about
 zhakram's component resource tables or arbitrary host failures.
+
+## Opt in to two checks at a time
+
+Pass `--concurrency=2` before the first path:
+
+```sh
+zena run --no-cache --dir . main.zena --concurrency=2 fixtures/passes.ndjson fixtures/rejects.ndjson fixtures/after.ndjson
+```
+
+The default invocation still reports each file as soon as it settles. The
+opt-in waits for the batch and then reports once per path in argument order,
+including rejections and missing files. Exit codes and report lines are unchanged.
+A slot covers the whole file check, including descriptor release, not just the
+read. Up to two whole-file reads can be active; this is not a streaming or
+parallel-CPU mode.
+
+[`traverseBounded`](../../packages/effna/src/collection.zena) from
+`rektide:effna/collection` takes inputs, a positive limit, and a lazy per-item
+effect factory. It returns an ordered array of typed `Result` values, not
+separate pass/fail buckets. An unexpected error or cancellation stops admission
+and drains started work before the returned future settles. This requires
+each effect's future to represent its own cleanup; detached work that outlives
+that future is not covered.
+
+On pinned Effect 4.1.4 at `82904fe2` the reference is
+`Effect.forEach(files, file => Effect.result(check(file)), { concurrency: 2 })`.
+In the [paired probes](../../conformance/bounded-files-contract.ts), file 2
+finishes its read before file 1 and holds its cleanup gate; file 3 still cannot
+start. After 2 closes, 3 starts and finishes while 1 is still held. The result
+is `[ok(2), rejected(line 2), ok(1)]` in both runtimes. In a fresh cancellation
+run, both active files enter cleanup. Releasing only one leaves the batch and
+its independent observer pending. Releasing both gives native interruption
+without starting file 3. A separate read defect cancels and drains the active
+sibling before reporting the original defect, not a typed file rejection.
+
+The Linux trace adds two **host checks**, not comparisons of OS behavior with
+Effect. The opt-in CLI's mixed batch matches the sequential stdout and closes
+every opened fixture once before the first report. The
+[bounded cancellation probe](../../integration/ndjson/bounded-probe.zena)
+parks two reads with actual descriptors, then lets each read real fixture bytes
+in its cancellation cleanup. Both descriptors close once before native
+interruption is reported, and the tail path is never opened.
 
 ## Cancellation during a composed read
 

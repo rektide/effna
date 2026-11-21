@@ -1,0 +1,72 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {Result} from 'zena:core';
+import {traverseBounded} from 'rektide:effna/collection';
+import {Effect} from 'rektide:effna/effect';
+import {checkFile, Problem} from './check.zena';
+import {Input, InputProblem, closeInput} from './input.zena';
+
+// Park two actual open inputs in the checker's read operand, then keep
+// each descriptor in use during cancellation cleanup until its gate opens.
+export async function main(): Future<void> {
+  let paths = ['fixtures/passes.ndjson', 'fixtures/rejects.ndjson', 'fixtures/after.ndjson'];
+  let text = ['{"id":"ada"}\n{"id":"grace"}\n', '{"id":"first"}\n{"not-id":"second"}\n'];
+  let entered = [new Completer<void>(), new Completer<void>()];
+  let cleaning = new GrowableArray<i32>();
+  let park = new Completer<void>();
+  let lastUse = [new Completer<void>(), new Completer<void>()];
+  let closed = [new Completer<void>(), new Completer<void>()];
+  var submissions = 0;
+  var closes = 0;
+  let readErrors = new GrowableArray<Error>();
+  let run = traverseBounded<String, i32, Problem, null>(paths, 2, (path: String): Effect<i32, Problem, null> => {
+    submissions += 1;
+    let faults = new GrowableArray<Error>();
+    if (path == paths[2]) { return (_: null): Future<Result<i32, Problem>> => checkFile(faults)(path); }
+    let slot = if (path == paths[0]) 0 else 1;
+    let read: Effect<String, InputProblem, Input> = async (input: Input): Future<Result<String, InputProblem>> => {
+      entered[slot].complete();
+      try { await park.future; } cancel {
+        for (var once = true; once; once = false) shielded {
+          cleaning.push(slot);
+          await lastUse[slot].future;
+          console.log(`NDJSON_BOUNDED_FINAL_READ_${slot}`);
+          try {
+            let actual = await input.read();
+            if (actual != text[slot]) { throw new Error(`wrong fixture content for ${path}`); }
+          } catch (error) { readErrors.push(error); }
+        }
+      }
+      throw new Error('expected native cancellation of the parked read');
+    };
+    let release = async (input: Input, name: String): Future<void> => {
+      await closeInput(input, name);
+      closes += 1;
+      closed[slot].complete();
+    };
+    return (_: null): Future<Result<i32, Problem>> => checkFile(faults, release, read)(path);
+  });
+  let owner = new TaskGroup();
+  let worker = owner.spawn(() => run(null));
+  let watcher = new TaskGroup();
+  var interrupted = false;
+  let observer = watcher.spawn(async (): Future<void> => {
+    try { await worker; } cancel { interrupted = true; }
+  });
+  await entered[0].future;
+  await entered[1].future;
+  owner.cancel();
+  drainMicrotasks();
+  let bothHeld = submissions == 2 && cleaning.length == 2 && closes == 0 && !worker.isCompleted && !observer.isCompleted;
+  lastUse[1].complete();
+  await closed[1].future;
+  drainMicrotasks();
+  let oneHeld = submissions == 2 && closes == 1 && !worker.isCompleted && !observer.isCompleted;
+  lastUse[0].complete();
+  await watcher.join();
+  await owner.join();
+  if (readErrors.length != 0) { throw readErrors[0]; }
+  if (!bothHeld || !oneHeld || submissions != 2 || closes != 2 || !interrupted) {
+    throw new Error('expected two gated closes before native interruption, without submitting the tail');
+  }
+  console.log('NDJSON_BOUNDED_INTERRUPTED_AFTER_CLOSES');
+}

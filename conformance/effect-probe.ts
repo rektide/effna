@@ -4,6 +4,7 @@ import { runCleanupReference } from './cleanup-reference.ts';
 import { runManagedReference } from './managed-reference.ts';
 import { runMapErrorDrainReference } from './map-error-drain-reference.ts';
 import { runJournalDeadlineReference } from './journal-deadline-reference.ts';
+import { runBoundedFilesReference } from './bounded-files-reference.ts';
 import { runProgramReference } from './program-reference.ts';
 
 // Load public modules from the exact checkout verified by the runner. The
@@ -75,4 +76,5 @@ await runCleanupReference(source);
 await runManagedReference(source);
 await runMapErrorDrainReference(source);
 await runJournalDeadlineReference(source);
+await runBoundedFilesReference(source);
 await runProgramReference(source);

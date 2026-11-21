@@ -8,6 +8,8 @@ generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-20
 sources:
+  - resource: "opencode://ses_e048ffa3fffeJVeYyWmS4kW68N"
+    title: Verified bounded file traversal against Effect.forEach and traced descriptor release
   - resource: "opencode://ses_e048ffa36ffermC7D6cMi9a0Lq"
     title: Compared the dispatch journal deadline with caller cancellation against pinned Effect
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
@@ -99,6 +101,8 @@ node conformance/run.ts
 
 See the Effna [retry guide](../doc/retry.md) and [scope guide](../doc/scope.md)
 for the timing and cancellation contracts outside these comparisons.
+
+Three [bounded file cases](bounded-files-contract.ts) compare `traverseBounded` with `Effect.forEach` at concurrency two. One file finishing frees its slot only after cleanup, and results retain input order. Owner cancellation waits for both active files. A defect interrupts and drains the active sibling before the original error is reported. The [NDJSON host test](../integration/ndjson/check.sh) separately traces the real reads and closes.
 
 Two [journal deadline cases](journal-deadline-contracts.ts) compare dispatch with upstream `Effect.timeout`. In `journal-deadline`, the 10 ms deadline wins: both observers wait for journal cleanup, and dispatch retains the accepted receipt for repair without resending. In `journal-deadline-caller-cancel`, the caller cancels at 9 ms: the timer is retired, both observers wait for cleanup, and neither run attempts repair. Both cases use `ADAPTED` expectations to distinguish the runtimes' native outcomes from the application's receipt policy.
 

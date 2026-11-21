@@ -75,10 +75,10 @@ Beyond the core, choose a family with a consumer and a test of the whole job: **
 
 ### Next two worker briefs
 
-1. **Check multiple NDJSON files with bounded concurrency** (`effna-program-traverse`). The [checker](integration/ndjson/main.zena) reads one path at a time and reports in argument order. Give it an opt-in limit of two, retaining one outcome per input, including invalid files. Use pinned `Effect.forEach` with `{ concurrency: 2 }` and per-file typed results as the reference. Gate three inputs: the third cannot start until a slot frees; finishing the second first must not reorder output. In a separate cancellation run, hold both active reads in cleanup: neither implementation may report completion early or start the third. Verify descriptor closure on the Zena host as well. Let the public collection API follow what this caller needs.
+1. **Bounded file checking — verified.** The [NDJSON checker](integration/ndjson/main.zena) accepts `--concurrency=2`, retaining one outcome per input in argument order. Three [paired cases](conformance/bounded-files-contract.ts) compare slot reuse, cancellation, and sibling cleanup after a defect with pinned `Effect.forEach`. A Linux trace confirmed both interrupted inputs finished their last reads and closed once before reporting; the third path was never opened.
 2. **Journal deadline versus caller cancellation — verified.** Two [paired cases](conformance/journal-deadline-contracts.ts) now run against upstream `Effect.timeout`. Both runtimes wait through journal cleanup. At the deadline, [dispatch](examples/dispatch-timeout.zena) retains the accepted receipt and repairs the journal without resending. When the caller cancels first, the observer sees interruption and no repair runs. This qualifies the existing timeout implementation and clears the prerequisite for receipt reconciliation below.
 
-The two workers can proceed independently after the reference scenarios are specified. Each owns its consumer and paired probes; one integration pass registers both in the conformance runner.
+Both changes are in the default [conformance suite](conformance/README.md).
 
 ### Queued after the active pair
 
@@ -89,7 +89,7 @@ The two workers can proceed independently after the reference scenarios are spec
 | 2a. After journal deadlines | **Recover an accepted receipt when acknowledgement is lost.** Extend [dispatch](examples/dispatch-timeout.zena) with a journal that can commit before the deadline but lose its reply. | Compare both runtimes using `Effect.timeout` on the append with two cuts: before commit, and after commit but before acknowledgement. Then run the same application repair policy: look up the receipt and record it if absent. Repair twice; require one send and one journal entry in either case. The timeout is an Effect behavior; deduplication comes from the journal. |
 | 2b. Release check | **Run the quickstart from the package that a caller receives.** Stage the [manifest](packages/effna/zena-package.json)'s publishable files and run a fresh application outside the workspace. | Resolve public imports and run a scoped success, typed refusal and interruption against the staged package; compare their observable results to pinned Effect. Check that omitting a required source file makes the consumer fail. Archive contents and import resolution are Zena packaging checks. |
 
-Commission 1a and 1b as the next parallel pair. The queue worker can start even if the bounded-files change needs more work. Start 2a once the deadline comparison settles which outcome the caller can observe; run 2b on the integrated revision intended for downstream use.
+All four follow-ups are commissioned. The [incremental reader design](design/consumer/incremental-lines0.gpt62a.md) records the upstream byte-boundary behavior. Run the package check on the integrated revision intended for downstream use.
 
 ### Acceptance criteria
 

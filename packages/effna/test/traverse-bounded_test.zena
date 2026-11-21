@@ -1,0 +1,152 @@
+import {suite, test} from 'zena:test';
+import {equal} from 'zena:assert';
+import {Completer, TaskGroup, drainMicrotasks, scheduleMicrotask} from 'zena:async';
+import {Result} from 'zena:core';
+import {traverseBounded} from 'rektide:effna/collection';
+import {Effect} from 'rektide:effna/effect';
+
+type Answer = Result<i32, String>;
+
+function rendered(results: Array<Answer>): String {
+  var text = '';
+  for (let result in results) {
+    if (let (true, value) = result) { text += `ok:${value};`; }
+    if (let (false, error) = result) { text += `bad:${error};`; }
+  }
+  return text;
+}
+
+export let tests = suite('collection.traverseBounded', () => {
+  test('is lazy and gives each run its own ordered results, including repeated items', async (): Future<void> => {
+    var calls = 0;
+    let run = traverseBounded<i32, i32, String, i32>([3, 8, 3], 2, (item: i32): Effect<i32, String, i32> => {
+      calls += 1;
+      return async (env: i32): Future<Answer> => {
+        if (item == 8) { return (false, `rejected:${env}`); }
+        return (true, env + item);
+      };
+    });
+    equal(calls, 0);
+    let first = await run(10);
+    let second = await run(20);
+    equal(calls, 6);
+    equal(rendered(first), 'ok:13;bad:rejected:10;ok:13;');
+    equal(rendered(second), 'ok:23;bad:rejected:20;ok:23;');
+  });
+
+  test('empty input makes no item and an invalid limit throws before admission', async (): Future<void> => {
+    var calls = 0;
+    let each = (item: i32): Effect<i32, String, null> => {
+      calls += 1;
+      return async (_: null): Future<Answer> => (true, item);
+    };
+    let empty = traverseBounded<i32, i32, String, null>([], 2, each);
+    equal((await empty(null)).length, 0);
+    let invalid = traverseBounded<i32, i32, String, null>([1], 0, each);
+    var defect = '';
+    try { await invalid(null); } catch (error) { defect = error.message; }
+    equal(defect, 'traversal limit must be positive');
+    equal(calls, 0);
+  });
+
+  test('a synchronous factory defect drains its active sibling before throwing the original error', async (): Future<void> => {
+    let boom = new Error('factory defect');
+    let holdRead = new Completer<void>();
+    let holdClose = new Completer<void>();
+    var trace = '';
+    let run = traverseBounded<i32, i32, String, null>([1, 2, 3], 2, (item: i32): Effect<i32, String, null> => {
+      trace += `factory:${item};`;
+      if (item == 2) { throw boom; }
+      return async (_: null): Future<Answer> => {
+        trace += `start:${item};`;
+        try { await holdRead.future; return (true, item); } finally {
+          for (var once = true; once; once = false) shielded {
+            trace += `cleaning:${item};`;
+            await holdClose.future;
+            trace += `close:${item};`;
+          }
+        }
+      };
+    });
+    let batch = run(null);
+    drainMicrotasks();
+    let held = trace;
+    let pending = !batch.isCompleted;
+    holdClose.complete();
+    holdRead.complete();
+    var fault: Error? = null;
+    try { await batch; } catch (error) { fault = error; trace += 'observed;'; }
+    equal(held, 'factory:1;start:1;factory:2;cleaning:1;');
+    equal(pending, true);
+    equal(fault, boom);
+    equal(trace, held + 'close:1;observed;');
+  });
+
+  test('does not refill when cancellation is queued ahead of the settled item resuming its worker', async (): Future<void> => {
+    let finish = new Completer<void>();
+    let parked = new Completer<void>();
+    let owner = new TaskGroup();
+    var trace = '';
+    var first: Future<Answer>? = null;
+    let run = traverseBounded<i32, i32, String, null>([1, 2, 3], 2, (item: i32): Effect<i32, String, null> => {
+      trace += `factory:${item};`;
+      return (_: null): Future<Answer> => {
+        let running = (async (): Future<Answer> => {
+          if (item == 1) {
+            await finish.future;
+            scheduleMicrotask(() => {
+              trace += if ((first as Future<Answer>).isCompleted) 'request:after;' else 'request:before;';
+              owner.cancel();
+            });
+            trace += 'end:1;';
+          } else if (item == 2) {
+            try { await parked.future; } finally { trace += 'close:2;'; }
+          }
+          return (true, item);
+        })();
+        if (item == 1) { first = running; }
+        return running;
+      };
+    });
+    let batch = owner.spawn(() => run(null));
+    let watcher = new TaskGroup();
+    watcher.spawn(async (): Future<void> => {
+      try { await batch; trace += 'returned;'; } cancel { trace += 'cancelled;'; }
+    });
+    finish.complete();
+    drainMicrotasks();
+    parked.complete();
+    await watcher.join();
+    await owner.join();
+    equal(trace, 'factory:1;factory:2;end:1;request:after;close:2;cancelled;');
+  });
+
+  test('a natively cancelled item stops its sibling and is not a typed result', async (): Future<void> => {
+    let child = TaskGroup.detached();
+    let parked = new Completer<void>();
+    var trace = '';
+    let run = traverseBounded<i32, i32, String, null>([1, 2, 3], 2, (item: i32): Effect<i32, String, null> => {
+      trace += `factory:${item};`;
+      if (item == 1) {
+        return (_: null): Future<Answer> => child.spawn(async (): Future<Answer> => {
+          await parked.future;
+          return (true, item);
+        });
+      }
+      return async (_: null): Future<Answer> => {
+        try { await parked.future; return (true, item); } finally { trace += `close:${item};`; }
+      };
+    });
+    let batch = run(null);
+    let watcher = new TaskGroup();
+    watcher.spawn(async (): Future<void> => {
+      try { await batch; trace += 'returned;'; } cancel { trace += 'cancelled;'; }
+    });
+    child.cancel();
+    drainMicrotasks();
+    parked.complete();
+    await child.join();
+    await watcher.join();
+    equal(trace, 'factory:1;factory:2;close:2;cancelled;');
+  });
+});

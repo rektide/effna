@@ -1,13 +1,14 @@
 import {checkCancellation} from 'zena:async';
 import {Effect, fork} from './kernel.zena';
 import {Exit} from './outcome.zena';
+import {StopSignal} from './stop.zena';
 
 /** Own one run. Kernel exits are values; cancellation of the owner interrupts
  * the fiber and remains native after that same fiber has drained. */
-export async function runFutureExit<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32 = 256): Future<Exit<A, E>> {
+export async function runFutureExit<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32 = 256, signal: StopSignal? = null): Future<Exit<A, E>> {
   // fork can run instructions before returning its handle.
   checkCancellation();
-  let fiber = fork<A, E, R>(p, env, budget);
+  let fiber = fork<A, E, R>(p, env, budget, signal);
   try {
     return await fiber.awaitExit();
   } cancel {

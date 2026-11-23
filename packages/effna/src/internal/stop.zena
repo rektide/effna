@@ -1,0 +1,72 @@
+// Symbols are private to the package's implementation, not program exports.
+export symbol subscribeStop;
+export symbol stopCount;
+symbol createSignal;
+symbol requestStop;
+symbol unlink;
+
+/** One independently removable registration. The signal unlinks before calling
+ * back, so callback-triggered completion or reentrant stop is safe. */
+export final class StopRegistration {
+  signal: StopSignal;
+  var previous: StopRegistration? = null;
+  var next: StopRegistration? = null;
+  var callback: (() => void)?;
+  new(this.signal, callback: () => void) : callback = callback;
+
+  remove(): void { this.signal.[unlink](this); }
+}
+
+/** Read-only stop capability. Obtain one from StopController.signal. */
+export final class StopSignal {
+  var #stopped: boolean = false;
+  var #first: StopRegistration? = null;
+  var #count: i32 = 0;
+  new [createSignal]();
+
+  stopped: boolean { get { return this.#stopped; } }
+  [stopCount](): i32 { return this.#count; }
+
+  [subscribeStop](callback: () => void): StopRegistration? {
+    if (this.#stopped) { callback(); return null; }
+    let entry = new StopRegistration(this, callback);
+    let first = this.#first;
+    entry.next = first;
+    if (first != null) { first.previous = entry; }
+    this.#first = entry;
+    this.#count += 1;
+    return entry;
+  }
+
+  [unlink](entry: StopRegistration): void {
+    if (entry.callback == null) { return; }
+    let previous = entry.previous;
+    let next = entry.next;
+    if (previous == null) { this.#first = next; }
+    else { previous.next = next; }
+    if (next != null) { next.previous = previous; }
+    entry.previous = null;
+    entry.next = null;
+    entry.callback = null;
+    this.#count -= 1;
+  }
+
+  [requestStop](): void {
+    if (this.#stopped) { return; }
+    this.#stopped = true;
+    while (true) {
+      let entry = this.#first;
+      if (entry == null) { return; }
+      let callback = entry.callback;
+      this.[unlink](entry);
+      if (callback != null) { callback(); }
+    }
+  }
+}
+
+/** The owner may stop every run using its signal, once or repeatedly. */
+export final class StopController {
+  #signal = new StopSignal.[createSignal]();
+  signal: StopSignal { get { return this.#signal; } }
+  stop(): void { this.#signal.[requestStop](); }
+}

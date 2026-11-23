@@ -1,0 +1,209 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {StopController, StopSignal, runFutureExit} from 'rektide:effna/program';
+import {Effect, flatMap, fork, fromNative, onExit, sync} from '../src/internal/kernel.zena';
+import {Exit, Failure, Interrupt, Success} from '../src/internal/outcome.zena';
+import {stopCount, subscribeStop} from '../src/internal/stop.zena';
+
+type Answer = Exit<String, String>;
+type Resume<A> = (answer: Result<A, String>) => boolean;
+
+function interrupted(exit: Answer): boolean {
+  return exit is Failure<String> && exit.cause.length == 1 && exit.cause.reason(0) is Interrupt;
+}
+
+export let tests = suite('external stop input', () => {
+  test('pre-stopped immediate exit wins; budget exhaustion does not run extra steps', async (): Future<void> => {
+    let controller = new StopController();
+    let signal: StopSignal = controller.signal;
+    controller.stop(); controller.stop();
+    equal(signal.stopped, true);
+    var starts = 0;
+    let immediate = sync<String, String, null>((_: null): String => { starts += 1; return 'ok'; });
+    let result = await runFutureExit(immediate, null, 256, signal);
+    equal(result is Success<String> && result.value == 'ok', true);
+    equal(starts, 1);
+    equal(signal.[stopCount](), 0);
+
+    starts = 0;
+    let longer = flatMap<String, String, String, null>(immediate,
+      (value: String): Effect<String, String, null> => sync<String, String, null>((_: null): String => value));
+    equal(interrupted(await runFutureExit(longer, null, 1, signal)), true);
+    equal(starts, 0);
+  });
+
+  test('pre-stopped parked run starts then drains gated release before Exit', async (): Future<void> => {
+    let controller = new StopController(); controller.stop();
+    let gate = new Completer<void>();
+    var trace = '';
+    let body = fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+      trace += 'start;';
+      try { await new Completer<void>().future; } cancel { trace += 'interrupt;'; }
+    });
+    let p = onExit(body, (exit: Answer): Effect<null, String, null> => {
+      equal(interrupted(exit), true);
+      return fromNative<null, String, null>(async (_: null, resume: Resume<null>): Future<void> => {
+        trace += 'release;'; await gate.future; resume((true, null)); trace += 'released;';
+      });
+    });
+    let result = runFutureExit(p, null, 256, controller.signal);
+    drainMicrotasks();
+    equal(trace, 'start;interrupt;release;');
+    equal(result.isCompleted, false);
+    gate.complete(); equal(interrupted(await result), true);
+    equal(trace, 'start;interrupt;release;released;');
+    equal(controller.signal.[stopCount](), 0);
+  });
+
+  test('shared stop broadcasts, isolates other signals, and drains every run', async (): Future<void> => {
+    let shared = new StopController();
+    let other = new StopController();
+    let release = new Completer<void>();
+    let otherFinish = new Completer<void>();
+    var starts = 0;
+    var interrupts = 0;
+    var releases = 0;
+    let body = fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+      starts += 1;
+      try { await new Completer<void>().future; } cancel { interrupts += 1; }
+    });
+    let p = onExit(body, (_: Answer): Effect<null, String, null> =>
+      fromNative<null, String, null>(async (_: null, resume: Resume<null>): Future<void> => {
+        await release.future; releases += 1; resume((true, null));
+      }));
+    let first = runFutureExit(p, null, 256, shared.signal);
+    let second = runFutureExit(p, null, 256, shared.signal);
+    let independent = runFutureExit(fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+      await otherFinish.future; resume((true, 'other'));
+    }), null, 256, other.signal);
+    equal(starts, 2);
+    equal(shared.signal.[stopCount](), 2);
+    equal(other.signal.[stopCount](), 1);
+    shared.stop(); shared.stop(); drainMicrotasks();
+    equal(shared.signal.[stopCount](), 0);
+    equal(other.signal.[stopCount](), 1);
+    equal(interrupts, 2);
+    equal(first.isCompleted, false); equal(second.isCompleted, false);
+    equal(independent.isCompleted, false);
+    release.complete();
+    equal(interrupted(await first), true); equal(interrupted(await second), true);
+    equal(releases, 2);
+    otherFinish.complete();
+    let exit = await independent;
+    equal(exit is Success<String> && exit.value == 'other', true);
+    equal(other.signal.[stopCount](), 0);
+  });
+
+  test('terminal Run unlinks before any wrapper exists or resumes', async (): Future<void> => {
+    let controller = new StopController();
+    let finish = new Completer<void>();
+    let fiber = fork(fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+      await finish.future; resume((true, 'done'));
+    }), null, 256, controller.signal);
+    equal(controller.signal.[stopCount](), 1);
+    finish.complete();
+    let exit = await fiber.awaitExit();
+    equal(exit is Success<String> && exit.value == 'done', true);
+    // No runFutureExit wrapper exists to do deferred removal in this test.
+    equal(controller.signal.[stopCount](), 0);
+    controller.stop();
+    equal((await fiber.awaitExit()) is Success<String>, true);
+  });
+
+  test('completion removes only its own registration on a shared signal', async (): Future<void> => {
+    let controller = new StopController();
+    let finish = new Completer<void>();
+    let done = runFutureExit(fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+      await finish.future; resume((true, 'done'));
+    }), null, 256, controller.signal);
+    let stillRunning = runFutureExit(fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+      await new Completer<void>().future;
+    }), null, 256, controller.signal);
+    equal(controller.signal.[stopCount](), 2);
+    finish.complete();
+    let exit = await done;
+    equal(exit is Success<String> && exit.value == 'done', true);
+    equal(controller.signal.[stopCount](), 1);
+    controller.stop();
+    equal(interrupted(await stillRunning), true);
+    equal((await done) is Success<String>, true);
+    equal(controller.signal.[stopCount](), 0);
+  });
+
+  test('a live stop wins after a budget yield without evaluating later work', async (): Future<void> => {
+    let controller = new StopController();
+    var starts = 0;
+    let p = flatMap<String, String, String, null>(
+      sync<String, String, null>((_: null): String => { starts += 1; return 'ok'; }),
+      (value: String): Effect<String, String, null> => sync<String, String, null>((_: null): String => value));
+    let result = runFutureExit(p, null, 1, controller.signal);
+    equal(starts, 0);
+    equal(controller.signal.[stopCount](), 1);
+    controller.stop();
+    equal(interrupted(await result), true);
+    equal(starts, 0);
+    equal(controller.signal.[stopCount](), 0);
+  });
+
+  test('owner cancellation retains registration through cleanup then unlinks before native cancellation', async (): Future<void> => {
+    let controller = new StopController();
+    let gate = new Completer<void>();
+    var trace = '';
+    let body = fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+      try { await new Completer<void>().future; } cancel { trace += 'interrupt;'; }
+    });
+    let p = onExit(body, (_: Answer): Effect<null, String, null> =>
+      fromNative<null, String, null>(async (_: null, resume: Resume<null>): Future<void> => {
+        trace += 'release;'; await gate.future; resume((true, null)); trace += 'released;';
+      }));
+    let owner = new TaskGroup();
+    let result = owner.spawn(() => runFutureExit(p, null, 256, controller.signal));
+    let observer = new TaskGroup();
+    var cancelled = false;
+    observer.spawn(async (): Future<void> => { try { await result; } cancel { cancelled = true; } });
+    equal(controller.signal.[stopCount](), 1);
+    owner.cancel(); drainMicrotasks();
+    equal(trace, 'interrupt;release;');
+    equal(controller.signal.[stopCount](), 1);
+    equal(result.isCompleted, false);
+    gate.complete(); await observer.join(); await owner.join();
+    equal(trace, 'interrupt;release;released;');
+    equal(cancelled, true);
+    equal(controller.signal.[stopCount](), 0);
+    controller.stop();
+  });
+
+  test('cancelled independent observer does not stop or own the run', async (): Future<void> => {
+    let controller = new StopController();
+    let finish = new Completer<void>();
+    let result = runFutureExit(fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+      await finish.future; resume((true, 'ok'));
+    }), null, 256, controller.signal);
+    let observer = new TaskGroup();
+    observer.spawn(async (): Future<void> => { await result; });
+    observer.cancel(); await observer.join();
+    equal(result.isCompleted, false); equal(controller.signal.[stopCount](), 1);
+    finish.complete();
+    let exit = await result;
+    equal(exit is Success<String> && exit.value == 'ok', true);
+    equal(controller.signal.[stopCount](), 0);
+  });
+
+  test('identity removal and reentrant stop do not visit removed subscribers', (): void => {
+    let controller = new StopController();
+    let signal = controller.signal;
+    var trace = '';
+    let removed = signal.[subscribeStop](() => { trace += 'removed;'; });
+    if (removed == null) { throw new Error('missing registration'); }
+    signal.[subscribeStop](() => { trace += 'first;'; removed.remove(); controller.stop(); });
+    signal.[subscribeStop](() => { trace += 'second;'; });
+    equal(signal.[stopCount](), 3);
+    controller.stop();
+    equal(trace, 'second;first;');
+    equal(signal.[stopCount](), 0);
+    removed.remove(); controller.stop();
+    equal(trace, 'second;first;');
+  });
+});

@@ -3,6 +3,7 @@ import {Completer, TaskGroup, checkCancellation, scheduleMicrotask} from 'zena:a
 import {Result} from 'zena:core';
 import {Cause, Die, Exit, Fail, Failure, Interrupt, Payload, Success, appendInterrupt, causeOf, combine,
   dieReason, dropFails, electDefects, eraseFailures, failReason, mapFail, readFailures} from './outcome.zena';
+import {StopRegistration, StopSignal, subscribeStop} from './stop.zena';
 
 symbol create;
 symbol raw;
@@ -328,8 +329,14 @@ final class Run {
   var parked: Park? = null;
   var #requested: boolean = false;
   var #pending: boolean = false;
+  var #stopRegistration: StopRegistration? = null;
   frames = new GrowableArray<Frame>();
   new(this.node, this.env);
+
+  attachStop(signal: StopSignal): void {
+    if (this.done != null) { return; }
+    this.#stopRegistration = signal.[subscribeStop](() => { this.requestInterrupt(); });
+  }
 
   requestInterrupt(): void {
     if (this.done != null || this.#requested) { return; }
@@ -389,6 +396,9 @@ final class Run {
   unwind(outcome: Outcome): void {
     if (this.frames.length == 0) {
       this.done = outcome;
+      let registration = this.#stopRegistration;
+      this.#stopRegistration = null;
+      if (registration != null) { registration.remove(); }
       return;
     }
     let frame = this.frames.pop();
@@ -526,8 +536,10 @@ export function runSyncAttempt<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32 
   return new AsyncHandoff<A, E>(new Fiber<A, E>.[create](run, completion));
 }
 
-export function fork<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32): Fiber<A, E> {
+export function fork<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32, signal: StopSignal? = null): Fiber<A, E> {
   if (budget < 1) { throw new Error('kernel: budget must be positive'); }
   let run = new Run(p.[raw](), pack<R>(env));
-  return new Fiber<A, E>.[create](run, startDriver(run, budget, false));
+  let completion = startDriver(run, budget, false);
+  if (signal != null) { run.attachStop(signal); }
+  return new Fiber<A, E>.[create](run, completion);
 }

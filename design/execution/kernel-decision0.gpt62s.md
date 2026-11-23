@@ -4,7 +4,8 @@ title: Keep the Program interpreter; qualify resource ownership first
 description: Review of the working continuation kernel, the alternatives, and the evidence required before any default entry change.
 resource: /design/execution/kernel-decision0.gpt62s.md
 status: proposed
-generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-21 }
+generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-22 }
+updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-23 }
 sources:
   - { resource: "opencode://ses_e00331a18ffe0ztjjlNnk2RsW2", title: Reviewed the current kernel and atlas, reran the pinned baseline, and proposed a scoped next slice }
   - { resource: /design/execution/kernel0.gpt62a.md, title: Original witnesses and strongest direct-style alternative }

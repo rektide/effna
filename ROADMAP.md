@@ -5,9 +5,10 @@ description: Release outcomes, architectural decisions, adoption criteria and st
 resource: /ROADMAP.md
 status: proposed
 generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-21 }
+updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-23 }
 sources:
   - { resource: "opencode://ses_e00331a18ffe0ztjjlNnk2RsW2", title: Mapped Effna's fronts to native epics and tickets and reconciled their acceptance slices with current evidence }
+  - { resource: /design/port/fronts0.gpt62s.md, title: Independent directions, practical entry tickets and what each would buy }
   - { resource: /design/execution/kernel-decision0.gpt62s.md, title: Scoped kernel recommendation and the evidence required before a default switch }
   - { resource: /design/port/atlas/dependencies/scheduled.md, title: Original atlas and Core refinements in one mechanically checked schedule }
   - { resource: "opencode://ses_e049c1fa3ffeLeSPXhXzVjKD6E", title: Reproduced premature disconnect against upstream Effect and verified the mapError fix in paired conformance }
@@ -84,7 +85,7 @@ The [frozen waves](design/port/atlas/dependencies/waves.md) order the original 1
 
 ### Fronts worth pursuing
 
-The epics identify owners; the fronts describe what changes for a consumer. These are options, not a release sequence.
+The epics identify owners; the fronts describe what changes for a consumer. These are options, not a release sequence. The [fronts map ⇄](design/port/fronts0.gpt62s.md) gives the entry cut and revisit trigger for each direction, including typed service boundaries.
 
 | Front | Epics and ticket anchors | Next proof and payoff |
 |---|---|---|
@@ -96,9 +97,9 @@ The epics identify owners; the fronts describe what changes for a consumer. Thes
 
 **Recommendation now:** pursue shutdown semantics and downstream fit as separate fronts. They can proceed independently and answer different questions. If the priority is an immediately reusable library rather than a stronger runtime, the NDJSON framing/validation front can move first without changing the default API.
 
-### Proposed next briefs, in order
+### Proposed briefs for the interpreted lifetime front
 
-These are acceptance slices across waves, not instructions to finish entire epics. The interpreted briefs are conditional on accepting the [scoped kernel direction](design/execution/kernel-decision0.gpt62s.md). Keep one writer on kernel and outcome code; an independent comparison or downstream qualification can proceed without editing either.
+This is a sequence within one front, not a priority order across Effna. These briefs are acceptance slices across waves, conditional on accepting the [scoped kernel direction](design/execution/kernel-decision0.gpt62s.md). Keep one writer on kernel and outcome code; independent framing comparison or downstream qualification can proceed without editing either.
 
 | Slice | Atlas and refinement owners | Evidence to return |
 |---|---|---|

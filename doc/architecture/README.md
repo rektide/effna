@@ -84,6 +84,8 @@ The [controller](../../packages/effna/src/internal/stop.zena) holds stop authori
 
 The diagram is about a **run** and a **registration**, not a callback for each stage. `stop()` does not join the affected runs. The host must keep and await each returned future for that guarantee. `runSyncAttempt` instead attempts inline execution and hands the caller the same live fiber on real suspension; that is a distinct ownership transfer. The public comparison is [Effect 4.1.4's `runForkWith`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5778-L5803); Effna's signal is a Zena capability, not a DOM `AbortSignal`.
 
+For the work between the request and the exit, follow the [native park and real file diagrams](native-park.md). A native callback can offer its answer before the operation has finished using the file. The driver waits for native settlement before it starts release.
+
 ## Where to check a change
 
 | If changing… | Preserve this observation |

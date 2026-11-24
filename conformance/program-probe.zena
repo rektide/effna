@@ -1,6 +1,8 @@
 import {JsonArray, JsonObject, stringify} from 'zena:json';
-import {Die, Exit, Fail, Interrupt, Program as Interpreted, Success, catchIf, causeOf, combine,
-  dieReason, exit, failCause, failReason, fromExit, onExit, runFutureExit, suspend} from 'rektide:effna/program';
+import {Completer} from 'zena:async';
+import {Result} from 'zena:core';
+import {Die, Exit, Fail, Interrupt, Program as Interpreted, StopController, Success, catchIf, causeOf, combine,
+  dieReason, exit, failCause, failReason, fromExit, fromFutureResult, onExit, runFutureExit, suspend} from 'rektide:effna/program';
 
 type Program = Interpreted<String, String, null>;
 type Answer = Exit<String, String>;
@@ -108,8 +110,79 @@ async function finalizerDefect(): Future<void> {
   report('program-finalizer-defect', observed, trace);
 }
 
+async function stopWhileParked(pre: boolean): Future<void> {
+  let trace = new JsonArray();
+  let stop = new StopController();
+  let never = new Completer<String>();
+  let closing = new Completer<void>();
+  let release = new Completer<void>();
+  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+    trace.push('start');
+    try { let value = await never.future; return (true, value); }
+    cancel { trace.push('body:interrupted'); }
+  });
+  let p = onExit(body, (answer: Answer): Interpreted<null, String, null> =>
+    fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+      traceExit(trace, 'release', answer);
+      closing.complete();
+      await release.future;
+      trace.push('released');
+      return (true, null);
+    }));
+  if (pre) { stop.stop(); }
+  let running = runFutureExit<String, String, null>(p, null, 256, stop.signal);
+  if (!pre) { trace.push('stop'); stop.stop(); }
+  await closing.future;
+  trace.push(`held:published=${running.isCompleted}`);
+  release.complete();
+  let result = await running;
+  traceExit(trace, 'exit', result);
+  report(if (pre) 'stop-pre-parked' else 'stop-live-parked', result, trace);
+}
+
+async function preStoppedInline(): Future<void> {
+  let trace = new JsonArray();
+  let stop = new StopController();
+  stop.stop();
+  let program = suspend<String, String, null>((_: null): Program => {
+    trace.push('start'); return fromExit<String, String, null>(new Success<String>('inline'));
+  });
+  let result = await runFutureExit<String, String, null>(program, null, 256, stop.signal);
+  traceExit(trace, 'exit', result);
+  report('stop-pre-inline', result, trace);
+}
+
+async function completionFirst(): Future<void> {
+  let trace = new JsonArray();
+  let stop = new StopController();
+  let gate = new Completer<String>();
+  let program = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+    trace.push('start'); let value = await gate.future; return (true, value);
+  });
+  let running = runFutureExit<String, String, null>(program, null, 256, stop.signal);
+  let held = new Completer<String>();
+  let parked = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+    trace.push('peer:start'); let value = await held.future; return (true, value);
+  });
+  let firstPeer = runFutureExit<String, String, null>(parked, null, 256, stop.signal);
+  let secondPeer = runFutureExit<String, String, null>(parked, null, 256, stop.signal);
+  gate.complete('completed');
+  let result = await running;
+  traceExit(trace, 'exit', result);
+  stop.stop();
+  trace.push('late-stop');
+  held.complete('missed-stop');
+  traceExit(trace, 'first-peer', await firstPeer);
+  traceExit(trace, 'second-peer', await secondPeer);
+  report('stop-completion-first', result, trace);
+}
+
 export async function runProgramProbe(): Future<void> {
   await causeReplay();
   await multiFailCatchIf();
   await finalizerDefect();
+  await preStoppedInline();
+  await stopWhileParked(true);
+  await stopWhileParked(false);
+  await completionFirst();
 }

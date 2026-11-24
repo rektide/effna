@@ -110,4 +110,68 @@ export async function runProgramReference(source: URL) {
   await causeReplay();
   await multiFailCatchIf();
   await finalizerDefect();
+
+  // Observe the runner from outside the stop source; the live caller can read
+  // the interrupted Exit. A second gate separates requesting stop from drain.
+  const immediate: string[] = [];
+  const inline = await Effect.runPromiseExit(Effect.sync(() => {
+    immediate.push('start');
+    return 'inline';
+  }), { signal: AbortSignal.abort() });
+  traceExit(immediate, 'exit', inline);
+  report('stop-pre-inline', inline, immediate);
+
+  for (const pre of [true, false]) {
+    const trace: string[] = [];
+    const stop = new AbortController();
+    const closing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const body = Effect.callback(() => {
+      trace.push('start');
+      return Effect.sync(() => { trace.push('body:interrupted'); });
+    });
+    const p = Effect.onExit(body, (exit: Answer) => Effect.gen(function*() {
+      traceExit(trace, 'release', exit);
+      closing.resolve();
+      yield* Effect.promise(() => release.promise);
+      trace.push('released');
+    }));
+    if (pre) stop.abort();
+    let published = false;
+    const running = Effect.runPromiseExit(p, { signal: stop.signal }).then((exit: Answer) => {
+      published = true;
+      return exit;
+    });
+    if (!pre) { trace.push('stop'); stop.abort(); }
+    await closing.promise;
+    trace.push(`held:published=${published}`);
+    release.resolve();
+    const result = await running;
+    traceExit(trace, 'exit', result);
+    report(pre ? 'stop-pre-parked' : 'stop-live-parked', result, trace);
+  }
+
+  const trace: string[] = [];
+  const stop = new AbortController();
+  const gate = Promise.withResolvers<string>();
+  const running = Effect.runPromiseExit(Effect.promise(() => {
+    trace.push('start');
+    return gate.promise;
+  }), { signal: stop.signal });
+  const held = Promise.withResolvers<string>();
+  const parked = Effect.promise(() => {
+    trace.push('peer:start');
+    return held.promise;
+  });
+  const firstPeer = Effect.runPromiseExit(parked, { signal: stop.signal });
+  const secondPeer = Effect.runPromiseExit(parked, { signal: stop.signal });
+  gate.resolve('completed');
+  const result = await running;
+  traceExit(trace, 'exit', result);
+  stop.abort();
+  trace.push('late-stop');
+  held.resolve('missed-stop'); // Fail by outcome rather than hanging if a peer lost its listener.
+  traceExit(trace, 'first-peer', await firstPeer);
+  traceExit(trace, 'second-peer', await secondPeer);
+  report('stop-completion-first', result, trace);
 }

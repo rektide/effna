@@ -5,7 +5,10 @@ description: Compose lazy typed programs, own their runs, and observe complete f
 resource: /doc/program.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-23 }
 sources:
+  - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
+    title: Added the external stop input and compared startup and cleanup against pinned Effect
   - resource: "opencode://ses_e07eeef43ffe7Pq54HADElYJiS"
     title: Exposed the final Program facade and verified it through the public retry example and tests
   - resource: /design/execution/program-core0.gpt62a.md
@@ -51,4 +54,23 @@ Inside a program, use `foldCause` for the complete cause or `exit(p)` to capture
 
 `runFutureExit` owns one run in the task that starts it. Cancelling that task interrupts the run, drains the native operation and its releases, and then propagates **native cancellation**, not an `Exit` value. Cancelling another task that merely awaits the returned future doesn't stop the owner. An active interrupt bypasses in-program recovery and capture while releases still run; an `Interrupt` reason in a captured or replayed cause is data, not a new interrupt request.
 
-When you need to request interruption and then read the completed cause, use `runSyncAttempt`. It returns `SyncExit` inline or an `AsyncHandoff` carrying the same live run, not a restart. The caller owns that handoff: await `fiber.awaitExit()` to completion, or call `fiber.interrupt()` and await it from a non-cancelled observer to drain and read the exit. Cancelling only an `awaitExit()` observer does not interrupt the fiber.
+For a synchronous attempt with an explicit handle on suspension, use `runSyncAttempt`. It returns `SyncExit` inline or an `AsyncHandoff` carrying the same live run, not a restart. The caller owns that handoff: await `fiber.awaitExit()` to completion, or call `fiber.interrupt()` and await it from a non-cancelled observer to drain and read the exit. Cancelling only an `awaitExit()` observer does not interrupt the fiber.
+
+### Stop work and read its exit
+
+Keep a `StopController` with the code that decides when work should stop. Pass its read-only `signal` as the fourth argument to `runFutureExit`. One controller can stop several runs. The call to `stop()` requests interruption; await each run's future to wait for release and read the outcome.
+
+```zena
+import {Exit, Program, StopController, runFutureExit} from 'rektide:effna/program';
+
+async function stopAfterStart(p: Program<i32, String, null>): Future<Exit<i32, String>> {
+  let controller = new StopController();
+  let running = runFutureExit(p, null, 256, controller.signal);
+  controller.stop();
+  return await running;
+}
+```
+
+Like [Effect's external abort signal](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5778-L5802), the signal is consulted **after the first budgeted slice**. A run that finishes within that slice keeps its exit, even if `stop()` was called before the run started. If work is still live, a stopped signal interrupts it. A small budget can yield before any user callback runs. The stop is sticky; use a new controller for a fresh group. A live caller receives the terminal `Exit`, including any release defect, only after teardown. A late stop cannot change a completed exit.
+
+Native owner cancellation still takes precedence for the owning task: an already-cancelled owner starts no work, and cancellation while waiting drains the run before propagating native cancellation. The [paired runner checks](../conformance/README.md#what-is-compared) exercise external stop with a live owner.

@@ -7,7 +7,10 @@ status: exploratory
 generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-20
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-23 }
 sources:
+  - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
+    title: Compared pre-stopped, interrupted and completed public runs with Effect's AbortSignal runner
   - resource: "opencode://ses_e048991dfffeXdTQ55eQ1ruNkG"
     title: Verified graceful draining and forced shutdown with a full queue and a parked notice producer
   - resource: "opencode://ses_e048ffa3fffeJVeYyWmS4kW68N"
@@ -47,8 +50,7 @@ Run `node conformance/run.ts` from the repository root. The runner executes the
 and compares their observations. This complements `zena test`; a match covers
 only these scenarios, not general Effect compatibility.
 The Zena probe depends on [the core package](../packages/effna/zena-package.json)
-through [its workspace manifest](zena-package.json). Eleven regression cases
-use the public callable API. Three interpreted cases use the opt-in
+through [its workspace manifest](zena-package.json). The interpreted cases use the opt-in
 `rektide:effna/program` API from [the program probe](program-probe.zena),
 compared with [the Effect program reference](program-reference.ts). No probe
 imports private Effna modules.
@@ -100,6 +102,8 @@ node conformance/run.ts
 | `program-cause-replay` | Raw combination keeps `Fail(typed)` then `Die(raw-defect)` and drops the equal second `Fail`. Both capture and replay expose the same reasons; the producer runs once. | Effect's captured `Exit` is already an effect. Effna replays the captured value with `fromExit` under `runFutureExit`, not by rerunning the producer. |
 | `program-catch-if` | The predicate sees only `first`. Accept calls the handler with `first` and returns `recovered:first`; decline (which would accept `second`) never calls the handler and retains both failures in order. | The trace records the accept result; the record's outcome is from the decline run. |
 | `program-finalizer-defect` | The finalizer sees `Fail(body-failed)` and throws while constructing cleanup. The finalized cause is `Die(body-failed)` then `Die(finalizer-threw)`, with both original payloads. Neither typed predicate nor handler runs. | Both probes inspect finalization before typed recovery, which could otherwise hide where retagging occurred. Effna runs recovery on the replayed exit; it does not rerun the body or finalizer. |
+| `stop-pre-inline`, `stop-pre-parked` | A pre-stopped signal lets the first slice finish. Inline success wins; a parked body starts, is interrupted, and returns `Failure(Interrupt)` only after gated release. | Effect passes `AbortSignal` to `runPromiseExit`; Effna passes `StopController.signal` to `runFutureExit` in a live owning task. |
+| `stop-live-parked`, `stop-completion-first` | An interrupted run stays pending through release. Of three runs sharing one signal, one finishes normally before stop; both still-parked peers receive `Interrupt`. | The observer compares reason tags and event order. The Effna unit suite separately exercises listener removal at fiber completion and native owner cancellation. |
 
 See the Effna [retry guide](../doc/retry.md) and [scope guide](../doc/scope.md)
 for the timing and cancellation contracts outside these comparisons.

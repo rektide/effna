@@ -19,6 +19,7 @@ await mkdir(join(dir, 'test'));
 await copyFile(join(pkg, 'test/kernel-async_test.zena'), join(dir, 'test/kernel-async_test.zena'));
 await copyFile(join(pkg, 'test/effect-run_test.zena'), join(dir, 'test/effect-run_test.zena'));
 await copyFile(join(pkg, 'src/internal/outcome.zena'), join(dir, 'src/internal/outcome.zena'));
+await copyFile(join(pkg, 'src/internal/stop.zena'), join(dir, 'src/internal/stop.zena'));
 const kernel = await readFile(join(pkg, 'src/internal/kernel.zena'), 'utf8');
 await writeFile(join(dir, 'src/internal/kernel.zena'), kernel);
 await writeFile(join(dir, 'wrong.zena'), `import {Effect, succeed} from './src/internal/kernel.zena';

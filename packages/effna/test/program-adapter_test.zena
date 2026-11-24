@@ -1,0 +1,122 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Die, Exit, Failure, Interrupt, Program, StopController, fromFutureResult, onExit, runFutureExit} from 'rektide:effna/program';
+
+type Answer = Exit<String, String>;
+
+// Join a separate observer instead of propagating native cancellation to the
+// test driver. A cancelled observer leaves no Exit; a thrown error fails join.
+async function observeRunner(running: Future<Answer>): Future<Answer?> {
+  let observer = new TaskGroup();
+  var exit: Answer? = null;
+  observer.spawn(async (): Future<void> => { exit = await running; });
+  await observer.join();
+  return exit;
+}
+
+// One borrowed resource: Program's release is its final user. Observe outer
+// adapter teardown separately from the actual runner's settlement.
+async function cancelAdapter(drain: boolean): Future<void> {
+  let owner = new TaskGroup();
+  let gate = new Completer<void>();
+  var releaseStarted = false;
+  var releaseFinished = false;
+  var usedAfterTeardown = false;
+  var tornDown = false;
+  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+    await new Completer<void>().future; return (true, 'unexpected');
+  });
+  let p = onExit(body, (_: Answer): Program<null, String, null> =>
+    fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+      releaseStarted = true;
+      await gate.future;
+      usedAfterTeardown = tornDown;
+      releaseFinished = true;
+      return (true, null);
+    }));
+  var actual: Future<Answer>? = null;
+  let wrapper = owner.spawn(async (): Future<Answer> => {
+    let running = runFutureExit(p, null);
+    actual = running;
+    try { return await running; } cancel {
+      if (drain) { for (var once = true; once; once = false) shielded { await running; } }
+    } finally { tornDown = true; }
+  });
+  owner.cancel();
+  let joined = owner.join();
+  drainMicrotasks();
+  let running = actual;
+  if (running == null) { throw new Error('adapter did not start the runner'); }
+  equal(releaseStarted, true);
+  equal(running.isCompleted, false);
+  equal(tornDown, !drain);
+  equal(wrapper.isCompleted, !drain);
+  equal(joined.isCompleted, !drain);
+  gate.complete();
+  equal((await observeRunner(running)) == null, true);
+  await joined;
+  equal(releaseFinished, true);
+  equal(tornDown, true);
+  equal(usedAfterTeardown, !drain);
+}
+
+enum StopOrder { ExternalOnly, ExternalThenOwner, OwnerThenExternal }
+
+async function releaseFault(order: StopOrder): Future<void> {
+  let owner = new TaskGroup();
+  let stop = new StopController();
+  let gate = new Completer<void>();
+  let broken = new Error('close');
+  var bodyCancels = 0;
+  var releases = 0;
+  var releaseFaults = 0;
+  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+    try { await new Completer<void>().future; return (true, 'unexpected'); }
+    cancel { bodyCancels += 1; }
+  });
+  let p = onExit(body, (_: Answer): Program<null, String, null> =>
+    fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+      releases += 1;
+      await gate.future;
+      releaseFaults += 1;
+      throw broken;
+    }));
+  let running = owner.spawn(() => runFutureExit(p, null, 256, stop.signal));
+  let joined = owner.join();
+  if (order == StopOrder.OwnerThenExternal) { owner.cancel(); } else { stop.stop(); }
+  drainMicrotasks();
+  // Send the second request only after the first has reached masked release.
+  equal(bodyCancels, 1);
+  equal(releases, 1);
+  equal(running.isCompleted, false);
+  if (order == StopOrder.OwnerThenExternal) { stop.stop(); }
+  else if (order == StopOrder.ExternalThenOwner) { owner.cancel(); }
+  drainMicrotasks();
+  equal(running.isCompleted, false);
+  equal(joined.isCompleted, false);
+  gate.complete();
+  let exit = await observeRunner(running);
+  if (order == StopOrder.ExternalOnly) {
+    if (!(exit is Failure<String>)) { throw new Error('expected failed exit'); }
+    equal(exit.cause.length, 2);
+    equal(exit.cause.reason(0) is Interrupt, true);
+    let defect = exit.cause.reason(1);
+    if (!(defect is Die)) { throw new Error('missing release defect'); }
+    if (let (true, err) = defect.defect.read<Error>()) { equal(err === broken, true); }
+    else { throw new Error('lost close payload'); }
+  } else { equal(exit == null, true); }
+  equal(releaseFaults, 1);
+  await joined;
+  equal(bodyCancels, 1);
+  equal(releases, 1);
+}
+
+export let tests = suite('public Program owner and adapter boundaries', () => {
+  test('an ordinary adapter await can release its resource early', () => cancelAdapter(false));
+  test('draining the actual runner protects adapter teardown', () => cancelAdapter(true));
+  test('a live runner returns external interruption plus the release defect', () => releaseFault(StopOrder.ExternalOnly));
+  test('owner cancellation during external-stop release drains and stays native', () => releaseFault(StopOrder.ExternalThenOwner));
+  test('external stop during owner-cancel release drains and stays native', () => releaseFault(StopOrder.OwnerThenExternal));
+});

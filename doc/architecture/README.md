@@ -40,14 +40,34 @@ flowchart TB
 
 **Interpreted.** In [`/program`](../program.md) construction runs no user work. The driver owns one instruction, a stack of continuations and, at a real native wait, a park ticket. A finalizer sees the body exit *inside* that run; the driver combines its result before publishing. An interrupted body followed by defective release can yield `Failure([Interrupt, Die(close)])`. A non-cancelled caller of `runFutureExit` reads that exit as data. If the *owning host task* is cancelled, its wrapper requests interruption and waits under a shield; that task then propagates **native cancellation**. The worker's exit and the host owner's channel answer different questions.
 
+## Callable scope: one interrupted body and a failed release
+
+```mermaid
+sequenceDiagram
+    participant owner as Native task group
+    participant body as Scoped body
+    participant scope as Callable scope
+    participant observer as Independent observer
+    scope->>scope: Register release after successful acquisition
+    body->>body: Use resource and park
+    owner->>body: Cancel owning group
+    body-->>scope: Actual body future finishes unwinding
+    scope->>scope: Close under shield and drain releases in LIFO order
+    scope->>scope: Record release fault in this run's sink
+    scope-->>observer: Worker settles natively cancelled
+    observer->>observer: Read Interrupted and inspect sink for release fault
+```
+
+This is the **body interrupted before release** case. If the body already returned a typed failure when cancellation arrives during release, the caller can instead get `Defect(ScopeCleanupError)` preserving the typed body result and release error. Both paths wait for the release; the [paired scope cases](../../conformance/README.md#what-is-compared) distinguish which diagnostic reaches the observer.
+
 ## External stop: start, attach, finish
 
 The check of the host owner and the check of the external signal sit on opposite sides of the first slice. This is observable even with a program that only increments a counter.
 
 ```mermaid
 flowchart TD
-    call["runFutureExit: check native owner"] -->|"already cancelled"| refused["Native cancellation; no Run"]
-    call -->|"live"| slice["Start one Run and drive the first budgeted slice"]
+    ownerCheck["runFutureExit: check native owner"] -->|"already cancelled"| refused["Native cancellation; no Run"]
+    ownerCheck -->|"live"| slice["Start one Run and drive the first budgeted slice"]
     slice -->|"terminal"| inline["Keep the exit; no stop registration"]
     slice -->|"parked or budget yielded"| attach{"External signal?"}
     attach -->|"absent"| advance["Same driver continues"]

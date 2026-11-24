@@ -52,6 +52,8 @@ Inside a program, use `foldCause` for the complete cause or `exit(p)` to capture
 
 ## Own the run, or just observe it
 
+For the implementation, see the [runner and stop-registration diagram](architecture/README.md#external-stop-start-attach-finish).
+
 `runFutureExit` owns one run in the task that starts it. Cancelling that task interrupts the run, drains the native operation and its releases, and then propagates **native cancellation**, not an `Exit` value. Cancelling another task that merely awaits the returned future doesn't stop the owner. An active interrupt bypasses in-program recovery and capture while releases still run; an `Interrupt` reason in a captured or replayed cause is data, not a new interrupt request.
 
 For a synchronous attempt with an explicit handle on suspension, use `runSyncAttempt`. It returns `SyncExit` inline or an `AsyncHandoff` carrying the same live run, not a restart. The caller owns that handoff: await `fiber.awaitExit()` to completion, or call `fiber.interrupt()` and await it from a non-cancelled observer to drain and read the exit. Cancelling only an `awaitExit()` observer does not interrupt the fiber.

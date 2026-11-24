@@ -8,9 +8,11 @@ generated:
   by: model:openai/gpt-6.2-astra
   at: 2026-11-19
 updated:
-  by: model:openai/gpt-6.2-astra
-  at: 2026-11-20
+  by: model:openai/gpt-6.2-astra#xhigh
+  at: 2026-11-23
 sources:
+  - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
+    title: Linked the callable and interpreted run-lifetime architecture
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
     title: Qualified resource lifetimes from real callers, including observing an individual item when batch cancellation wins
   - resource: "opencode://ses_e07eeef43ffe7Pq54HADElYJiS"
@@ -44,6 +46,8 @@ sources:
 # effna
 
 See the [development roadmap](ROADMAP.md) for the supported-core target, cross-language comparison work, and the next downstream adoption milestone.
+
+**How does shutdown work?** The [execution diagrams](doc/architecture/README.md) follow callable Scope and interpreted Program from start through cleanup to what an independent observer can read.
 
 **Compose an interpreted program:** import `Program<A,E,R>` and its combinators from [`rektide:effna/program`](doc/program.md). Build a lazy description, then use `runFutureExit` to see its success or the full failure cause after cleanup. Try `zena run examples/retry.zena`. The default package entry and the existing callable libraries have not switched to `Program`.
 

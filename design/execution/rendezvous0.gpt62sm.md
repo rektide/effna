@@ -5,7 +5,9 @@ description: Local OpenCode provenance and an ownership test for Effna on Zena p
 resource: /design/execution/rendezvous0.gpt62sm.md
 status: proposed
 generated: { by: "model:openai/gpt-6.2-sol#medium", at: 2026-11-23 }
+updated: { by: "model:openai/gpt-6.2-astra#xhigh", at: 2026-11-23 }
 sources:
+  - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Added the later CODEMAX and Openintent findings to the original search record }
   - { resource: "opencode://ses_df532bc5dffe2rB7Z6kOH5zkcr", title: Traced the extracted branch and installed source, ran focused Code Mode and Zena tests, and probed pinned Effect startup }
   - { resource: "file:///home/rektide/ado/logs/2026-11-17/phase2-junction-extract0.glm53max.md", title: Exact junction extraction, preserved parentage and excluded observation work }
   - { resource: "file:///home/rektide/ado/patches.md", title: Junction disposition and independent Code Mode waitUntil feature inventory }
@@ -15,6 +17,8 @@ sources:
 ---
 
 # Borrow the admission boundary, not the rendezvous runtime
+
+**Follow-up to the search:** [What a group owns, and what a join proves](group-boundaries0.gpt62s.md#the-review-precedent-owning-a-join-without-owning-its-producers) identifies the CODEMAX variant's **implemented retained review group**: one promise slot per reviewer, with terminal reports transferred manually. It also locates Openintent's design for gating release of a prompt outcome. The negative search result below concerns an *automatic* cross-agent promise bridge; it should not be read as absence of an executable group primitive.
 
 **Keep Zena tasks and Effna's single-driver continuation kernel underneath the
 runtime.** Borrow a reserve-before-start rule and an explicit admission/close/drain

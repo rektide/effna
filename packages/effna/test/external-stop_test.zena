@@ -191,19 +191,45 @@ export let tests = suite('external stop input', () => {
     equal(controller.signal.[stopCount](), 0);
   });
 
+  test('an accepted native offer is not a terminal win over stop', async (): Future<void> => {
+    let controller = new StopController();
+    let gate = new Completer<void>();
+    var continued = false;
+    var accepted = false;
+    let body = fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+      await gate.future;
+      accepted = resume((true, 'offered'));
+      controller.stop(); // Same turn, before the driver consumes the ticket.
+    });
+    let program = flatMap<String, String, String, null>(body, (value: String): Effect<String, String, null> => {
+      continued = true;
+      return sync<String, String, null>((_: null): String => value);
+    });
+    let running = runFutureExit(program, null, 256, controller.signal);
+    gate.complete();
+    equal(interrupted(await running), true);
+    equal(accepted, true); equal(continued, false);
+  });
+
   test('identity removal and reentrant stop do not visit removed subscribers', (): void => {
     let controller = new StopController();
     let signal = controller.signal;
-    var trace = '';
-    let removed = signal.[subscribeStop](() => { trace += 'removed;'; });
-    if (removed == null) { throw new Error('missing registration'); }
-    signal.[subscribeStop](() => { trace += 'first;'; removed.remove(); controller.stop(); });
-    signal.[subscribeStop](() => { trace += 'second;'; });
+    // Whichever of the pair is notified first removes the other. The test
+    // asserts safe mutation during broadcast without specifying traversal order.
+    var visits = 0;
+    var otherVisits = 0;
+    var removeSecond = (): void => {};
+    let first = signal.[subscribeStop](() => { visits += 1; removeSecond(); controller.stop(); });
+    if (first == null) { throw new Error('missing first registration'); }
+    let second = signal.[subscribeStop](() => { visits += 1; first.remove(); controller.stop(); });
+    if (second == null) { throw new Error('missing second registration'); }
+    removeSecond = (): void => { second.remove(); };
+    signal.[subscribeStop](() => { otherVisits += 1; });
     equal(signal.[stopCount](), 3);
     controller.stop();
-    equal(trace, 'second;first;');
+    equal(visits, 1); equal(otherVisits, 1);
     equal(signal.[stopCount](), 0);
-    removed.remove(); controller.stop();
-    equal(trace, 'second;first;');
+    first.remove(); second.remove(); controller.stop();
+    equal(visits, 1); equal(otherVisits, 1);
   });
 });

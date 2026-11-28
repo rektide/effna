@@ -5,8 +5,9 @@ description: Release outcomes, architectural decisions, adoption criteria and st
 resource: /ROADMAP.md
 status: proposed
 generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-23 }
+updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
 sources:
+  - { resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44", title: Qualified the one-file caller without changing the batch path }
   - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Anchored the lifetime briefs in pinned Effect and distinguished late scope registration from application admission }
   - { resource: "opencode://ses_e00331a18ffe0ztjjlNnk2RsW2", title: Mapped Effna's fronts to native epics and tickets and reconciled their acceptance slices with current evidence }
   - { resource: /design/port/fronts0.gpt62s.md, title: Independent directions, practical entry tickets and what each would buy }
@@ -101,7 +102,7 @@ The epics identify owners; the fronts describe what changes for a consumer. Thes
 
 ### Proposed briefs for the interpreted lifetime front
 
-**Current handoff:** external runner cancellation and the [interpreted resource bracket](design/execution/scope-bracket0.gpt62a.md) are verified. The next step is to [qualify one NDJSON file check](HANDOFF.md#next-qualify-one-ndjson-file-check) using the public bracket.
+**Current handoff:** external runner cancellation, the [interpreted resource bracket](design/execution/scope-bracket0.gpt62a.md), and its [first NDJSON file check](HANDOFF.md#completed-one-ndjson-file-check) are verified.
 
 This is a sequence within one front, not a priority order across Effna. These briefs are acceptance slices across waves, conditional on accepting the [scoped kernel direction](design/execution/kernel-decision0.gpt62s.md). Keep one writer on kernel and outcome code; independent framing comparison or downstream qualification can proceed without editing either.
 

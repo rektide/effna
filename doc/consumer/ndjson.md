@@ -5,8 +5,10 @@ description: A separate package uses Effna to validate NDJSON incrementally and 
 resource: /doc/consumer/ndjson.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-21 }
+updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
 sources:
+  - resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44"
+    title: Qualified the public Program bracket on one descriptor with a live caller and a post-close defect
   - resource: "opencode://ses_e048ffa3fffeJVeYyWmS4kW68N"
     title: Compared bounded traversal and incremental line checking against pinned Effect, including real descriptor shutdown
   - resource: "opencode://ses_e04ef9b56ffeT48CT5h0Xdd4z7"
@@ -169,6 +171,41 @@ parks two reads with actual descriptors, then lets each read real fixture bytes
 in its cancellation cleanup. Both descriptors close once before native
 interruption is reported, and the tail path is never opened.
 
+## One-file Program with a real descriptor
+
+[`checkOneFile`](../../integration/ndjson/check.zena) uses `acquireUseRelease`
+from `rektide:effna/program`. It lifts native open/read/close at the leaves,
+reuses the same scanner and typed diagnostics, and starts the read inside the
+use Program, not its factory. From `integration/ndjson/`, run:
+
+```sh
+zena run --no-cache --dir . one-file.zena fixtures/passes.ndjson
+```
+
+The [staged check](../../integration/package/README.md#qualify-the-one-file-ndjson-caller)
+compiles the CLI and stop probe in a fresh app against the unpacked source
+archive, on Zena 0.0.2-preview.1. Success reports `OK (2 records)` (exit 0);
+the invalid fixture reports the original path and line-2 rejection (exit 1).
+In both controls `strace` requires a real read and exactly one successful close
+of that same descriptor before the report.
+
+The [stop probe](../../integration/ndjson/one-file-probe.zena) leaves the owner
+alive and stops with `StopController` while the pull is parked. Cancellation
+cleanup remains gated before its first native pull; the result stays pending
+and release has not started. Opening that gate lets the pull read the exact
+fixture bytes. The Linux trace requires the final-read marker, actual
+`pread64`, one actual `close` of the same descriptor, then the release marker
+and caller observation. A second gate holds release after the close; the
+result is still pending there. Clean release gives `Interrupt`; throwing
+after the close gives ordered `Interrupt, Die(close)` with the identical
+`Error` in the `Exit` and no separate fault sink.
+
+The [Effect reference](../../integration/package/effect-reference.ts) uses
+4.1.4 at `82904fe2` and gates the same bracket cut without filesystem I/O.
+This does not interrupt a blocked OS syscall or simulate a failing `close`.
+The batch CLI still uses the callable path; its native cancellation and sink
+below are separate evidence.
+
 ## Cancellation during a composed read
 
 The [sequencing probe](../../integration/ndjson/sequence-probe.zena) uses the
@@ -195,7 +232,7 @@ that really suspends and returns successfully. The probe does not cover
 detached work or wrappers that publish their own outcome before their work
 settles.
 
-## Cause: retain both facts, but make them easier to observe together
+## Callable scope: body result and release faults
 
 [The fault probe](../../integration/ndjson/faults-probe.zena) closes the real
 descriptor and then injects a release defect; it does not simulate a failed
@@ -235,11 +272,9 @@ which release finished first. There is no path or worker ID in those exits
 to associate the array entries with inputs. Retaining `(path, worker, faults)`
 together is sufficient if the program needs a per-file supervisor report.
 
-Keep `Future<Result<A,E>>` for the normal path for now. If the dispatch and file
-consumers both need a uniform supervisor report, test an observation boundary
-that joins a worker's terminal result with its cleanup faults without replacing
-native cancellation or erasing the typed body failure. This evidence does not
-require a general Cause algebra or another cleanup combinator.
+The batch still uses `Future<Result<A,E>>`. The [one-file Program](#one-file-program-with-a-real-descriptor)
+keeps both reasons together for a live caller without changing native owner
+cancellation or the batch's reporting boundary.
 
 ## Context: the scope helps; the remaining wiring is local
 

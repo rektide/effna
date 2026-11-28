@@ -5,7 +5,9 @@ description: A single-resource operation for the interpreted runner, with pinned
 resource: /design/execution/scope-bracket0.gpt62a.md
 status: implemented
 generated: { by: "model:openai/gpt-6.2-astra#high", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
 sources:
+  - { resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44", title: Implemented and qualified the single-file checker against the staged package }
   - { resource: "opencode://ses_dde9ce34affeSRMhAPF0x9FgZc", title: Traced the clean pin and ported and verified the bracket on the public Program surface }
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4504-L4516", title: Normative lexical bracket }
   - { resource: /design/execution/witness/bracket-reference.ts, title: Reproducible Effect-only exit and event assertions }
@@ -28,7 +30,7 @@ acquireUseRelease<H, A, E, R>(acquire: Program<H, E, R>,
 
 The kernel implements this against internal `Effect`; [program.zena](../../packages/effna/src/program.zena) re-exports it alongside `onExit`. The [Effect signature][public] unions three error and three requirement types; its release observes only the **use** exit. Zena adaptation: callers choose one error type at the boundary. Inject distinct typed failures with `mapError` on the respective Programs (a reference union, or a tagged wrapper when primitive/reference types cannot form a union). Release thus sees the use error *after* injection. Keep `Die` and `Interrupt` as reasons. Use one explicit `R` for all leaves, projecting fields inside leaf factories when different services are needed. See the [public file-check example](../../doc/program.md#close-one-handle-before-returning).
 
-For the [single-file checker](../../integration/ndjson/check.zena), choose `<Input, i32, Problem, String>`: lift `openInput` with `fromFutureResult`, widen `InputProblem` to `Problem` with `mapError`; wrap `checkInput(h, read)` as the use leaf; in the release leaf await `closeInput(h, path)` then return `(true, null)`. Keep native work inside the leaf factory, not in the use constructor. On cancellation the last owned read/drain must precede one close, which precedes observation. This is a prospective caller, not a port of the CLI.
+The [single-file checker](../../integration/ndjson/check.zena) chooses `<Input, i32, Problem, String>`: lift `openInput` with `fromFutureResult`, widen `InputProblem` to `Problem` with `mapError`; wrap `checkInput(h, read)` as the use leaf; in the release leaf await `closeInput(h, path)` then return `(true, null)`. Keep native work inside the leaf factory, not in the use constructor. The [staged consumer evidence](../../doc/consumer/ndjson.md#one-file-program-with-a-real-descriptor) traces last read, one close, then observation. This is not a port of the batch CLI.
 
 ## What the pin actually does
 

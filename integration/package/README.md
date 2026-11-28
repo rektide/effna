@@ -5,7 +5,10 @@ description: Assemble the preview publisher's source archive without publishing 
 resource: /integration/package/README.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-21 }
+updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
 sources:
+  - resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44"
+    title: Compiled and traced the one-file Program consumer against the staged source archive
   - resource: "opencode://ses_e048991adffeoBE6u0CNqQdBqa"
     title: Ran the archive-based quickstart and verified the missing private import diagnostic
   - resource: "https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/cli/zena/pkg/publish.zena"
@@ -84,3 +87,17 @@ the same release gate. No wall-clock sleeps establish the ordering.
 `MATCH` means the trace matched on both sides and each native outcome matched
 its own assertion. Zena's native interruption has no interruptor ID. The check
 does not claim parity for cleanup defects or unexercised exports.
+
+## Qualify the one-file NDJSON caller
+
+On Linux with `strace` and `timeout`, add `--ndjson` (as CI does):
+
+```sh
+ZENA=conformance/.deps/zena/zena node integration/package/check.ts --ndjson
+```
+
+A separate `ndjson/app` depends directly on `archive/package`, with its own
+home and cache. The check builds with `--no-cache` and traces the binaries.
+Inspect `ndjson/{success,invalid,stop,stop-fault}.{log,strace}` in the printed
+scratch directory. The [consumer account](../../doc/consumer/ndjson.md#one-file-program-with-a-real-descriptor)
+separates the descriptor evidence from the modeled bracket cut in `effect.log`.

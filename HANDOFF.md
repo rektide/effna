@@ -1,11 +1,13 @@
 ---
 type: Handoff
-title: Program resource bracket and the next file caller
-description: Verified runner and bracket behavior, the documents to use, and how to qualify one real file check.
+title: Verified Program resource bracket and one-file caller
+description: Verified runner and bracket behavior, plus a staged single-file NDJSON check with a real descriptor.
 resource: /HANDOFF.md
 status: ready
 generated: { by: "model:openai/gpt-6.2-astra#xhigh", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
 sources:
+  - { resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44", title: Qualified the public bracket with a real NDJSON descriptor from the staged source archive }
   - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Closed the runner comparison, reviewed the completed bracket, and handed off the one-file consumer }
   - { resource: /design/execution/scope-bracket0.gpt62a.md, title: Implemented lexical bracket and pinned acquisition, use and release traces }
   - { resource: /doc/program.md, title: Public runner, stop and start-hook policies }
@@ -14,7 +16,7 @@ sources:
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4504-L4516", title: The lexical acquireUseRelease operation at the port pin }
 ---
 
-# Resource bracket verified; next, check one file
+# Resource bracket and one-file caller verified
 
 `effna-fiber-run-external-cancellation` is **closed**. `rektide:effna/program` ships external stop, the post-start fiber handle, and the pinned Effect default for a throwing start hook. Interrupt-and-drain on hook error is an explicit Effna option, set per application or per run. The callable package entry remains the default.
 
@@ -35,6 +37,6 @@ node design/execution/witness/bracket-reference.ts
 
 [Program.acquireUseRelease](doc/program.md#close-one-handle-before-returning) owns each successfully acquired handle through exactly one release. If stop arrives during a successful acquisition, Effect still calls `use(handle)` to construct the use program. For an interruptible caller, it skips evaluation of that returned program and releases the handle with `Interrupt`. Put the actual read inside the Program's native leaf. See the [design and executable evidence](design/execution/scope-bracket0.gpt62a.md#acceptance-and-evidence) for inherited masks, factory throws, and release faults.
 
-## Next: qualify one NDJSON file check
+## Completed: one NDJSON file check
 
-Use the public bracket in one [NDJSON file check](integration/ndjson/check.zena) with native open/read/close at the leaves. Run the candidate from a [staged package](integration/package/README.md), retain existing line diagnostics, and use the [descriptor trace](doc/consumer/ndjson.md) to verify the order: last read, one close, then caller observation. Stop a parked read and inject a defect after closing the descriptor; a live observer should get `Interrupt, Die(close)` without a cleanup-fault sink.
+[`checkOneFile`](integration/ndjson/check.zena) uses the public bracket with native open/read/close and the existing scanner. On Zena 0.0.2-preview.1 the [staged consumer](doc/consumer/ndjson.md#one-file-program-with-a-real-descriptor) keeps the original path and line diagnostics. Its gated stop trace shows the last read, one close of the same descriptor, then the live caller's `Interrupt` or ordered `Interrupt, Die(close)` with the original `Error` in the exit and no sink. The [staging command](integration/package/README.md#qualify-the-one-file-ndjson-caller) runs this in CI against the archive and uses pinned Effect for bracket semantics, not host I/O. The callable bounded batch remains unchanged; this does not qualify structured lifetimes for multiple fibers.

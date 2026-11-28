@@ -177,6 +177,21 @@ async function completionFirst(): Future<void> {
   report('stop-completion-first', result, trace);
 }
 
+async function sameTurn(): Future<void> {
+  let trace = new JsonArray();
+  let stop = new StopController();
+  let source = new Completer<Result<String, String>>();
+  let p = fromFutureResult<String, String, null>((_: null): Future<Result<String, String>> => {
+    trace.push('registered'); return source.future;
+  });
+  let running = runFutureExit<String, String, null>(p, null, 256, stop.signal);
+  source.complete((true, 'ready'));
+  stop.stop(); // No await or queue drain between producer success and stop.
+  let result = await running;
+  traceExit(trace, 'exit', result);
+  report('IC-SAME-TURN', result, trace);
+}
+
 async function parkedStartHook(trace: JsonArray, cut: String): Future<void> {
   let stop = new StopController();
   if (cut == 'pre') { stop.stop(); }
@@ -242,6 +257,7 @@ export async function runProgramProbe(): Future<void> {
   await stopWhileParked(true);
   await stopWhileParked(false);
   await completionFirst();
+  await sameTurn();
   await startHook();
   let trace = new JsonArray();
   await throwingStartHook(trace, false);

@@ -180,6 +180,20 @@ export async function runProgramReference(source: URL) {
   traceExit(trace, 'second-peer', await secondPeer);
   report('stop-completion-first', result, trace);
 
+  // Same adapter boundary as fromFutureResult: hand back the actual Promise.
+  const turn: string[] = [];
+  const host = Promise.withResolvers<string>();
+  const controller = new AbortController();
+  const wait = Effect.runPromiseExit(Effect.promise(() => {
+    turn.push('registered'); return host.promise;
+  }), { signal: controller.signal });
+  host.resolve('ready');
+  controller.abort();
+  const interrupted: Answer = await wait;
+  traceExit(turn, 'exit', interrupted);
+  assert.deepEqual(turn, ['registered', 'exit:Failure', 'exit:Interrupt']);
+  report('IC-SAME-TURN', interrupted, turn);
+
   const hooks: string[] = [];
   const preAborted = AbortSignal.abort();
   let signalReads = 0;

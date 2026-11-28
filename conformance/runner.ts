@@ -43,7 +43,7 @@ const cases = [
   ...incrementalLinesMatchedCases,
   'program-cause-replay', 'program-catch-if', 'program-finalizer-defect',
   'stop-pre-inline', 'stop-pre-parked', 'stop-live-parked', 'stop-completion-first',
-  'IC-START-HOOK', 'IC-START-HOOK-THROW',
+  'IC-START-HOOK', 'IC-START-HOOK-THROW', 'IC-SAME-TURN',
 ];
 
 async function run(file: string, args: string[], cwd = here) {

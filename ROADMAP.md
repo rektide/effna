@@ -7,8 +7,10 @@ status: proposed
 generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
 updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-23 }
 sources:
+  - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Anchored the lifetime briefs in pinned Effect and distinguished late scope registration from application admission }
   - { resource: "opencode://ses_e00331a18ffe0ztjjlNnk2RsW2", title: Mapped Effna's fronts to native epics and tickets and reconciled their acceptance slices with current evidence }
   - { resource: /design/port/fronts0.gpt62s.md, title: Independent directions, practical entry tickets and what each would buy }
+  - { resource: /design/execution/effect-interruption-contract0.gpt62s.md, title: Pinned upstream requirements for interruption, late registration and parent supervision }
   - { resource: /design/execution/kernel-decision0.gpt62s.md, title: Scoped kernel recommendation and the evidence required before a default switch }
   - { resource: /design/port/atlas/dependencies/scheduled.md, title: Original atlas and Core refinements in one mechanically checked schedule }
   - { resource: "opencode://ses_e049c1fa3ffeLeSPXhXzVjKD6E", title: Reproduced premature disconnect against upstream Effect and verified the mapError fix in paired conformance }
@@ -29,7 +31,7 @@ sources:
 
 The dispatch application established that these pieces compose in one domain. It remains a regression fixture. The next adoption milestone is a second, independently useful application with a real host resource. Another dispatch example cannot establish that milestone.
 
-The [Effect atlas](design/port/atlas/README.md) maps the full port; this roadmap selects the next work from it. The callable API remains the default. [`Program`](doc/program.md) already ships opt-in; the [kernel review](design/execution/kernel-decision0.gpt62s.md) recommends building the next lifetime slice there without switching either default import.
+The [Effect atlas](design/port/atlas/README.md) maps the full port; this roadmap selects the next work from it. For interruption, ownership and finalization, use the [pinned Effect behavior spec](design/execution/effect-interruption-contract0.gpt62s.md) to decide what counts as parity. The callable API remains the default. [`Program`](doc/program.md) already ships opt-in; the [kernel review](design/execution/kernel-decision0.gpt62s.md) recommends building the next lifetime slice there without switching either default import.
 
 ## Release outcomes
 
@@ -108,6 +110,8 @@ This is a sequence within one front, not a priority order across Effna. These br
 | 3. Package one resource-owning caller | [`effna-scope-drain`](design/port/atlas/dependencies/internals.md#effna-scope-drain), [`effna-scope-acquire`](design/port/atlas/dependencies/internals.md#effna-scope-acquire), [`effna-scope-on-exit`](design/port/atlas/dependencies/internals.md#effna-scope-on-exit); `effna-scope-cleanup-interrupt-observer` | Use the existing unwinder for a sequential scope. Gate acquisition/registration and close; preserve registration services and exactly-once release. Reuse brief 1's ordered combine and election. From a staged archive, preserve line diagnostics and trace last read, one close, then observation of `Interrupt, Die(close)` with no sink. Pair the cleanup cuts with Effect, including interruption after typed failure while release is parked. |
 
 With the scope drain and observation cuts qualified, [`effna-fiber-supervise`](design/port/atlas/dependencies/internals.md#effna-fiber-supervise) and `effna-fiber-supervise-parent-lifetime` can prove the multi-fiber case: attach a child before its first user step, and hold parent publication until the child's release finishes. That proof is needed before claiming structured parent/child lifetimes, not before the one-file caller.
+
+Keep managed application admission distinct from upstream Scope behavior. At the Effect pin, a finalizer registered after scope close starts runs immediately in the registering computation with the saved close exit. The first closer does not wait for that late registration. Use `IC-SCOPE-LATE` in the [fixed examples](design/execution/effect-interruption-contract0.gpt62s.md#fixed-examples-and-status) when comparing `Scope`; use the separate application contract for refusing submissions.
 
 **Qualification is not a cutover.** Keep the current callable quickstart, bounded checker, and dispatch and Zebra checks running while qualifying the candidate. Before changing a default import, require a separate review: the packaged candidate runs the public composition, retry and scope comparisons (and a deliberate mismatch fails), exported dependents build and retain their behavior, and the behavior support table names the remaining adaptations. Decide the migration from real callers rather than keeping two public runtime APIs indefinitely by default.
 

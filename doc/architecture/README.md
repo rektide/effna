@@ -109,3 +109,5 @@ For the work between the request and the exit, follow the [native park and real 
 | The public import | [Paired suite](../../conformance/README.md#what-is-compared): `stop-pre-inline`, `stop-pre-parked`, `stop-live-parked`, `stop-completion-first` use the package against pinned Effect. In the last case, one run succeeds before stop and two still-parked peers receive `Interrupt`. |
 
 The [joined design review](../../design/execution/reviews/README.md) records which behaviors to generalize and what would justify a new interface. The [completion-group study](../../design/execution/group-boundaries0.gpt62s.md) compares CODEMAX's retained results with scope-owned obligations. A signal does not keep a list of results or decide when downstream work can proceed.
+
+For the port target, read [Effect's interruption contract at the pin](../../design/execution/effect-interruption-contract0.gpt62s.md). In particular, distinguish Effect waiting for a registered finalizer from a foreign operation merely receiving an abort signal. The diagrams above describe Effna's current implementations.

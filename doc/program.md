@@ -5,8 +5,10 @@ description: Compose lazy typed programs, own their runs, and observe complete f
 resource: /doc/program.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-23 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
 sources:
+  - resource: "opencode://ses_ddecdebc9ffeNo3QZnoQ3mREzX"
+    title: Implemented the typed post-slice hook and tested signal order and ownership on a throwing callback
   - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
     title: Compared external stop with pinned Effect and corrected the runner versus adapter drain boundary after design review
   - resource: "opencode://ses_e07eeef43ffe7Pq54HADElYJiS"
@@ -80,3 +82,30 @@ Like [Effect's external abort signal](https://github.com/Effect-TS/effect/blob/8
 **Live means the driver has not committed its terminal outcome.** An accepted native result may still be waiting for the operation to settle and the driver to consume it. Stopping in that window can interrupt the run. For the upstream comparison, [the same-turn witness](../design/execution/witness/host-interrupt-reference.ts) distinguishes an immediate `Effect.callback` resume from resolving a native Promise wrapped by `Effect.promise`. One run takes one signal. A pre-stopped signal does not refuse admission before work starts.
 
 An already-cancelled native owner starts no work. If native cancellation arrives during external-stop cleanup, the actual runner future still drains and exits by native cancellation. The [paired runner checks](../conformance/README.md#what-is-compared) exercise external stop with a live owner.
+
+### Keep a handle to one check
+
+Pass a synchronous `onFiberStart` as the optional fifth argument when the host needs to address a single run. For example, give each file check its own stop button even if several checks share the same signal:
+
+```zena
+import {Exit, Fiber, Program, StopSignal, runFutureExit} from 'rektide:effna/program';
+
+final class CheckButton {
+  var handle: Fiber<i32, String>? = null;
+
+  start(p: Program<i32, String, null>, signal: StopSignal?): Future<Exit<i32, String>> {
+    return runFutureExit(p, null, 256, signal, (fiber: Fiber<i32, String>): void => {
+      this.handle = fiber;
+    });
+  }
+
+  stop(): void {
+    let fiber = this.handle;
+    if (fiber != null) { fiber.interrupt(); }
+  }
+}
+```
+
+Use a fresh button per run. A check that finishes in its first slice installs no listener and leaves `handle` null. If the first slice parks or exhausts its budget, the runner calls the hook **once**, after attaching the live signal or delivering an already-requested stop. The hook receives the same fiber the runner is awaiting; it can be unwinding already. Pass `null` for the signal to use just the hook. Keeping the handle lets you observe its `awaitExit()` or request interruption later; the runner still owns the drain.
+
+If the hook throws, the live owner's future fails with that same host error **after** the runner interrupts and drains the fiber. A retained handle still reports the Program's own exit; the hook error is never a `Die` reason. If native owner cancellation arrives during the drain, the runner drains under a shield and settles natively cancelled. This ownership rule differs from [the pinned JS runner](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5778-L5803): a throwing hook escapes `runForkWith` synchronously and does not interrupt the fiber.

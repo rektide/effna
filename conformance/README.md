@@ -7,8 +7,10 @@ status: exploratory
 generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-20
-updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-23 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
 sources:
+  - resource: "opencode://ses_ddecdebc9ffeNo3QZnoQ3mREzX"
+    title: Compared the start hook at both pins and reversed signal and hook order as a negative control
   - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
     title: Compared pre-stopped, interrupted and completed public runs with Effect's AbortSignal runner
   - resource: "opencode://ses_e048991dfffeXdTQ55eQ1ruNkG"
@@ -104,6 +106,9 @@ node conformance/run.ts
 | `program-finalizer-defect` | The finalizer sees `Fail(body-failed)` and throws while constructing cleanup. The finalized cause is `Die(body-failed)` then `Die(finalizer-threw)`, with both original payloads. Neither typed predicate nor handler runs. | Both probes inspect finalization before typed recovery, which could otherwise hide where retagging occurred. Effna runs recovery on the replayed exit; it does not rerun the body or finalizer. |
 | `stop-pre-inline`, `stop-pre-parked` | A pre-stopped signal lets the first slice finish. Inline success wins; a parked body starts, is interrupted, and returns `Failure(Interrupt)` only after gated release. | Effect passes `AbortSignal` to `runPromiseExit`; Effna passes `StopController.signal` to `runFutureExit` in a live owning task. |
 | `stop-live-parked`, `stop-completion-first` | An interrupted run stays pending through release. Of three runs sharing one signal, one finishes normally before stop; both still-parked peers receive `Interrupt`. | The observer compares reason tags and event order. The Effna unit suite separately exercises listener removal at fiber completion and native owner cancellation. |
+| `IC-START-HOOK` | Pre-stopped inline success skips the hook. A parked run calls it once: either finish before a late stop, stop inside the hook, or enter the hook with pre-stop already delivered. In each parked run a gate holds publication; the retained handle and runner agree on the final exit. | The hook samples the parked operation's own `AbortSignal` / native `CancelScope`. On Effect the probe also counts signal accesses on inline exit, inspects listener installation/removal and checks handle identity against `runFork`'s return. On Effna the public probe observes the same run via `awaitExit()`; [unit tests](../packages/effna/test/external-stop_test.zena) check exact handle identity, registration count, and interruption via the retained handle alone. |
+
+In the stop-inside-hook case the operation must already have received the request **before the hook returns**. In the pre-stop case the operation must already show the request **on hook entry**. Merely seeing the controller's stopped flag, or later observing `Interrupt`, establishes neither ordering. The gate keeps the fiber pending without requiring both runtimes to enter release on the same stack. For hook usage and the host-error policy see [Keep a handle to one check](../doc/program.md#keep-a-handle-to-one-check).
 
 See the Effna [retry guide](../doc/retry.md) and [scope guide](../doc/scope.md)
 for the timing and cancellation contracts outside these comparisons.
@@ -175,7 +180,7 @@ node conformance/run.ts --negative-control
 
 The negative control runs both sides but gives Effect one recurrence instead of
 two. It must report `MISMATCH retry-exhaustion` with both values and traces and
-exit `1`. The other five ordinary cases still report `MATCH`, and all eight
+exit `1`. The other ordinary cases still report `MATCH`, and all
 adapted cases still report `ADAPTED`. A normal run exits `0` only when every
 case passes. A missing or wrong dependency, incomplete probe, or invalid
 observation exits `2` and reports which side did not complete. A failed

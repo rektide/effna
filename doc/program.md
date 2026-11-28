@@ -10,7 +10,7 @@ sources:
   - resource: "opencode://ses_ddecdebc9ffeNo3QZnoQ3mREzX"
     title: Verified post-slice signal order and the synchronous hook-throw boundary against pinned Effect
   - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
-    title: Compared external stop with pinned Effect and corrected the runner versus adapter drain boundary after design review
+    title: Compared external stop with pinned Effect and added global and per-run policies for start hook errors
   - resource: "opencode://ses_e07eeef43ffe7Pq54HADElYJiS"
     title: Exposed the final Program facade and verified it through the public retry example and tests
   - resource: /design/execution/program-core0.gpt62a.md
@@ -108,4 +108,21 @@ final class CheckButton {
 
 Use a fresh button per run. A check that finishes in its first slice installs no listener and leaves `handle` null. If the first slice parks or exhausts its budget, the runner calls the hook **once**, after attaching the live signal or delivering an already-requested stop. The hook receives the running fiber; it can be unwinding already. Pass `null` for the signal to use just the hook. If the hook returns normally, the returned future owns the drain even if you keep the handle to observe or interrupt the same run later.
 
-**If the hook throws, catch the error around the call to `runFutureExit` itself.** Just like [Effect's `runPromiseExit`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5859-L5873), it propagates that same host error synchronously and returns no future. The throw neither interrupts the fiber nor becomes a Program `Die`. If the hook may throw and the caller needs to drain the work, save the handle before the fallible step. The caller can then await `handle.awaitExit()` for normal completion, or explicitly stop the run and await its exit. A live signal stays attached until stop or terminal completion.
+### Choose what happens if the start hook throws
+
+**`HookErrorPolicy.Propagate` is the built-in default**, matching [Effect's `runPromiseExit`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5859-L5873). Catch the original host error around the call itself: no future is returned and the fiber stays live. Save the handle before fallible hook code if you need to observe or interrupt that run later.
+
+With **`HookErrorPolicy.InterruptAndDrain`**, the same call returns a future. The runner requests interruption and the future fails with the original hook error after cleanup finishes. The saved fiber still reports its own Program exit. If the native owner is cancelled during cleanup, the runner drains and propagates native cancellation as usual.
+
+```zena
+import {HookErrorPolicy, runFutureExit, setDefaultHookErrorPolicy} from 'rektide:effna/program';
+
+// At application startup, choose the default for this instance of the package.
+setDefaultHookErrorPolicy(HookErrorPolicy.InterruptAndDrain);
+
+// Use the configured default, or override it for a particular run.
+let a = runFutureExit(p, env, 256, signal, onStart);
+let b = runFutureExit(p, env, 256, signal, onStart, HookErrorPolicy.Propagate);
+```
+
+The sixth argument takes precedence. Omitting it captures the current default at call entry; even a change made inside the hook affects only later calls. `setDefaultHookErrorPolicy` returns the previous value for restoration. Prefer the per-run setting for concurrent callers that want different behavior.

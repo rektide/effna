@@ -6,7 +6,7 @@ resource: /design/execution/effect-interruption-contract0.gpt62s.md
 status: draft
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
 sources:
-  - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Reviewed the completed runner hook against the original finish condition }
+  - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Reviewed the completed runner hook and distinguished default throw parity from the optional interrupt-and-drain policy }
   - { resource: "opencode://ses_ddecdebc9ffeNo3QZnoQ3mREzX", title: Implemented the public fiber-start hook and witnessed the signal-before-hook ordering on both runtimes }
   - { resource: "opencode://ses_ddefef256ffe34XU7P52V7XjhA", title: Audited the clean Effect pin, reproduced the scope and supervision cuts, and checked the shipped Effna evidence }
   - { resource: "https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect", title: Normative Effect 4.1.4 source and tests }
@@ -85,7 +85,9 @@ Reuse the kernel's existing handoff and exit publication rather than add an even
 
 ## Next step and finish condition
 
-**Finish condition met — `effna-fiber-run-external-cancellation`.** The implementation (`c09dca1b`) and paired `IC-START-HOOK` witness (`68a006e7`) establish no hook/no registration on immediate exit, one hook with the same pending handle after live-signal attachment, and hook delivery *after* the pre-abort request on the suspended path. The hook samples the parked operation's cancellation state, so reversing hook and signal handling fails even with identical eventual exits. The four `stop-*` traces and unlink/owner tests still pass. A throwing host hook is a documented adaptation: Effna interrupts and drains the owned fiber before the live owner's future fails with the original host error; upstream lets the hook throw synchronously. [Differential suite][conformance] · [Public usage](../../doc/program.md#keep-a-handle-to-one-check).
+**Finish condition met — `effna-fiber-run-external-cancellation`.** The implementation (`c09dca1b`) and paired `IC-START-HOOK` witness (`68a006e7`) establish no hook/no registration on immediate exit, one hook with the same pending handle after live-signal attachment, and hook delivery *after* the pre-abort request on the suspended path. The hook samples the parked operation's cancellation state, so reversing hook and signal handling fails even with identical eventual exits. The four `stop-*` traces and unlink/owner tests still pass.
+
+**`IC-START-HOOK-THROW` is matched by default.** With `HookErrorPolicy.Propagate`, the original hook error escapes synchronously with no returned future and the fiber stays live (`182aac0d`, paired witness `2d598122`). `InterruptAndDrain` is an explicit Effna extension: an application can select it globally or per run to report the same error through the returned future after teardown. [Policy and precedence](../../doc/program.md#choose-what-happens-if-the-start-hook-throws) · [Policy tests](../../packages/effna/test/hook-error-policy_test.zena) · [Differential suite][conformance].
 
 [fiber-core]: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L594-L724
 [mask]: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4673-L4741

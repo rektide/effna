@@ -10,7 +10,7 @@ sources:
   - resource: "urn:antigravity:session:d9e7df4f-afec-4588-b802-6a117cc7d387"
     title: November 28 Antigravity review — scope in txcript message 1, findings and recommendations in message 62
   - resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9"
-    title: Retrieved the complete final answer with txcript and explained the callable API using the NDJSON consumer
+    title: Retrieved the complete final answer with txcript and contrasted the two Zena file checkers with upstream Effect usage
   - resource: /design/execution/layout0.gpt62a.md
     title: Existing Effna-to-Effect module crosswalk and proposed package switch
   - resource: /doc/scope.md
@@ -30,6 +30,33 @@ In the default `rektide:effna/effect` module, an effect **is a function**. Its [
 In `rektide:effna/program`, an effect **is a description that a runner executes**. You pass it to `runFutureExit(check, env)` instead of invoking it. The runner knows which cleanup is still owed and records what happened to the run. In the [one-file check](../../../doc/consumer/ndjson.md#one-file-program-with-a-real-descriptor), a live caller asks the program to stop. It gets one `Failure` *after close*, with two ordered reasons: `Interrupt` and `Die(closeError)`. No second place to check. Both APIs are lazy and both can use native futures for I/O. The distinction is who owns the run and reports its outcome.
 
 **Why retire or isolate the callable API?** The two representations don’t compose directly, and they give different meanings to public names like `Effect` and `Exit`. The review argues that the names should have the upstream meanings while the package is still small. *Retire* means port its callers and remove the old representation. *Isolate* means keep working callable code available through an explicit legacy import while the main modules use the interpreter. There’s a practical reason for that option: the bounded NDJSON checker still uses callable effects; the interpreted proof covers one file. Replacing the default and deleting that working coverage are separate decisions.
+
+## One application in upstream Effect and both Effna APIs
+
+**`Program` occupies exactly the place that upstream calls `Effect`.** The [public module](../../../packages/effna/src/program.zena) literally exports `Effect as Program` from the interpreter. It doesn't import the callable `Effect`. Think of “program” as an ordinary noun upstream: a one-step read is an Effect; a whole application built from reads is also an Effect. There is no point where you promote an `Effect` into a higher-level `Program` in order to run it.
+
+Take the job “open a file, count valid records, close the file.” Here are the call sites, with the I/O helpers abbreviated. In the TypeScript sketch `path` is an ordinary argument; both current Zena checkers instead use the path as their explicit environment.
+
+```ts
+// Upstream Effect 4: open, count and close each return an Effect.
+const check = (path: string) => Effect.acquireUseRelease(
+  open(path), file => count(file), (file, useExit) => close(file, useExit)
+)
+const one = check(path)                       // builds the description; no open yet
+const exit = await Effect.runPromiseExit(one) // starts it and waits through close
+```
+
+| In the Zena application | Callable `effect` (default today) | Interpreted `program` (available today) |
+| --- | --- | --- |
+| Build a one-file check | `let one = checkFile(faults);` returns a function. `provideScoped` pairs the native scanner with acquisition and release. | `let one = checkOneFile();` returns a program value. `acquireUseRelease` pairs the same scanner with acquisition and release; `fromFutureResult` brings the native operations into the program. |
+| Start it at the CLI | `let result = await one(path);` Calling the function starts the run. | `let exit = await runFutureExit(one, path);` As with upstream `runPromiseExit`, the runner starts the work. |
+| Follow a successful check with another operation | Callable `flatMap` builds a function. When invoked, it calls the first function with `env`, awaits it, and calls the second on success. | Interpreted `flatMap` builds a `Bind` instruction. The fiber runs the first step and proceeds to the second on success. It retains the rest of the work and any cleanup on the same run. |
+
+The [two file checkers](../../../integration/ndjson/check.zena) live ten lines apart. Both call `checkInput`, so the UTF-8 and line validation logic stays exactly where it was. What changes is the code around it: which type `checkOneFile` returns, who owns the open/use/close sequence, and what the caller awaits. The [upstream bracket comparison](../../../conformance/bracket-reference.ts) shows the corresponding use of `acquireUseRelease` and `runPromiseExit` at the pin.
+
+**Where the split starts costing application authors:** suppose tomorrow's request is “check these files two at a time and report a bad file without skipping later files.” In [upstream Effect](../../../conformance/bounded-files-reference.ts), `Effect.forEach(paths, path => Effect.result(check(path)), { concurrency: 2 })` is itself an Effect. Returning an expected per-file error as a result lets the batch continue; defects and interruption still affect the batch. The CLI runs the batch once. Today's [Zena CLI](../../../integration/ndjson/main.zena) has a working `traverseBounded` that expects *callable* checks. You cannot hand it `checkOneFile()` and compose the two directly. Calling `runFutureExit` per file would start separate runs and give the batch `Exit` values instead of its expected `Result`s; that alone does not make the batch own those fibers or their cleanup.
+
+The [proposed destination](../migration0.gpt62a.md#serial-slices-and-the-first-public-gate) is for a read, a check, and a batch to share one interpreted `Effect` type. Native futures still do the actual file I/O, and a runner still returns a native future to the CLI. Those are useful layers. Maintaining two incompatible answers to “what does `check(path)` return so I can compose it?” is the duplication. The one-file interpreted check works today; the interpreted bounded batch is the illustration of the destination.
 
 ## Full review from Antigravity
 

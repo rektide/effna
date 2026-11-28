@@ -2,8 +2,8 @@ import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {StopController, StopSignal, runFutureExit} from 'rektide:effna/program';
-import {Effect, flatMap, fork, fromNative, onExit, sync} from '../src/internal/kernel.zena';
+import {Fiber, StopController, StopSignal, runFutureExit} from 'rektide:effna/program';
+import {Effect, finishStart, flatMap, fork, fromNative, onExit, sync} from '../src/internal/kernel.zena';
 import {Exit, Failure, Interrupt, Success} from '../src/internal/outcome.zena';
 import {stopCount, subscribeStop} from '../src/internal/stop.zena';
 
@@ -14,7 +14,54 @@ function interrupted(exit: Answer): boolean {
   return exit is Failure<String> && exit.cause.length == 1 && exit.cause.reason(0) is Interrupt;
 }
 
+async function throwingHook(cancelOwner: boolean): Future<void> {
+  let marker = new Error('host hook');
+  let release = new Completer<void>();
+  let stop = new StopController();
+  var trace = '';
+  let body = fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+    trace += 'body;'; await new Completer<void>().future;
+  });
+  let p = onExit(body, (_: Answer): Effect<null, String, null> =>
+    fromNative<null, String, null>(async (_: null, resume: Resume<null>): Future<void> => {
+      trace += 'release;'; await release.future; trace += 'released;'; resume((true, null));
+    }));
+  let owner = new TaskGroup();
+  var saved: Fiber<String, String>? = null;
+  let result = owner.spawn(() => runFutureExit(p, null, 256, stop.signal, (fiber: Fiber<String, String>): void => {
+    saved = fiber; trace += 'hook;'; throw marker;
+  }));
+  drainMicrotasks();
+  equal(trace, 'body;hook;release;');
+  if (cancelOwner) { owner.cancel(); drainMicrotasks(); }
+  equal(result.isCompleted, false);
+  equal(stop.signal.[stopCount](), 1);
+  let fiber = saved;
+  if (fiber == null) { throw new Error('no handle'); }
+  equal(fiber.isDone, false);
+  // Only the owner sees the hook error (or native cancellation); a passive
+  // observer of the actual fiber reads its independent interruption Exit.
+  let observer = new TaskGroup();
+  observer.spawn(async (): Future<void> => {
+    try { await result; trace += 'returned;'; }
+    cancel { trace += 'cancel;'; }
+    catch (error) { equal(error == marker, true); trace += 'error;'; }
+  });
+  release.complete(); await observer.join();
+  equal(interrupted(await fiber.awaitExit()), true);
+  equal(trace, if (cancelOwner) 'body;hook;release;released;cancel;' else 'body;hook;release;released;error;');
+  equal(stop.signal.[stopCount](), 0);
+  try { await owner.join(); } catch (error) { equal(error == marker, true); }
+}
+
 export let tests = suite('external stop input', () => {
+  test('throwing hook interrupts and drains before failing its owner', async (): Future<void> => {
+    await throwingHook(false);
+  });
+
+  test('cancelling the owner of a throwing hook still drains its run', async (): Future<void> => {
+    await throwingHook(true);
+  });
   test('pre-stopped immediate exit wins; budget exhaustion does not run extra steps', async (): Future<void> => {
     let controller = new StopController();
     let signal: StopSignal = controller.signal;
@@ -101,7 +148,15 @@ export let tests = suite('external stop input', () => {
     let finish = new Completer<void>();
     let fiber = fork(fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
       await finish.future; resume((true, 'done'));
-    }), null, 256, controller.signal);
+    }), null, 256);
+    var hooks = 0;
+    fiber.[finishStart](controller.signal, (seen: Fiber<String, String>): void => {
+      hooks += 1;
+      equal(seen == fiber, true);
+      equal(seen.isDone, false);
+      equal(controller.signal.[stopCount](), 1);
+    });
+    equal(hooks, 1);
     equal(controller.signal.[stopCount](), 1);
     finish.complete();
     let exit = await fiber.awaitExit();

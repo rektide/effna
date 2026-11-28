@@ -1,16 +1,27 @@
 import {checkCancellation} from 'zena:async';
-import {Effect, fork} from './kernel.zena';
+import {Effect, Fiber, finishStart, fork} from './kernel.zena';
 import {Exit} from './outcome.zena';
 import {StopSignal} from './stop.zena';
 
 /** Own one run. Kernel exits are values; cancellation of the owner interrupts
  * the fiber and remains native after that same fiber has drained. */
-export async function runFutureExit<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32 = 256, signal: StopSignal? = null): Future<Exit<A, E>> {
+export async function runFutureExit<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32 = 256,
+    signal: StopSignal? = null, onFiberStart: ((fiber: Fiber<A, E>) => void)? = null): Future<Exit<A, E>> {
   // fork can run instructions before returning its handle.
   checkCancellation();
-  let fiber = fork<A, E, R>(p, env, budget, signal);
+  let fiber = fork<A, E, R>(p, env, budget);
   try {
-    return await fiber.awaitExit();
+    var hookError: Error? = null;
+    try { fiber.[finishStart](signal, onFiberStart); }
+    catch (error) {
+      // Host errors don't enter the Program Cause. Keep ownership through
+      // the normal drain, even if this owner is subsequently cancelled.
+      hookError = error;
+      fiber.interrupt();
+    }
+    let exit = await fiber.awaitExit();
+    if (hookError != null) { throw hookError; }
+    return exit;
   } cancel {
     fiber.interrupt();
     // Start a fresh observation under the shield, not a fresh run. The

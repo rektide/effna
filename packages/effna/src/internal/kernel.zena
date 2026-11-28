@@ -7,6 +7,7 @@ import {StopRegistration, StopSignal, subscribeStop} from './stop.zena';
 
 symbol create;
 symbol raw;
+export symbol finishStart;
 
 final class Box<T> {
   value: T;
@@ -334,7 +335,6 @@ final class Run {
   new(this.node, this.env);
 
   attachStop(signal: StopSignal): void {
-    if (this.done != null) { return; }
     this.#stopRegistration = signal.[subscribeStop](() => { this.requestInterrupt(); });
   }
 
@@ -509,6 +509,13 @@ export final class Fiber<A, E> {
   #completion: Future<void>;
   new [create](run: Run, completion: Future<void>) : #run = run, #completion = completion;
 
+  // Called on the starting stack, with the owner already holding this handle.
+  [finishStart](signal: StopSignal?, onFiberStart: ((fiber: Fiber<A, E>) => void)?): void {
+    if (this.#run.done != null) { return; }
+    if (signal != null) { this.#run.attachStop(signal); }
+    if (onFiberStart != null) { onFiberStart(this); }
+  }
+
   interrupt(): void { this.#run.requestInterrupt(); }
   isDone: boolean { get { return this.#completion.isCompleted; } }
 
@@ -536,10 +543,9 @@ export function runSyncAttempt<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32 
   return new AsyncHandoff<A, E>(new Fiber<A, E>.[create](run, completion));
 }
 
-export function fork<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32, signal: StopSignal? = null): Fiber<A, E> {
+export function fork<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32): Fiber<A, E> {
   if (budget < 1) { throw new Error('kernel: budget must be positive'); }
   let run = new Run(p.[raw](), pack<R>(env));
   let completion = startDriver(run, budget, false);
-  if (signal != null) { run.attachStop(signal); }
   return new Fiber<A, E>.[create](run, completion);
 }

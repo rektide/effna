@@ -2,7 +2,7 @@ import {Completer, TaskGroup, checkCancellation, drainMicrotasks} from 'zena:asy
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {Effect, fail, fromNative, onExit, sync} from '../src/internal/kernel.zena';
+import {Effect, Fiber, fail, fromNative, onExit, sync} from '../src/internal/kernel.zena';
 import {Exit, Fail, Failure, Interrupt, Success} from '../src/internal/outcome.zena';
 import {runFutureExit} from '../src/internal/run-future.zena';
 
@@ -39,7 +39,8 @@ export let tests = suite('private owning future runner', () => {
     var starts = 0;
     let p = sync<String, String, null>((_: null): String => { starts += 1; return 'started'; });
     owner.cancel();
-    let result = owner.spawn(() => runFutureExit(p, null));
+    var hooks = 0;
+    let result = owner.spawn(() => runFutureExit(p, null, 1, null, (_: Fiber<String, String>): void => { hooks += 1; }));
 
     let observer = new TaskGroup();
     var cancelled = false;
@@ -51,6 +52,7 @@ export let tests = suite('private owning future runner', () => {
     await owner.join();
     equal(cancelled, true);
     equal(starts, 0);
+    equal(hooks, 0);
   });
 
   test('owner cancellation interrupts the parked run and waits for both teardowns', async (): Future<void> => {

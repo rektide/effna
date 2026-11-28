@@ -1,7 +1,7 @@
 // Opt-in, interpreted programs. The package main still exports callable effects.
 export {Effect as Program, succeed, fail, failCause, die, sync, suspend,
   map, flatMap, flatMapWiden, fold, foldCause, catchIf, mapError,
-  exit, fromExit, onExit, runSyncAttempt, SyncAttempt, SyncExit, AsyncHandoff} from './internal/kernel.zena';
+  exit, fromExit, onExit, runSyncAttempt, SyncAttempt, SyncExit, AsyncHandoff, Fiber} from './internal/kernel.zena';
 export {Exit, Success, Failure, Cause, Reason, Fail, Die, Interrupt,
   causeOf, causeFromReasons, failReason, dieReason, combine, mapFail} from './internal/outcome.zena';
 export {fromFutureResult} from './internal/future-result.zena';

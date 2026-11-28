@@ -1,7 +1,7 @@
 import {JsonArray, JsonObject, stringify} from 'zena:json';
-import {Completer} from 'zena:async';
+import {CancelScope, Completer, currentScope} from 'zena:async';
 import {Result} from 'zena:core';
-import {Die, Exit, Fail, Interrupt, Program as Interpreted, StopController, Success, catchIf, causeOf, combine,
+import {Die, Exit, Fail, Fiber, Interrupt, Program as Interpreted, StopController, Success, catchIf, causeOf, combine,
   dieReason, exit, failCause, failReason, fromExit, fromFutureResult, onExit, runFutureExit, suspend} from 'rektide:effna/program';
 
 type Program = Interpreted<String, String, null>;
@@ -177,6 +177,63 @@ async function completionFirst(): Future<void> {
   report('stop-completion-first', result, trace);
 }
 
+async function parkedStartHook(trace: JsonArray, cut: String): Future<void> {
+  let stop = new StopController();
+  if (cut == 'pre') { stop.stop(); }
+  let gate = new Completer<String>();
+  let closing = new Completer<Answer>();
+  let release = new Completer<void>();
+  var operation: CancelScope? = null;
+  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+    trace.push(`${cut}:start`);
+    operation = currentScope();
+    let value = await gate.future;
+    return (true, value);
+  });
+  let p = onExit(body, (answer: Answer): Interpreted<null, String, null> =>
+    fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+      closing.complete(answer);
+      await release.future; return (true, null);
+    }));
+  var saved: Fiber<String, String>? = null;
+  let running = runFutureExit<String, String, null>(p, null, 256, stop.signal, (fiber: Fiber<String, String>): void => {
+    saved = fiber;
+    let scope = operation;
+    if (scope == null) { throw new Error('hook before operation start'); }
+    // Sample the *operation*, not the external controller. Stopping inside
+    // this call can reach the operation only if its listener is already live.
+    trace.push(`hook:pending=${!fiber.isDone}:requested=${scope.isCancelled}`);
+    if (cut == 'stop') {
+      stop.stop(); stop.stop(); trace.push(`hook:delivered=${scope.isCancelled}`);
+    }
+  });
+  let handle = saved;
+  if (handle == null) { throw new Error('missing start hook'); }
+  gate.complete('finished');
+  traceExit(trace, 'release', await closing.future);
+  trace.push(`release:held=${!handle.isDone && !running.isCompleted}`);
+  release.complete();
+  let result = await running;
+  if (cut == 'complete') { stop.stop(); }
+  traceExit(trace, 'runner', result);
+  traceExit(trace, 'handle', await handle.awaitExit());
+}
+
+async function startHook(): Future<void> {
+  let trace = new JsonArray();
+  let stop = new StopController(); stop.stop();
+  let p = suspend<String, String, null>((_: null): Program => {
+    trace.push('inline:start'); return fromExit<String, String, null>(new Success<String>('inline'));
+  });
+  let onStart = (_: Fiber<String, String>): void => { trace.push('unexpected inline hook'); };
+  let inlineExit = await runFutureExit<String, String, null>(p, null, 256, stop.signal, onStart);
+  traceExit(trace, 'inline', inlineExit);
+  await parkedStartHook(trace, 'complete');
+  await parkedStartHook(trace, 'stop');
+  await parkedStartHook(trace, 'pre');
+  report('IC-START-HOOK', inlineExit, trace);
+}
+
 export async function runProgramProbe(): Future<void> {
   await causeReplay();
   await multiFailCatchIf();
@@ -185,4 +242,5 @@ export async function runProgramProbe(): Future<void> {
   await stopWhileParked(true);
   await stopWhileParked(false);
   await completionFirst();
+  await startHook();
 }

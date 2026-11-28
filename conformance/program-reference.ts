@@ -1,3 +1,6 @@
+import { strict as assert } from 'node:assert';
+import { getEventListeners } from 'node:events';
+
 type Reason =
   | { _tag: 'Fail'; error: unknown }
   | { _tag: 'Die'; defect: unknown }
@@ -174,4 +177,54 @@ export async function runProgramReference(source: URL) {
   traceExit(trace, 'first-peer', await firstPeer);
   traceExit(trace, 'second-peer', await secondPeer);
   report('stop-completion-first', result, trace);
+
+  const hooks: string[] = [];
+  const preAborted = AbortSignal.abort();
+  let signalReads = 0;
+  const inlineExit = await Effect.runPromiseExit(Effect.sync(() => {
+    hooks.push('inline:start'); return 'inline';
+  }), {
+    get signal() { signalReads++; return preAborted; },
+    onFiberStart() { throw new Error('inline start hook'); },
+  });
+  assert.equal(signalReads, 0);
+  traceExit(hooks, 'inline', inlineExit);
+  for (const cut of ['complete', 'stop', 'pre']) {
+    const controller = new AbortController();
+    if (cut === 'pre') controller.abort();
+    const finish = Promise.withResolvers<string>();
+    const closing = Promise.withResolvers<Answer>();
+    const release = Promise.withResolvers<void>();
+    let operation: AbortSignal;
+    const body = Effect.promise((op: AbortSignal) => {
+      hooks.push(`${cut}:start`); operation = op; return finish.promise;
+    });
+    const program = Effect.onExit(body, (answer: Answer) => Effect.promise(() => {
+      closing.resolve(answer); return release.promise;
+    }));
+    type Handle = { pollUnsafe(): Answer | undefined; addObserver(callback: (exit: Answer) => void): unknown };
+    let saved: Handle | undefined;
+    const fiber: Handle = Effect.runFork(program, {
+      signal: controller.signal,
+      onFiberStart(handle: Handle) {
+        saved = handle;
+        assert.equal(getEventListeners(controller.signal, 'abort').length, cut === 'pre' ? 0 : 1);
+        hooks.push(`hook:pending=${!handle.pollUnsafe()}:requested=${operation.aborted}`);
+        if (cut === 'stop') {
+          controller.abort(); controller.abort(); hooks.push(`hook:delivered=${operation.aborted}`);
+        }
+      },
+    });
+    assert.equal(saved, fiber);
+    finish.resolve('finished');
+    traceExit(hooks, 'release', await closing.promise);
+    hooks.push(`release:held=${!fiber.pollUnsafe()}`);
+    release.resolve();
+    const result = await new Promise<Answer>((resolve) => fiber.addObserver(resolve));
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+    if (cut === 'complete') controller.abort();
+    traceExit(hooks, 'runner', result);
+    traceExit(hooks, 'handle', saved!.pollUnsafe()!);
+  }
+  report('IC-START-HOOK', inlineExit, hooks);
 }

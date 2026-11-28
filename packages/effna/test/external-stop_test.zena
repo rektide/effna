@@ -62,6 +62,28 @@ export let tests = suite('external stop input', () => {
   test('cancelling the owner of a throwing hook still drains its run', async (): Future<void> => {
     await throwingHook(true);
   });
+
+  test('inline exit skips live registration; a budget yield exposes a stoppable handle even without a signal', async (): Future<void> => {
+    let controller = new StopController();
+    var starts = 0;
+    let p = sync<String, String, null>((_: null): String => { starts += 1; return 'ok'; });
+    var saved: Fiber<String, String>? = null;
+    let save = (fiber: Fiber<String, String>): void => { saved = fiber; };
+    let first = await runFutureExit(p, null, 256, controller.signal, save);
+    equal(first is Success<String>, true);
+    equal(controller.signal.[stopCount](), 0);
+    equal(saved == null, true);
+    // A small budget yields before terminal unwind. This time, address the
+    // owning runner only through the handle retained by the public callback.
+    let running = runFutureExit(p, null, 1, null, save);
+    let handle = saved;
+    if (handle == null) { throw new Error('no handle on budget yield'); }
+    equal(handle.isDone, false);
+    handle.interrupt();
+    equal(interrupted(await running), true);
+    equal(interrupted(await handle.awaitExit()), true);
+    equal(starts, 2);
+  });
   test('pre-stopped immediate exit wins; budget exhaustion does not run extra steps', async (): Future<void> => {
     let controller = new StopController();
     let signal: StopSignal = controller.signal;

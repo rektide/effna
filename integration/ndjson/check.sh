@@ -32,58 +32,7 @@ if "$zena" run --no-cache private-import.zena > "$scratch/private-import.log" 2>
 fi
 grep -F "Library not found: 'rektide:effna/internal/kernel'" "$scratch/private-import.log"
 
-trace() {
-  log=$1
-  shift
-  timeout 60s strace -f -yy -s 256 -e trace=openat,openat2,read,pread64,close,write \
-    -o "$log" "$zena" run --no-cache --dir . "$@"
-}
-
-joined_trace() {
-  awk '
-    / <unfinished \.\.\.>$/ {
-      pending[$1] = $0; sub(/ <unfinished \.\.\.>$/, "", pending[$1]); next
-    }
-    /^[0-9]+ +<\.\.\. [^ ]+ resumed>/ {
-      if (!($1 in pending)) { next }
-      tid = $1; sub(/^[0-9]+ +<\.\.\. [^ ]+ resumed>/, "")
-      $0 = pending[tid] $0; delete pending[tid]
-    }
-    { print }
-  ' "$1"
-}
-
-# Match the same successful descriptor at open, read and close, then
-# require the guest's stdout report after that specific close.
-verify_file() {
-  joined_trace "$1" | awk -v path="$2" -v report="$3" -v before_read="${4:-}" \
-    -v mode="${5:-}" -v file_bytes="${6:-0}" '
-    /openat2?\(/ && index($0, "\"" path "\"") && / = [0-9]+</ {
-      opens++; fd = $0; sub(/^.* = /, "", fd); sub(/>.*/, ">", fd)
-    }
-    fd && / (read|pread64)\(/ && index($0, "(" fd ",") {
-      if (/ = [1-9]/) { reads++; read_at = NR; bytes += $NF }
-      if (/ = 0$/) { eof++ }
-    }
-    fd && / close\(/ && index($0, "(" fd ")") && / = 0$/ { closes++; closed_at = NR }
-    before_read != "" && / write\(1</ && index($0, before_read) { markers++; marked_at = NR }
-    / write\(1</ && index($0, report) { reports++; reported_at = NR }
-    END {
-      if (opens != 1 || !reads || closes != 1 || reports != 1 || read_at >= closed_at || closed_at >= reported_at ||
-          (before_read != "" && (markers != 1 || marked_at >= read_at))) {
-        print "Missing host evidence for " path ": open/read/close/report = " opens+0 "/" reads+0 "/" closes+0 "/" reports+0
-        exit 1
-      }
-      if ((mode == "full" && (reads < 2 || bytes != file_bytes || eof != 1)) ||
-          (mode == "stop" && (bytes <= 0 || bytes >= file_bytes || eof != 0))) {
-        print "Unexpected read coverage for " path ": reads/bytes/EOF = " reads+0 "/" bytes+0 "/" eof+0
-        exit 1
-      }
-      print path ": host opened, read, closed once, then reported"
-      if (mode != "") { print path ": read " bytes+0 "/" file_bytes " bytes, EOF reads=" eof+0 }
-    }
-  '
-}
+. "$here/trace.sh"
 
 "$zena" run --no-cache --dir . main.zena fixtures/passes.ndjson > "$scratch/success.log"
 grep -Fx 'fixtures/passes.ndjson: OK (2 records)' "$scratch/success.log"

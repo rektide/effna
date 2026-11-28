@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -64,4 +65,59 @@ for (const scenario of ['success', 'refusal', 'interruption']) {
   const native = await observation;
   if (cancelling) await Effect.runPromise(Fiber.await(cancelling));
   console.log(`QUICKSTART ${JSON.stringify({ scenario, trace, native })}`);
+}
+
+// Semantic reference only: gates model the final read and close, not host I/O.
+if (process.argv[3] === '--ndjson') for (const fault of [false, true]) {
+  const trace: string[] = [];
+  const parked = Deferred.makeUnsafe<void>();
+  const draining = Deferred.makeUnsafe<void>();
+  const finishRead = Deferred.makeUnsafe<void>();
+  const closed = Deferred.makeUnsafe<void>();
+  const finishRelease = Deferred.makeUnsafe<void>();
+  const stop = new AbortController();
+  const fd = {};
+  const injected = new Error('close');
+  const check = Effect.acquireUseRelease(Effect.succeed(fd), (input: object) => {
+    assert.equal(input, fd);
+    return Effect.onInterrupt(
+      Effect.andThen(Deferred.succeed(parked, undefined), Effect.never),
+      () => Effect.gen(function* () {
+        yield* Deferred.succeed(draining, undefined);
+        yield* Deferred.await(finishRead);
+        trace.push('final read');
+      }),
+    );
+  }, (input: object, used) => Effect.gen(function* () {
+    assert.equal(input, fd);
+    assert.equal(used._tag, 'Failure');
+    assert.deepEqual(used.cause.reasons.map(r => r._tag), ['Interrupt']);
+    trace.push('closed');
+    yield* Deferred.succeed(closed, undefined);
+    yield* Deferred.await(finishRelease);
+    if (fault) throw injected;
+  }));
+  let observed = false;
+  const result = Effect.runPromiseExit(check, { signal: stop.signal }).then(exit => {
+    observed = true;
+    trace.push('observed');
+    return exit;
+  });
+  await Effect.runPromise(Deferred.await(parked));
+  trace.push('stop');
+  stop.abort();
+  await Effect.runPromise(Deferred.await(draining));
+  assert.deepEqual(trace, ['stop']);
+  assert(!observed);
+  await Effect.runPromise(Deferred.succeed(finishRead, undefined));
+  await Effect.runPromise(Deferred.await(closed));
+  assert(!observed);
+  await Effect.runPromise(Deferred.succeed(finishRelease, undefined));
+  const outcome = await result;
+  assert.deepEqual(trace, ['stop', 'final read', 'closed', 'observed']);
+  assert.equal(outcome._tag, 'Failure');
+  const reasons = outcome.cause.reasons;
+  assert.deepEqual(reasons.map(r => r._tag), fault ? ['Interrupt', 'Die'] : ['Interrupt']);
+  if (fault) assert.equal(reasons[1].defect, injected);
+  console.log(`BRACKET Effect 4.1.4: ${trace.join(' -> ')}: Interrupt${fault ? ', Die(close) (same Error)' : ''}`);
 }

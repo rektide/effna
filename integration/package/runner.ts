@@ -105,14 +105,35 @@ async function downstream(zena: string, scratch: string, staged: string) {
   return stdout;
 }
 
-async function reference(scratch: string, checkout: string) {
+async function ndjson(zena: string, scratch: string) {
+  const dir = join(scratch, 'ndjson');
+  const app = join(dir, 'app');
+  const input = join(root, 'integration/ndjson');
+  await mkdir(join(app, 'fixtures'), { recursive: true });
+  await Promise.all([
+    ...['check.zena', 'input.zena', 'validate.zena', 'one-file.zena', 'one-file-probe.zena',
+      'fixtures/passes.ndjson', 'fixtures/rejects.ndjson'].map((file) => copyFile(join(input, file), join(app, file))),
+    writeFile(join(app, 'zena-package.json'), JSON.stringify({
+      name: 'effna-downstream-one-file',
+      dependencies: { 'rektide:effna': { path: '../../archive/package' } },
+    })),
+  ]);
+  const { stdout } = await run('sh', [join(input, 'check-one-file.sh'), zena, dir], app, await cleanEnv(dir));
+  process.stdout.write(stdout);
+}
+
+async function reference(scratch: string, checkout: string, checkNdjson: boolean) {
   const dir = join(scratch, 'effect');
   await snapshot(checkout, effectPin, dir, ['packages/effect/package.json', 'packages/effect/src']);
   const manifest = JSON.parse(await readFile(join(dir, 'packages/effect/package.json'), 'utf8'));
   assert.equal(manifest.version, '4.1.4');
   await copyFile(join(here, 'effect-reference.ts'), join(dir, 'effect-reference.ts'));
-  const { stdout } = await run(process.execPath, ['effect-reference.ts', dir], dir, await cleanEnv(dir));
+  const { stdout } = await run(process.execPath, ['effect-reference.ts', dir, ...(checkNdjson ? ['--ndjson'] : [])],
+    dir, await cleanEnv(dir));
   await writeFile(join(scratch, 'effect.log'), stdout);
+  if (checkNdjson) for (const line of stdout.split('\n')) {
+    if (line.startsWith('BRACKET ')) console.log(line);
+  }
   return stdout;
 }
 
@@ -138,7 +159,8 @@ function compare(effna: string, effect: string) {
 }
 
 export async function main(args: string[]) {
-  assert(args.length === 0, 'Usage: node integration/package/check.ts');
+  const checkNdjson = args.length === 1 && args[0] === '--ndjson';
+  assert(args.length === 0 || checkNdjson, 'Usage: node integration/package/check.ts [--ndjson]');
   const setting = process.env.ZENA ?? 'zena';
   const zena = setting.includes('/') ? resolve(setting) : setting;
   const zenaCheckout = resolve(process.env.ZENA_CHECKOUT ?? join(deps, 'zena-source'));
@@ -161,8 +183,11 @@ export async function main(args: string[]) {
   const { stdout: version } = await run(zena, ['--version'], scratch, await cleanEnv(scratch));
   assert.match(version.trim(), /^zena 0\.0\.2-preview\.1 \(compiler 0\.0\.2-preview\.1, package-manager 0\.0\.1-preview\.1\)$/);
   const [effna, effect] = await Promise.all([
-    stage(zena, scratch, zenaCheckout).then((staged) => downstream(zena, scratch, staged)),
-    reference(scratch, effectCheckout),
+    stage(zena, scratch, zenaCheckout).then(async (staged) => {
+      const [stdout] = await Promise.all([downstream(zena, scratch, staged), ...(checkNdjson ? [ndjson(zena, scratch)] : [])]);
+      return stdout;
+    }),
+    reference(scratch, effectCheckout, checkNdjson),
   ]);
   compare(effna, effect);
 }

@@ -52,5 +52,5 @@ jobs:
           git -C "$ZENA_CHECKOUT" fetch --depth=1 https://github.com/elematic/zena.git 7e040feb3c2d78aa2479640be43fb4dfecd51946
           sh integration/zebra/check.sh
           sh integration/zebra/check-fault.sh
-      - name: Run the downstream quickstart from the staged release archive
-        run: node integration/package/check.ts
+      - name: Run the downstream quickstart and one-file NDJSON check from the staged archive
+        run: node integration/package/check.ts --ndjson

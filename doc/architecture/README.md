@@ -63,7 +63,7 @@ This is the **body interrupted before release** case. If the body already return
 
 ## External stop: start, attach, finish
 
-The check of the host owner and the check of the external signal sit on opposite sides of the first slice. This is observable even with a program that only increments a counter.
+The check of the host owner and the check of the external signal sit on opposite sides of the first slice. If that slice finishes the run, the runner skips both signal and start hook. Otherwise it handles the signal first and then calls the optional [`onFiberStart`](../program.md#keep-a-handle-to-one-check) once with the same fiber it will await. With a pre-stopped signal, interruption has already been requested when the hook gets the handle.
 
 ```mermaid
 flowchart TD

@@ -6,6 +6,8 @@ resource: /design/execution/effect-interruption-contract0.gpt62s.md
 status: draft
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
 sources:
+  - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Reviewed the completed runner hook against the original finish condition }
+  - { resource: "opencode://ses_ddecdebc9ffeNo3QZnoQ3mREzX", title: Implemented the public fiber-start hook and witnessed the signal-before-hook ordering on both runtimes }
   - { resource: "opencode://ses_ddefef256ffe34XU7P52V7XjhA", title: Audited the clean Effect pin, reproduced the scope and supervision cuts, and checked the shipped Effna evidence }
   - { resource: "https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect", title: Normative Effect 4.1.4 source and tests }
   - { resource: /design/execution/witness/host-interrupt-reference.ts, title: Executable JS witness for callback, Promise and wrapper behavior }
@@ -75,7 +77,7 @@ Use explicit gates or controlled dispatch; assert pending state at a named bound
 | `IC-ADAPTER-FINALLY` | Stop a parked run with gated cleanup inside ordinary JS `try { return await runPromiseExit(...) } finally { ... }`; no adapter teardown before the cleanup gate opens. | **Adapted:** ordinary *cancelled* Zena adapter await allows early `finally` and group join; explicit shield-drain in its cancel arm keeps both pending until the release gate opens. [Adapter tests][adapter-test] · [JS witness][js-witness]. |
 | `IC-SAME-TURN` | After async registration, `resume(succeed(42)); abort()` gives `Success(42)` for the tiny callback program; `resolve(42); abort()` gives `Failure(Interrupt)` for a real Promise. No yield between these actions. | **Diverges** from the direct callback at the private accepted-offer cut: `resume` returns `true`, stop wins, continuation does not run. **Untested** exact public comparison: park a `fromFutureResult` on a `Completer` future, complete it with success then stop before the forwarding waiter gets a turn; expected `Failure(Interrupt)`, not a committed result. [Private test][offer-test] · [Forwarder][future-result] · [JS witness][js-witness]. |
 | `IC-RACE` | Race immediate `Fail("bad")` against gated success `"ok"`: `raceFirst` yields `Fail("bad")`; `race` stays pending and succeeds after opening the gate. For either operation, first start a pending loser with gated cleanup; settle the winner and hold the loser's interrupt cleanup: result stays pending until it finishes. Repeat with the loser itself waking the winner during its immediate startup, then parking: still drain the loser. For the queued-loser cut, make its queue take runnable, suppress the parent's next slice, settle the winner and drain scheduled work: loser interrupted, queued item remains. | **Absent** as Program race. [Program exports][program-export] · [Upstream async finalizers][race-drain-tests] · [Upstream startup and queued-loser tests][race-cut-tests]. |
-| `IC-START-HOOK` | Run immediate success with a pre-aborted instrumented signal: effect runs, no listener or hook. Run a body that records `start` then parks: for a live signal the hook sees that same pending handle after listener installation; for pre-abort it runs after interruption is requested (a bare `never` may already show `Interrupt`). For the live branch exercise both completion-first and abort-first. The former unlinks and ignores later abort; the latter delivers one request, waits through a held release and then publishes `Interrupt`. | **Absent** hook; the post-slice stop behavior is already matched in the four `stop-*` cases and separately tested for unlinking. [Pinned runner][runner-src] · [External-stop tests][local-stop]. |
+| `IC-START-HOOK` | Run immediate success with a pre-aborted instrumented signal: effect runs, no listener or hook. Run a body that records `start` then parks: for a live signal the hook sees that same pending handle after listener installation; for pre-abort it runs after interruption is requested (a bare `never` may already show `Interrupt`). For the live branch exercise both completion-first and abort-first. The former unlinks and ignores later abort; the latter delivers one request, waits through a held release and then publishes `Interrupt`. | **Matched** for startup, signal ordering and the observed exit of the retained handle. [Effect probe][program-reference] · [Effna probe][program-probe] · [Guide and hook-throw adaptation](../../doc/program.md#keep-a-handle-to-one-check). |
 
 ## Implementation suggestions
 
@@ -83,7 +85,7 @@ Reuse the kernel's existing handoff and exit publication rather than add an even
 
 ## Next step and finish condition
 
-Take only the remaining start-hook cut of **`effna-fiber-run-external-cancellation`** (`bd show effna-fiber-run-external-cancellation`; [runner atlas](../port/atlas/dependencies/internals.md#effna-fiber-run)). It is the smallest missing part of an already shipped comparison. Implement the post-initial-slice hook and add one committed paired `IC-START-HOOK` witness at the pin. **Done** when it proves no hook/no registration on immediate exit, one hook with the same pending handle after live-signal attachment, and hook delivery *after* the pre-abort request on the suspended path, while the four existing `stop-*` cases and local unlink/owner tests stay green. Run the [differential suite][conformance] and focused Zena runner tests. Do not require callback parity, attribution, parent supervision, race, or a broader scope API to finish this step; those are separate cuts above.
+**Finish condition met — `effna-fiber-run-external-cancellation`.** The implementation (`c09dca1b`) and paired `IC-START-HOOK` witness (`68a006e7`) establish no hook/no registration on immediate exit, one hook with the same pending handle after live-signal attachment, and hook delivery *after* the pre-abort request on the suspended path. The hook samples the parked operation's cancellation state, so reversing hook and signal handling fails even with identical eventual exits. The four `stop-*` traces and unlink/owner tests still pass. A throwing host hook is a documented adaptation: Effna interrupts and drains the owned fiber before the live owner's future fails with the original host error; upstream lets the hook throw synchronously. [Differential suite][conformance] · [Public usage](../../doc/program.md#keep-a-handle-to-one-check).
 
 [fiber-core]: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L594-L724
 [mask]: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4673-L4741
@@ -113,9 +115,9 @@ Take only the remaining start-hook cut of **`effna-fiber-run-external-cancellati
 [program-export]: ../../packages/effna/src/program.zena
 [adapter-test]: ../../packages/effna/test/program-adapter_test.zena
 [owner-test]: ../../packages/effna/test/run-future_test.zena
-[offer-test]: ../../packages/effna/test/external-stop_test.zena#L194-L212
-[local-observer]: ../../packages/effna/test/external-stop_test.zena#L178-L192
-[local-stop]: ../../packages/effna/test/external-stop_test.zena#L99-L133
+[offer-test]: ../../packages/effna/test/external-stop_test.zena#L271-L289
+[local-observer]: ../../packages/effna/test/external-stop_test.zena#L255-L269
+[local-stop]: ../../packages/effna/test/external-stop_test.zena#L168-L211
 [local-fork]: ../../packages/effna/test/fork_test.zena
 [callable-scope]: ../../packages/effna/src/scope.zena#L190-L211
 [local-scope]: ../../packages/effna/test/scope_test.zena#L143-L253

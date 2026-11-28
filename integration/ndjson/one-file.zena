@@ -1,0 +1,30 @@
+import {exit, getArguments} from 'zena:cli';
+import {Die, Fail, Failure, Success, runFutureExit} from 'rektide:effna/program';
+import {Problem, checkOneFile, formatProblem} from './check.zena';
+
+export async function main(): Future<void> {
+  let args = getArguments();
+  if (args.length != 2) {
+    console.log('usage: ndjson-one-file FILE');
+    exit(2);
+    return;
+  }
+  let path = args[1];
+  let outcome = await runFutureExit<i32, Problem, String>(checkOneFile(), path);
+  if (outcome is Success<i32>) {
+    console.log(`${path}: OK (${outcome.value} records)`);
+    return;
+  }
+  if (outcome is Failure<Problem> && outcome.cause.length == 1) {
+    let reason = outcome.cause.reason(0);
+    if (reason is Fail<Problem>) {
+      console.log(formatProblem(path, reason.error));
+      exit(1);
+      return;
+    }
+    if (reason is Die) {
+      if (let (true, error) = reason.defect.read<Error>()) { throw error; }
+    }
+  }
+  throw new Error('unexpected one-file Program exit');
+}

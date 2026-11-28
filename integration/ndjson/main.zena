@@ -1,22 +1,14 @@
 import {exit, getArguments} from 'zena:cli';
 import {Result} from 'zena:core';
 import {traverseBounded} from 'rektide:effna/collection';
-import {checkFile, Problem} from './check.zena';
-import {InputProblem} from './input.zena';
-import {RecordProblem} from './validate.zena';
+import {checkFile, formatProblem, Problem} from './check.zena';
 
 function report(path: String, result: Result<i32, Problem>): boolean {
   if (let (true, count) = result) {
     console.log(`${path}: OK (${count} records)`);
     return true;
   }
-  if (let (false, problem) = result) {
-    if (problem is RecordProblem) {
-      console.log(`${path}:${problem.line}: ${problem.detail}`);
-    } else if (problem is InputProblem) {
-      console.log(`${path}: ${problem.phase}: ${problem.error.message}`);
-    }
-  }
+  if (let (false, problem) = result) { console.log(formatProblem(path, problem)); }
   return false;
 }
 

@@ -2,11 +2,18 @@ import {Result} from 'zena:core';
 import {checkCancellation} from 'zena:async';
 import {isValidUtf8} from 'zena:encoding';
 import {Effect, mapError} from 'rektide:effna/effect';
+import {Exit, Program, acquireUseRelease, fromFutureResult, mapError as mapProgramError} from 'rektide:effna/program';
 import {provideScoped} from 'rektide:effna/scope';
 import {ChunkSize, Input, InputProblem, ReadInput, closeInput, openInput, readInput} from './input.zena';
 import {RecordProblem, validateLine} from './validate.zena';
 
 export type Problem = InputProblem | RecordProblem;
+
+export function formatProblem(path: String, problem: Problem): String {
+  if (problem is RecordProblem) { return `${path}:${problem.line}: ${problem.detail}`; }
+  if (problem is InputProblem) { return `${path}: ${problem.phase}: ${problem.error.message}`; }
+  throw new Error('unknown NDJSON problem');
+}
 
 /** Pull into one scratch chunk. LF frames physical lines; decode only the
  * completed line, so UTF-8 may span any number of pulls. Zero is clean EOF.
@@ -64,6 +71,20 @@ export async function checkRecords(pull: (chunk: FixedArray<u8>) => Future<Resul
 
 function checkInput(input: Input, read: ReadInput): Future<Result<i32, Problem>> {
   return checkRecords((chunk: FixedArray<u8>) => read(input, chunk));
+}
+
+export function checkOneFile(
+    release: (input: Input, path: String) => Future<void> = closeInput,
+    read: ReadInput = readInput): Program<i32, Problem, String> {
+  let acquire = mapProgramError<Input, InputProblem, Problem, String>(
+    fromFutureResult<Input, InputProblem, String>(openInput), (problem: InputProblem): Problem => problem);
+  return acquireUseRelease<Input, i32, Problem, String>(acquire,
+    (input: Input) => fromFutureResult<i32, Problem, String>((_: String) => checkInput(input, read)),
+    (input: Input, _used: Exit<i32, Problem>) => fromFutureResult<null, Problem, String>(
+      async (path: String): Future<Result<null, Problem>> => {
+        await release(input, path);
+        return (true, null);
+      }));
 }
 
 export function checkFile(faults: GrowableArray<Error>,

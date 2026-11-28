@@ -1,0 +1,82 @@
+import {Completer} from 'zena:async';
+import {getArguments} from 'zena:cli';
+import {Result} from 'zena:core';
+import {Die, Failure, Interrupt, StopController, runFutureExit} from 'rektide:effna/program';
+import {Problem, checkOneFile} from './check.zena';
+import {Input, InputProblem, closeInput, readInput} from './input.zena';
+
+export async function main(): Future<void> {
+  let args = getArguments();
+  if (args.length != 2 || (args[1] != 'stop' && args[1] != 'stop-fault')) {
+    throw new Error('expected stop or stop-fault');
+  }
+  let fault = args[1] == 'stop-fault';
+  let injected: Error = new Error('close');
+  let entered = new Completer<void>();
+  let parked = new Completer<void>();
+  let draining = new Completer<void>();
+  let finishRead = new Completer<void>();
+  let closed = new Completer<void>();
+  let finishRelease = new Completer<void>();
+  var pulls = 0;
+  var closes = 0;
+  var text = '';
+
+  let read = async (input: Input, chunk: FixedArray<u8>): Future<Result<i32, InputProblem>> => {
+    pulls += 1;
+    if (pulls != 1) { throw new Error('unexpected additional NDJSON pull'); }
+    entered.complete();
+    try { await parked.future; } cancel {
+      for (var once = true; once; once = false) shielded {
+        draining.complete();
+        await finishRead.future;
+        // First native pull, while the interrupted operation still owns Input.
+        // A host syscall must occur after this marker; it cannot be read-ahead.
+        console.log('NDJSON_ONE_FINAL_READ');
+        let answer = await readInput(input, chunk);
+        if (let (true, n) = answer) { text = String.fromBytes(chunk.slice(0, n)); }
+      }
+    }
+    throw new Error('expected native cancellation at the parked NDJSON pull');
+  };
+  let release = async (input: Input, path: String): Future<void> => {
+    closes += 1;
+    await closeInput(input, path);
+    console.log('NDJSON_ONE_CLOSED');
+    closed.complete();
+    await finishRelease.future;
+    if (fault) { throw injected; }
+  };
+
+  let stop = new StopController();
+  // Keep the owner live so runFutureExit publishes the Program Exit as a value.
+  let running = runFutureExit<i32, Problem, String>(checkOneFile(release, read),
+    'fixtures/passes.ndjson', 256, stop.signal);
+  await entered.future;
+  console.log('NDJSON_ONE_STOP');
+  stop.stop();
+  await draining.future;
+  if (running.isCompleted || closes != 0) { throw new Error('settled or closed before the last read'); }
+  finishRead.complete();
+  await closed.future;
+  if (running.isCompleted || closes != 1 || text != '{"id":"ada"}\n{"id":"grace"}\n') {
+    throw new Error('expected real fixture bytes and one close before publication');
+  }
+  finishRelease.complete();
+
+  let outcome = await running;
+  if (!(outcome is Failure<Problem>) || outcome.cause.length != (if (fault) 2 else 1) ||
+      !(outcome.cause.reason(0) is Interrupt)) { throw new Error('expected Interrupt first'); }
+  if (fault) {
+    let reason = outcome.cause.reason(1);
+    if (!(reason is Die)) { throw new Error('expected Die second'); }
+    if (let (true, error) = reason.defect.read<Error>()) {
+      if (error == injected) {
+        console.log('NDJSON_ONE_OBSERVED Interrupt, Die(close) (same Error)');
+        return;
+      }
+    }
+    throw new Error('close defect lost its original identity');
+  }
+  console.log('NDJSON_ONE_OBSERVED Interrupt');
+}

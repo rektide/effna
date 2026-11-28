@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { cleanupContracts } from './cleanup-contracts.ts';
+import { bracketCases } from './bracket-reference.ts';
 import { managedDisposalFault } from './managed-contract.ts';
 import { mapErrorDrain } from './map-error-drain-contract.ts';
 import { journalDeadline, journalDeadlineCallerCancel } from './journal-deadline-contracts.ts';
@@ -44,6 +45,7 @@ const cases = [
   'program-cause-replay', 'program-catch-if', 'program-finalizer-defect',
   'stop-pre-inline', 'stop-pre-parked', 'stop-live-parked', 'stop-completion-first',
   'IC-START-HOOK', 'IC-START-HOOK-THROW', 'IC-SAME-TURN',
+  ...bracketCases,
 ];
 
 async function run(file: string, args: string[], cwd = here) {

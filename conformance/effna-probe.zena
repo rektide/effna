@@ -13,6 +13,7 @@ import {runNoticeQueueProbe} from './notice-queue-probe.zena';
 import {runReceiptReconcileProbe} from './receipt-reconcile-probe.zena';
 import {runIncrementalLinesProbe} from './incremental-lines-probe.zena';
 import {runProgramProbe} from './program-probe.zena';
+import {runBracketProbe} from './bracket-probe.zena';
 
 type Answer = Result<String, String>;
 type Program = Effect<String, String, null>;
@@ -99,4 +100,5 @@ export async function main(): Future<void> {
   await runReceiptReconcileProbe();
   await runIncrementalLinesProbe();
   await runProgramProbe();
+  await runBracketProbe();
 }

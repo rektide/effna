@@ -1,0 +1,95 @@
+import {Completer} from 'zena:async';
+import {Result} from 'zena:core';
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {Die, Exit, Fail, Failure, Program, StopController, Success, acquireUseRelease, causeOf, failReason, fromExit, fromFutureResult,
+  flatMap, onExit, runFutureExit} from 'rektide:effna/program';
+
+type Answer = Exit<String, String>;
+type P = Program<String, String, null>;
+type Close = Program<null, String, null>;
+
+function inFinalizer(p: P): P {
+  let outer = fromExit<String, String, null>(new Success<String>('outer'));
+  let closed = fromExit<null, String, null>(new Success<null>(null));
+  let cleanup = flatMap<String, null, String, null>(p, (_: String): Close => closed);
+  return onExit<String, String, null>(outer, (_: Answer): Close => cleanup);
+}
+
+function show(x: Answer): String {
+  if (x is Success<String>) { return `ok:${x.value}`; }
+  var out = '';
+  for (var i = 0; i < x.cause.length; i += 1) {
+    if (i > 0) { out += '+'; }
+    let r = x.cause.reason(i);
+    if (r is Fail<String>) { out += `fail:${r.error}`; }
+    else if (r is Die) {
+      if (let (true, err) = r.defect.read<Error>()) { out += `die:${err.message}`; }
+      else if (let (true, text) = r.defect.read<String>()) { out += `die:${text}`; }
+      else { throw new Error('unexpected defect payload type'); }
+    } else { out += 'interrupt'; }
+  }
+  return out;
+}
+
+async function check(cut: String, mode: String, nested: boolean = false): Future<void> {
+  let trace = new JsonArray();
+  let stop = new StopController();
+  let acquiring = new Completer<void>(); let a = new Completer<void>();
+  let bodyEntered = new Completer<void>(); let u = new Completer<void>();
+  let releasing = new Completer<void>(); let r = new Completer<void>();
+  let acquire = fromFutureResult<i32, String, null>(async (_: null): Future<Result<i32, String>> => {
+    acquiring.complete(); await a.future; trace.push('acquire');
+    if (mode == 'open-fail') { return (false, 'open'); } return (true, 7);
+  });
+  let failed = fromExit<String, String, null>(new Failure<String>(causeOf<String>(failReason<String>('unrun'))));
+  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+    trace.push('body'); bodyEntered.complete(); await u.future;
+    if (mode == 'use-fail' || mode == 'both-fail' || mode == 'both-mixed') { return (false, 'read'); }
+    return (true, '42');
+  });
+  let p = acquireUseRelease<i32, String, String, null>(acquire, (h: i32): P => {
+    if (h != 7) { throw new Error('wrong handle for use'); } trace.push('factory');
+    if (mode == 'build-throw') { throw new Error('build'); }
+    return if (mode == 'immediate-fail') failed else body;
+  }, (h: i32, used: Answer): Close => {
+    if (h != 7) { throw new Error('wrong handle for close'); } trace.push(`release:${show(used)}`);
+    if (mode == 'close-throw') { throw new Error('close'); }
+    return fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+      releasing.complete(); await r.future; trace.push('closed');
+      if (mode == 'both-mixed') { throw new Error('close'); }
+      if (mode == 'close-fail' || mode == 'both-fail') { return (false, 'close'); } return (true, null);
+    });
+  });
+  let guarded = if (nested) inFinalizer(p) else p;
+  let running = runFutureExit(guarded, null, 256, stop.signal);
+  let interrupt = (): void => { trace.push(`stop:${cut}`); stop.stop(); };
+  await acquiring.future;
+  if (cut == 'acquire') { interrupt(); }
+  a.complete();
+  // Only drive gates for work that is expected to run. A missing/extra call
+  // is observable even if the final interruption reason would be identical.
+  if (mode != 'open-fail' && mode != 'build-throw' && mode != 'immediate-fail' && (cut != 'acquire' || nested)) {
+    await bodyEntered.future; if (cut == 'use') { interrupt(); } else { u.complete(); }
+  }
+  if (mode != 'open-fail' && mode != 'close-throw') {
+    await releasing.future; if (cut == 'release') { interrupt(); }
+    if (running.isCompleted) { throw new Error('published during release'); }
+    trace.push('release:held'); r.complete();
+  }
+  let x = await running; trace.push(`exit:${show(x)}`);
+  let outcome = new JsonObject();
+  if (x is Success<String>) { outcome['kind'] = 'success'; outcome['value'] = x.value; }
+  else { outcome['kind'] = 'failure'; outcome['value'] = 'cause'; }
+  let record = new JsonObject(); record['id'] = `bracket-${if (nested) 'nested-' else ''}${cut}-${mode}`;
+  record['outcome'] = outcome; record['trace'] = trace;
+  console.log(`CONTRACT ${stringify(record)}`);
+}
+
+export async function runBracketProbe(): Future<void> {
+  await check('none', 'ok'); await check('none', 'open-fail'); await check('acquire', 'open-fail');
+  await check('acquire', 'ok'); await check('acquire', 'immediate-fail'); await check('acquire', 'ok', true);
+  await check('none', 'build-throw'); await check('acquire', 'build-throw');
+  await check('use', 'ok'); await check('use', 'close-throw'); await check('release', 'ok');
+  await check('none', 'use-fail'); await check('none', 'close-fail'); await check('none', 'both-fail');
+  await check('release', 'both-mixed');
+}

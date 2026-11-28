@@ -14,6 +14,14 @@ function isInterrupt(exit: Answer): boolean {
 }
 
 export let tests = suite('private owning future runner', () => {
+  test('invalid budget still fails the returned future', async (): Future<void> => {
+    let p = sync<String, String, null>((_: null): String => 'ok');
+    let result = runFutureExit(p, null, 0);
+    var message = '';
+    try { await result; } catch (error) { message = error.message; }
+    equal(message, 'kernel: budget must be positive');
+  });
+
   test('returns success and typed failure as Exit values', async (): Future<void> => {
     let good = await runFutureExit(sync<String, String, String>((env: String): String => 'read:' + env), 'input');
     equal(good is Success<String> && good.value == 'read:input', true);

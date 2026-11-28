@@ -14,52 +14,45 @@ function interrupted(exit: Answer): boolean {
   return exit is Failure<String> && exit.cause.length == 1 && exit.cause.reason(0) is Interrupt;
 }
 
-async function throwingHook(cancelOwner: boolean): Future<void> {
+async function throwingHook(stopAfterThrow: boolean): Future<void> {
   let marker = new Error('host hook');
-  let release = new Completer<void>();
+  let finish = new Completer<String>();
   let stop = new StopController();
   var trace = '';
-  let body = fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
-    trace += 'body;'; await new Completer<void>().future;
+  let body = fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+    trace += 'body;'; let value = await finish.future; resume((true, value));
   });
   let p = onExit(body, (_: Answer): Effect<null, String, null> =>
-    fromNative<null, String, null>(async (_: null, resume: Resume<null>): Future<void> => {
-      trace += 'release;'; await release.future; trace += 'released;'; resume((true, null));
-    }));
-  let owner = new TaskGroup();
+    sync<null, String, null>((_: null): null => { trace += 'release;'; return null; }));
   var saved: Fiber<String, String>? = null;
-  let result = owner.spawn(() => runFutureExit(p, null, 256, stop.signal, (fiber: Fiber<String, String>): void => {
-    saved = fiber; trace += 'hook;'; throw marker;
-  }));
+  var returned: Future<Answer>? = null;
+  try {
+    returned = runFutureExit(p, null, 256, stop.signal, (fiber: Fiber<String, String>): void => {
+      saved = fiber; trace += 'hook;'; throw marker;
+    });
+  } catch (error) { equal(error == marker, true); trace += 'caught;'; }
+  equal(returned == null, true);
   drainMicrotasks();
-  equal(trace, 'body;hook;release;');
-  if (cancelOwner) { owner.cancel(); drainMicrotasks(); }
-  equal(result.isCompleted, false);
+  equal(trace, 'body;hook;caught;');
   equal(stop.signal.[stopCount](), 1);
   let fiber = saved;
   if (fiber == null) { throw new Error('no handle'); }
   equal(fiber.isDone, false);
-  // Only the owner sees the hook error (or native cancellation); a passive
-  // observer of the actual fiber reads its independent interruption Exit.
-  let observer = new TaskGroup();
-  observer.spawn(async (): Future<void> => {
-    try { await result; trace += 'returned;'; }
-    cancel { trace += 'cancel;'; }
-    catch (error) { equal(error == marker, true); trace += 'error;'; }
-  });
-  release.complete(); await observer.join();
-  equal(interrupted(await fiber.awaitExit()), true);
-  equal(trace, if (cancelOwner) 'body;hook;release;released;cancel;' else 'body;hook;release;released;error;');
+  if (stopAfterThrow) { stop.stop(); }
+  finish.complete('completed');
+  let exit = await fiber.awaitExit();
+  if (stopAfterThrow) { equal(interrupted(exit), true); }
+  else { equal(exit is Success<String> && exit.value == 'completed', true); }
+  equal(trace, 'body;hook;caught;release;');
   equal(stop.signal.[stopCount](), 0);
-  try { await owner.join(); } catch (error) { equal(error == marker, true); }
 }
 
 export let tests = suite('external stop input', () => {
-  test('throwing hook interrupts and drains before failing its owner', async (): Future<void> => {
+  test('throwing hook escapes before returning a future and the captured run can succeed', async (): Future<void> => {
     await throwingHook(false);
   });
 
-  test('cancelling the owner of a throwing hook still drains its run', async (): Future<void> => {
+  test('the signal can still interrupt the run after its start hook throws', async (): Future<void> => {
     await throwingHook(true);
   });
 

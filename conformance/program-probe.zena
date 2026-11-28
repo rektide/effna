@@ -1,5 +1,5 @@
 import {JsonArray, JsonObject, stringify} from 'zena:json';
-import {CancelScope, Completer, currentScope} from 'zena:async';
+import {CancelScope, Completer, currentScope, drainMicrotasks} from 'zena:async';
 import {Result} from 'zena:core';
 import {Die, Exit, Fail, Fiber, Interrupt, Program as Interpreted, StopController, Success, catchIf, causeOf, combine,
   dieReason, exit, failCause, failReason, fromExit, fromFutureResult, onExit, runFutureExit, suspend} from 'rektide:effna/program';
@@ -243,4 +243,38 @@ export async function runProgramProbe(): Future<void> {
   await stopWhileParked(false);
   await completionFirst();
   await startHook();
+  let trace = new JsonArray();
+  await throwingStartHook(trace, false);
+  let stopped = await throwingStartHook(trace, true);
+  report('IC-START-HOOK-THROW', stopped, trace);
+}
+
+async function throwingStartHook(trace: JsonArray, stopFirst: boolean): Future<Answer> {
+  let marker = new Error('host hook');
+  let stop = new StopController();
+  let gate = new Completer<String>();
+  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+    trace.push('body'); let value = await gate.future; return (true, value);
+  });
+  let program = onExit(body, (answer: Answer): Interpreted<null, String, null> => {
+    traceExit(trace, 'release', answer); return fromExit<null, String, null>(new Success<null>(null));
+  });
+  var saved: Fiber<String, String>? = null;
+  var returned: Future<Answer>? = null;
+  try {
+    returned = runFutureExit<String, String, null>(program, null, 256, stop.signal, (fiber: Fiber<String, String>): void => {
+      saved = fiber; trace.push('hook'); throw marker;
+    });
+  } catch (error) { trace.push(`caught:same=${error == marker}`); }
+  let handle = saved;
+  if (handle == null) { throw new Error('missing handle'); }
+  drainMicrotasks();
+  trace.push(`returned=${returned != null}:pending=${!handle.isDone}`);
+  trace.push(if (stopFirst) 'stop' else 'complete');
+  if (stopFirst) { stop.stop(); }
+  gate.complete('finished');
+  let result = await handle.awaitExit();
+  stop.stop(); // A late request cannot change the retained outcome.
+  traceExit(trace, 'late', await handle.awaitExit());
+  return result;
 }

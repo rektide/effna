@@ -10,6 +10,8 @@ type Answer =
   | { _tag: 'Success'; value: string }
   | { _tag: 'Failure'; cause: { reasons: readonly Reason[] } };
 
+type Handle = { pollUnsafe(): Answer | undefined; addObserver(callback: (exit: Answer) => void): unknown };
+
 function traceExit(trace: string[], label: string, exit: Answer) {
   if (exit._tag === 'Success') {
     trace.push(`${label}:${exit._tag}:${exit.value}`);
@@ -202,7 +204,6 @@ export async function runProgramReference(source: URL) {
     const program = Effect.onExit(body, (answer: Answer) => Effect.promise(() => {
       closing.resolve(answer); return release.promise;
     }));
-    type Handle = { pollUnsafe(): Answer | undefined; addObserver(callback: (exit: Answer) => void): unknown };
     let saved: Handle | undefined;
     const fiber: Handle = Effect.runFork(program, {
       signal: controller.signal,
@@ -227,4 +228,37 @@ export async function runProgramReference(source: URL) {
     traceExit(hooks, 'handle', saved!.pollUnsafe()!);
   }
   report('IC-START-HOOK', inlineExit, hooks);
+
+  const throws: string[] = [];
+  async function throwingStartHook(stopFirst: boolean) {
+    const marker = new Error('host hook');
+    const stop = new AbortController();
+    const gate = Promise.withResolvers<string>();
+    const body = Effect.promise(() => { throws.push('body'); return gate.promise; });
+    const program = Effect.onExit(body, (answer: Answer) => Effect.sync(() => traceExit(throws, 'release', answer)));
+    let saved: Handle | undefined;
+    let returned: Promise<Answer> | undefined;
+    try {
+      returned = Effect.runPromiseExit(program, {
+        signal: stop.signal,
+        onFiberStart(fiber: Handle) { saved = fiber; throws.push('hook'); throw marker; },
+      });
+    } catch (error) { assert.equal(error, marker); throws.push('caught:same=true'); }
+    const handle = saved!;
+    assert.ok(handle);
+    assert.equal(returned, undefined);
+    await Promise.resolve();
+    assert.equal(getEventListeners(stop.signal, 'abort').length, 1);
+    throws.push(`returned=${returned !== undefined}:pending=${!handle.pollUnsafe()}`);
+    throws.push(stopFirst ? 'stop' : 'complete');
+    if (stopFirst) stop.abort();
+    gate.resolve('finished');
+    const result = await new Promise<Answer>((resolve) => handle.addObserver(resolve));
+    assert.equal(getEventListeners(stop.signal, 'abort').length, 0);
+    stop.abort(); traceExit(throws, 'late', handle.pollUnsafe()!);
+    return result;
+  }
+  await throwingStartHook(false);
+  const stopped = await throwingStartHook(true);
+  report('IC-START-HOOK-THROW', stopped, throws);
 }

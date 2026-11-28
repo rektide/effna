@@ -10,7 +10,7 @@ generated:
 updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
 sources:
   - resource: "opencode://ses_ddecdebc9ffeNo3QZnoQ3mREzX"
-    title: Compared the start hook at both pins and reversed signal and hook order as a negative control
+    title: Compared the start hook at both pins, including synchronous throws, and tested listener order with a negative control
   - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
     title: Compared pre-stopped, interrupted and completed public runs with Effect's AbortSignal runner
   - resource: "opencode://ses_e048991dfffeXdTQ55eQ1ruNkG"
@@ -107,8 +107,9 @@ node conformance/run.ts
 | `stop-pre-inline`, `stop-pre-parked` | A pre-stopped signal lets the first slice finish. Inline success wins; a parked body starts, is interrupted, and returns `Failure(Interrupt)` only after gated release. | Effect passes `AbortSignal` to `runPromiseExit`; Effna passes `StopController.signal` to `runFutureExit` in a live owning task. |
 | `stop-live-parked`, `stop-completion-first` | An interrupted run stays pending through release. Of three runs sharing one signal, one finishes normally before stop; both still-parked peers receive `Interrupt`. | The observer compares reason tags and event order. The Effna unit suite separately exercises listener removal at fiber completion and native owner cancellation. |
 | `IC-START-HOOK` | Pre-stopped inline success skips the hook. A parked run calls it once: either finish before a late stop, stop inside the hook, or enter the hook with pre-stop already delivered. In each parked run a gate holds publication; the retained handle and runner agree on the final exit. | The hook samples the parked operation's own `AbortSignal` / native `CancelScope`. On Effect the probe also counts signal accesses on inline exit, inspects listener installation/removal and checks handle identity against `runFork`'s return. On Effna the public probe observes the same run via `awaitExit()`; [unit tests](../packages/effna/test/external-stop_test.zena) check exact handle identity, registration count, and interruption via the retained handle alone. |
+| `IC-START-HOOK-THROW` | The hook saves the fiber and throws. The caller catches the original error before receiving a future or Promise. The parked body stays pending without starting release. Complete one such run normally; stop another via its still-attached signal. Each releases once, and a late read sees its own terminal exit. | The reference calls the pinned `runPromiseExit` directly. It checks listener counts after the throw and after the fiber exits; the [Effna unit tests](../packages/effna/test/external-stop_test.zena) inspect registration counts at the corresponding points. |
 
-In the stop-inside-hook case the operation must already have received the request **before the hook returns**. In the pre-stop case the operation must already show the request **on hook entry**. Merely seeing the controller's stopped flag, or later observing `Interrupt`, establishes neither ordering. The gate keeps the fiber pending without requiring both runtimes to enter release on the same stack. For hook usage and the host-error policy see [Keep a handle to one check](../doc/program.md#keep-a-handle-to-one-check).
+In the stop-inside-hook case the operation must already have received the request **before the hook returns**. In the pre-stop case the operation must already show the request **on hook entry**. Merely seeing the controller's stopped flag, or later observing `Interrupt`, establishes neither ordering. The gate keeps the fiber pending without requiring both runtimes to enter release on the same stack. For hook usage and synchronous errors see [Keep a handle to one check](../doc/program.md#keep-a-handle-to-one-check).
 
 See the Effna [retry guide](../doc/retry.md) and [scope guide](../doc/scope.md)
 for the timing and cancellation contracts outside these comparisons.

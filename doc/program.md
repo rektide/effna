@@ -8,7 +8,7 @@ generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
 updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
 sources:
   - resource: "opencode://ses_ddecdebc9ffeNo3QZnoQ3mREzX"
-    title: Implemented the typed post-slice hook and tested signal order and ownership on a throwing callback
+    title: Verified post-slice signal order and the synchronous hook-throw boundary against pinned Effect
   - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
     title: Compared external stop with pinned Effect and corrected the runner versus adapter drain boundary after design review
   - resource: "opencode://ses_e07eeef43ffe7Pq54HADElYJiS"
@@ -106,6 +106,6 @@ final class CheckButton {
 }
 ```
 
-Use a fresh button per run. A check that finishes in its first slice installs no listener and leaves `handle` null. If the first slice parks or exhausts its budget, the runner calls the hook **once**, after attaching the live signal or delivering an already-requested stop. The hook receives the same fiber the runner is awaiting; it can be unwinding already. Pass `null` for the signal to use just the hook. Keeping the handle lets you observe its `awaitExit()` or request interruption later; the runner still owns the drain.
+Use a fresh button per run. A check that finishes in its first slice installs no listener and leaves `handle` null. If the first slice parks or exhausts its budget, the runner calls the hook **once**, after attaching the live signal or delivering an already-requested stop. The hook receives the running fiber; it can be unwinding already. Pass `null` for the signal to use just the hook. If the hook returns normally, the returned future owns the drain even if you keep the handle to observe or interrupt the same run later.
 
-If the hook throws, the live owner's future fails with that same host error **after** the runner interrupts and drains the fiber. A retained handle still reports the Program's own exit; the hook error is never a `Die` reason. If native owner cancellation arrives during the drain, the runner drains under a shield and settles natively cancelled. This ownership rule differs from [the pinned JS runner](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5778-L5803): a throwing hook escapes `runForkWith` synchronously and does not interrupt the fiber.
+**If the hook throws, catch the error around the call to `runFutureExit` itself.** Just like [Effect's `runPromiseExit`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5859-L5873), it propagates that same host error synchronously and returns no future. The throw neither interrupts the fiber nor becomes a Program `Die`. If the hook may throw and the caller needs to drain the work, save the handle before the fallible step. The caller can then await `handle.awaitExit()` for normal completion, or explicitly stop the run and await its exit. A live signal stays attached until stop or terminal completion.

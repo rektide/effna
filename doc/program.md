@@ -7,6 +7,8 @@ status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
 updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
 sources:
+  - resource: "opencode://ses_dde9ce34affeSRMhAPF0x9FgZc"
+    title: Ported the lexical bracket and verified use construction, release and caller observation at gated cuts
   - resource: "opencode://ses_ddecdebc9ffeNo3QZnoQ3mREzX"
     title: Verified post-slice signal order and the synchronous hook-throw boundary against pinned Effect
   - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
@@ -24,6 +26,27 @@ Import `Program<A,E,R>` from `rektide:effna/program`. It describes a success typ
 Run [the one-retry example](../examples/retry.zena) with `zena run examples/retry.zena`. `catchIf` checks the first `Fail` and, on `busy`, resumes with the original description once. A predicate miss keeps the whole cause intact; a `Die` skips typed recovery and retags any `Fail` reasons as defects. `mapError` instead maps every `Fail`, and `flatMapWiden` takes explicit injections from each branch's error type into one common type.
 
 This is an opt-in entry, not a default switch. `rektide:effna` and `rektide:effna/effect` still export callable `Effect<A,E,R>`; existing Scope, Layer, and scheduled retry consumers have not moved to `Program`.
+
+## Close one handle before returning
+
+Use `acquireUseRelease` when one Program owns the handle for exactly one use. For example, give a file check lazy open, count and close operations. All three see the same path environment; the caller gets the count only after close finishes.
+
+```zena
+import {Result} from 'zena:core';
+import {Exit, Program, acquireUseRelease, fromFutureResult} from 'rektide:effna/program';
+
+function checkFile(open: (path: String) => Future<Result<i32, String>>,
+    count: (fd: i32) => Future<Result<i32, String>>,
+    close: (fd: i32) => Future<Result<null, String>>): Program<i32, String, String> {
+  return acquireUseRelease<i32, i32, String, String>(fromFutureResult<i32, String, String>(open),
+    (fd: i32) => fromFutureResult<i32, String, String>((_: String) => count(fd)),
+    (fd: i32, used: Exit<i32, String>) => fromFutureResult<null, String, String>((_: String) => close(fd)));
+}
+```
+
+Failed acquisition calls neither callback. Once acquired, the handle is released exactly once, even if constructing the use Program throws. **Start work inside the returned Program:** a stop requested during open still allows the use factory to be called, but can prevent `count(fd)` from running. An enclosing masked finalizer keeps use masked as well. Release sees the use `Exit` and runs protected; stop can wait indefinitely for a close that does not finish.
+
+Choose one `E` and one `R` for all three Programs; use `mapError` to inject distinct typed errors into a common type. A close failure can fail the check even after a successful count. If both use and release fail, inspect the resulting reasons as below. [Gated examples and exact exits](../design/execution/scope-bracket0.gpt62a.md#acceptance-and-evidence).
 
 ## Observe the whole cause
 

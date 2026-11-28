@@ -1,0 +1,95 @@
+import {Completer, TaskGroup, scheduleMicrotask} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Exit, Failure, Fiber, Interrupt, Program, StopController, Success, acquireUseRelease,
+  fail, fromFutureResult, mapError, runFutureExit, succeed, sync} from 'rektide:effna/program';
+
+type Answer = Exit<i32, String>;
+type P = Program<i32, String, null>;
+type Close = Program<null, String, null>;
+
+function onlyInterrupt(x: Answer): boolean {
+  return x is Failure<String> && x.cause.length == 1 && x.cause.reason(0) is Interrupt;
+}
+
+// With budget one, the microtask runs after this instruction and before the
+// next, including between successful acquisition and installation of OnExit.
+async function budgetStop(fromAcquire: boolean): Future<void> {
+  let stop = new StopController();
+  var events = '';
+  let request = (): void => { events += ' stop'; stop.stop(); };
+  let acquire = sync<i32, String, null>((_: null): i32 => {
+    events += ' open'; if (fromAcquire) { scheduleMicrotask(request); } return 7;
+  });
+  let p = acquireUseRelease<i32, i32, String, null>(acquire, (h: i32): P => {
+    events += ` factory:${h}`; if (!fromAcquire) { scheduleMicrotask(request); }
+    return fail<i32, String, null>('unexecuted');
+  }, (h: i32, x: Answer): Close => {
+    events += ` close:${h}:${onlyInterrupt(x)}`; return succeed<null, String, null>(null);
+  });
+  equal(onlyInterrupt(await runFutureExit(p, null, 1, stop.signal)), true);
+  equal(events, if (fromAcquire) ' open stop factory:7 close:7:true' else ' open factory:7 stop close:7:true');
+}
+
+async function nativeOwner(cancelInUse: boolean): Future<void> {
+  let owner = new TaskGroup();
+  let entered = new Completer<void>();
+  let useGate = new Completer<i32>();
+  let closing = new Completer<void>();
+  let closeGate = new Completer<void>();
+  var events = '';
+  var saved: Fiber<i32, String>? = null;
+  let p = acquireUseRelease<i32, i32, String, null>(succeed<i32, String, null>(7), (h: i32): P =>
+    fromFutureResult<i32, String, null>(async (_: null): Future<Result<i32, String>> => {
+      entered.complete(); try { let n = await useGate.future; return (true, n); }
+      cancel { events += ' drained'; }
+    }), (h: i32, x: Answer): Close => {
+      events += ` close:${h}:${if (onlyInterrupt(x)) 'interrupt' else if (x is Success<i32>) `${x.value}` else 'wrong'}`;
+      return fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+        closing.complete(); await closeGate.future; events += ' closed'; return (true, null);
+      });
+    });
+  let running = owner.spawn(() => runFutureExit(p, null, 1, null, (f: Fiber<i32, String>): void => { saved = f; }));
+  let joined = owner.join();
+  await entered.future;
+  if (cancelInUse) { owner.cancel(); } else { useGate.complete(42); }
+  await closing.future;
+  let handle = saved; if (handle == null) { throw new Error('no fiber'); }
+  let observed = handle.awaitExit();
+  if (!cancelInUse) { owner.cancel(); }
+  equal(running.isCompleted || joined.isCompleted || observed.isCompleted, false);
+  closeGate.complete();
+  equal(onlyInterrupt(await observed), true);
+  var cancelled = false;
+  let waiter = new TaskGroup();
+  waiter.spawn(async (): Future<void> => { try { await running; } cancel { cancelled = true; } });
+  await waiter.join(); await joined;
+  equal(cancelled, true);
+  equal(events, if (cancelInUse) ' drained close:7:interrupt closed' else ' close:7:42 closed');
+}
+
+final class Inputs { base: i32; name: String; new(this.base, this.name); }
+async function nestedReuse(): Future<void> {
+  var events = '';
+  var opened = 0;
+  let number = sync<i32, i32, Inputs>((env: Inputs): i32 => { opened += 1; return env.base + opened; });
+  let acquire = mapError<i32, i32, String, Inputs>(number, (n: i32): String => `open:${n}`);
+  let inner = acquireUseRelease<i32, i32, String, Inputs>(acquire, (h: i32) => succeed<i32, String, Inputs>(h),
+    (h: i32, _: Answer) => sync<null, String, Inputs>((env: Inputs): null => { events += ` ${env.name}:${h}`; return null; }));
+  let outer = acquireUseRelease<i32, i32, String, Inputs>(acquire, (_: i32) => inner,
+    (h: i32, _: Answer) => sync<null, String, Inputs>((env: Inputs): null => { events += ` ${env.name}:${h}`; return null; }));
+  let first = await runFutureExit(outer, new Inputs(10, 'a'));
+  let second = await runFutureExit(outer, new Inputs(20, 'b'));
+  equal(first is Success<i32> && first.value == 12, true);
+  equal(second is Success<i32> && second.value == 24, true);
+  equal(events, ' a:12 a:11 b:24 b:23');
+}
+
+export let tests = suite('lexical Program bracket', () => {
+  test('yield between successful acquisition and bind', () => budgetStop(true));
+  test('yield after factory and before use entry', () => budgetStop(false));
+  test('native owner cancels while using handle', () => nativeOwner(true));
+  test('native owner cancels while releasing handle', () => nativeOwner(false));
+  test('nested release and fresh handles on reuse', () => nestedReuse());
+});

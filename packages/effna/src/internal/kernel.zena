@@ -80,6 +80,19 @@ final class OnExit extends Node {
   new(this.source, this.release) : super();
 }
 
+// Lower the bracket per evaluation: neither the inherited depth nor a live
+// resource is stored on a description shared by multiple runs.
+final class Bracket extends Node {
+  masked: (inherited: i32) => Node;
+  new(this.masked) : super();
+}
+
+final class EnterUse extends Node {
+  inherited: i32;
+  body: Node;
+  new(this.inherited, this.body) : super();
+}
+
 final class Native extends Node {
   register: (env: anyref, park: Park) => NativeRegistration;
   new(this.register) : super();
@@ -101,7 +114,12 @@ final class RestoreExit {
   new(this.body, this.mask);
 }
 
-type Frame = Bind | ContinueCause | OnExit | RestoreExit;
+final class RestoreMask {
+  depth: i32;
+  new(this.depth);
+}
+
+type Frame = Bind | ContinueCause | OnExit | RestoreExit | RestoreMask;
 
 /** Constructible only by this module; A, E and R are the types at its boundary. */
 export final class Effect<A, E, R> {
@@ -216,6 +234,18 @@ export function fromExit<A, E, R>(outcome: Exit<A, E>): Effect<A, E, R> {
 
 export function onExit<A, E, R>(p: Effect<A, E, R>, release: (exit: Exit<A, E>) => Effect<null, E, R>): Effect<A, E, R> {
   return new Effect<A, E, R>.[create](new OnExit(p.[raw](), (outcome: Outcome): Node => release(decode<A, E>(outcome)).[raw]()));
+}
+
+/** Own one acquired handle until release finishes. The use factory is
+ * protected; the Program it returns inherits the caller's interruptibility. */
+export function acquireUseRelease<H, A, E, R>(acquire: Effect<H, E, R>, use: (h: H) => Effect<A, E, R>,
+    release: (h: H, used: Exit<A, E>) => Effect<null, E, R>): Effect<A, E, R> {
+  let bracket = new Bracket((m: i32): Node => new Bind(acquire.[raw](), (value: anyref): Node => {
+    let h = unpack<H>(value);
+    return new OnExit(new Suspend((_: anyref): Node => new EnterUse(m, use(h).[raw]())),
+      (outcome: Outcome): Node => release(h, decode<A, E>(outcome)).[raw]());
+  }));
+  return new Effect<A, E, R>.[create](bracket);
 }
 
 /** Offer once before successful settlement. Return NativeDone only when no
@@ -382,6 +412,20 @@ final class Run {
     } else if (node is OnExit) {
       this.frames.push(node);
       this.node = node.source;
+    } else if (node is Bracket) {
+      let inherited = this.mask;
+      this.frames.push(new RestoreMask(inherited));
+      this.mask += 1;
+      this.node = node.masked(inherited);
+    } else if (node is EnterUse) {
+      this.frames.push(new RestoreMask(this.mask));
+      this.mask = node.inherited;
+      if (this.mask == 0 && this.#requested) {
+        // Discard an unstarted body, even an immediate FailCause. It did
+        // not execute, so it has no cause to combine with the interrupt.
+        this.#pending = false;
+        this.node = new FailCause(causeOf<Payload>(new Interrupt()));
+      } else { this.node = node.body; }
     } else if (node is Sync) {
       try { this.node = new Succeed(node.evaluate(this.env)); }
       catch (error) { this.node = defect<Error>(error); }
@@ -427,6 +471,12 @@ final class Run {
       this.mask += 1;
       try { this.node = frame.release(outcome); }
       catch (error) { this.node = defect<Error>(error); }
+    } else if (frame is RestoreMask) {
+      this.mask = frame.depth;
+      if (this.mask == 0 && this.#requested) {
+        this.#pending = true;
+        this.deliverInterrupt();
+      }
     } else {
       this.mask = frame.mask;
       try { this.node = combineFinalizer(frame.body, outcome); }

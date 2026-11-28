@@ -108,6 +108,15 @@ node conformance/run.ts
 See the Effna [retry guide](../doc/retry.md) and [scope guide](../doc/scope.md)
 for the timing and cancellation contracts outside these comparisons.
 
+**Which upstream async primitive are you comparing?** Run
+`node design/execution/witness/host-interrupt-reference.ts` from the repo root for
+four Effect-only controls at the same pin. Resolving a native Promise and aborting
+in the same turn gives `Interrupt`; directly resuming a parked `Effect.callback`
+with `succeed(42)` before abort gives `Success(42)`. Aborting foreign work can
+precede its settlement, whereas an interruption cleanup explicitly returned by
+`Effect.callback` runs before the fiber publishes its exit. Use the corresponding
+primitive when writing a paired test. These controls are not Effna parity cases.
+
 The [incremental NDJSON cases](incremental-lines-contract.ts) compare framing, EOF, early rejection, and a typed read error against upstream `Stream.decodeText` and `Stream.splitLines`. Two differences are checked on purpose: Effect accepts bare CR as a line terminator and replaces malformed UTF-8; the checker uses LF or CRLF and reports malformed UTF-8 as a typed record error with its line number.
 
 The [notice queue cases](notice-queue-contracts.ts) gate the delivery of Ada while Ben is buffered and Cy's offer is waiting. Graceful `end` lets the worker deliver all three in order. Immediate `shutdown` refuses Cy, drops Ben, and lets Ada's in-flight delivery finish. The terminal take on shutdown gives `Interrupt` on Effect and `TakeStop.Shutdown` on Effna.

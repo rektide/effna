@@ -1,0 +1,91 @@
+import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Exit, Failure, Fiber, HookErrorPolicy, Interrupt, Program, Success,
+  fromFutureResult, onExit, runFutureExit, setDefaultHookErrorPolicy} from 'rektide:effna/program';
+
+type Answer = Exit<String, String>;
+
+async function checkPolicy(global: HookErrorPolicy, explicit: boolean, expected: HookErrorPolicy): Future<void> {
+  let marker = new Error('hook failed');
+  let bodyGate = new Completer<String>();
+  let releaseGate = new Completer<void>();
+  var releases = 0;
+  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+    let value = await bodyGate.future;
+    return (true, value);
+  });
+  let p = onExit(body, (_: Answer): Program<null, String, null> =>
+    fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+      releases += 1; await releaseGate.future; return (true, null);
+    }));
+  var handle: Fiber<String, String>? = null;
+  let hook = (fiber: Fiber<String, String>): void => {
+    handle = fiber;
+    // A host may start another run, or change its defaults, from inside the hook.
+    setDefaultHookErrorPolicy(if (expected == HookErrorPolicy.Propagate)
+      HookErrorPolicy.InterruptAndDrain else HookErrorPolicy.Propagate);
+    throw marker;
+  };
+  let old = setDefaultHookErrorPolicy(global);
+  var result: Future<Answer>? = null;
+  var caught: Error? = null;
+  try {
+    result = if (explicit) runFutureExit(p, null, 256, null, hook, expected)
+      else runFutureExit(p, null, 256, null, hook);
+  } catch (error) { caught = error; }
+  finally { setDefaultHookErrorPolicy(old); }
+
+  let fiber = handle;
+  if (fiber == null) { throw new Error('hook did not receive the fiber'); }
+  drainMicrotasks();
+  if (expected == HookErrorPolicy.Propagate) {
+    equal(caught === marker, true); equal(result == null, true); equal(releases, 0);
+    bodyGate.complete('still live'); releaseGate.complete();
+    let exit = await fiber.awaitExit();
+    equal(exit is Success<String> && exit.value == 'still live', true);
+  } else {
+    equal(caught == null, true);
+    let running = result;
+    if (running == null) { throw new Error('no owning future for drain'); }
+    equal(releases, 1); equal(running.isCompleted, false); equal(fiber.isDone, false);
+    releaseGate.complete();
+    var failure: Error? = null;
+    try { await running; } catch (error) { failure = error; }
+    equal(failure === marker, true);
+    let exit = await fiber.awaitExit();
+    equal(exit is Failure<String> && exit.cause.length == 1 && exit.cause.reason(0) is Interrupt, true);
+  }
+  equal(releases, 1);
+}
+
+export let tests = suite('start hook error policy', () => {
+  test('a run snapshots the global setting before the hook', async (): Future<void> => {
+    await checkPolicy(HookErrorPolicy.Propagate, false, HookErrorPolicy.Propagate);
+    await checkPolicy(HookErrorPolicy.InterruptAndDrain, false, HookErrorPolicy.InterruptAndDrain);
+  });
+  test('a per-run setting overrides either global default', async (): Future<void> => {
+    await checkPolicy(HookErrorPolicy.InterruptAndDrain, true, HookErrorPolicy.Propagate);
+    await checkPolicy(HookErrorPolicy.Propagate, true, HookErrorPolicy.InterruptAndDrain);
+  });
+  test('owner cancellation during opt-in drain still waits for release and stays native', async (): Future<void> => {
+    let owner = new TaskGroup();
+    let release = new Completer<void>();
+    var closing = false;
+    let p = onExit(fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+      await new Completer<void>().future; return (true, 'unexpected');
+    }), (_: Answer): Program<null, String, null> =>
+      fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+        closing = true; await release.future; return (true, null);
+      }));
+    let hook = (_: Fiber<String, String>): void => { throw new Error('hook failed'); };
+    let running = owner.spawn(() => runFutureExit(p, null, 256, null, hook, HookErrorPolicy.InterruptAndDrain));
+    drainMicrotasks(); equal(closing, true);
+    owner.cancel(); drainMicrotasks(); equal(running.isCompleted, false);
+    let observers = new TaskGroup();
+    var cancelled = false;
+    observers.spawn(async (): Future<void> => { try { await running; } cancel { cancelled = true; } });
+    release.complete(); await observers.join(); await owner.join(); equal(cancelled, true);
+  });
+});

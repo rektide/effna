@@ -5,5 +5,5 @@ export {Effect as Program, succeed, fail, failCause, die, sync, suspend,
 export {Exit, Success, Failure, Cause, Reason, Fail, Die, Interrupt,
   causeOf, causeFromReasons, failReason, dieReason, combine, mapFail} from './internal/outcome.zena';
 export {fromFutureResult} from './internal/future-result.zena';
-export {runFutureExit} from './internal/run-future.zena';
+export {runFutureExit, HookErrorPolicy, setDefaultHookErrorPolicy} from './internal/run-future.zena';
 export {StopController, StopSignal} from './internal/stop.zena';

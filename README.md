@@ -45,7 +45,7 @@ sources:
 
 # effna
 
-See the [development roadmap](ROADMAP.md) for the supported-core target, cross-language comparison work, and the next downstream adoption milestone.
+For the next implementation session, start with the [runner closeout and resource-bracket handoff](HANDOFF.md). The [development roadmap](ROADMAP.md) covers the supported-core target and downstream adoption milestones.
 
 **How does shutdown work?** The [execution diagrams](doc/architecture/README.md) follow callable Scope and interpreted Program from start through cleanup to what an independent observer can read.
 

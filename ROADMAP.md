@@ -101,7 +101,7 @@ The epics identify owners; the fronts describe what changes for a consumer. Thes
 
 ### Proposed briefs for the interpreted lifetime front
 
-**Current handoff:** the external runner ticket is closed. For the next bounded change, see [`effna-scope-bracket`: one resource, one use, one release](HANDOFF.md#recommended-next-ticket-effna-scope-bracket). It is the first recommended step toward the file caller below.
+**Current handoff:** external runner cancellation and the [interpreted resource bracket](design/execution/scope-bracket0.gpt62a.md) are verified. The next step is to [qualify one NDJSON file check](HANDOFF.md#next-qualify-one-ndjson-file-check) using the public bracket.
 
 This is a sequence within one front, not a priority order across Effna. These briefs are acceptance slices across waves, conditional on accepting the [scoped kernel direction](design/execution/kernel-decision0.gpt62s.md). Keep one writer on kernel and outcome code; independent framing comparison or downstream qualification can proceed without editing either.
 

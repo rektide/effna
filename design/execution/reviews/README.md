@@ -6,7 +6,7 @@ resource: /design/execution/reviews/README.md
 status: reviewed
 generated: { by: "model:openai/gpt-6.2-astra#xhigh", at: 2026-11-23 }
 sources:
-  - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Joined three reviews and two companion studies, corrected the owning-future contract and integrated the architecture diagrams }
+  - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Joined the stop reviews and checked which timing differences survive comparing the corresponding pinned Effect adapters }
   - { resource: /design/execution/reviews/external-stop0.gpt62am.md, title: Astra medium — request authority, drain and terminal observation }
   - { resource: /design/execution/reviews/external-stop0.gpt62s.md, title: Sol high — second adapter, early outer teardown and retention }
   - { resource: /design/execution/reviews/external-stop0.glm54max.md, title: GLM 5.4 — mutation checks, offer-to-exit timing and listener invariants }
@@ -21,7 +21,7 @@ Three reviewers examined the [same public document at `3339b254`](https://github
 | Decision | Consequence for callers and implementers |
 |---|---|
 | **Correct the drain boundary.** | Sol's ordinary async adapter could finish its `finally` and group join while release was held. Register the actual `runFutureExit` future or shield-drain it in the adapter before resource-dependent teardown. The [public guide](../../../doc/program.md#own-the-run-or-just-observe-it) now distinguishes that future from either an enclosing frame or a fiber observer. |
-| **Treat a native offer and a terminal win as different events.** | During the turn between an accepted offer and driver consumption, stop can still interrupt the run. GLM's pinned Effect callback witness resumed inline; the four paired `stop-*` cases do not imply identical callback timing. A race must secure its winner before broadcasting, or address only losers (`effna-program-race`). |
+| **Treat a native offer and a terminal win as different events.** | Effna can interrupt after a native offer and before the driver consumes it. The [upstream control](../witness/host-interrupt-reference.ts) resolves and immediately aborts on the same JS stack: `Effect.callback` returns `Success(42)` after a direct `resume(succeed(42))`, whereas `Effect.promise` over a native Promise returns `Interrupt` after `resolve(42)`. The callback witness is specific to its adapter. Neither case specifies the winner policy of `Effect.race`; compare that operation directly for `effna-program-race`. |
 | **Keep callback registration private; leave visit order unspecified.** | The stop audience consists of kernel interrupt requests. A user callback that throws could prevent delivery to later runs if admitted to this implementation. A broader API would need its own error policy. The [reentrancy test](../../../packages/effna/test/external-stop_test.zena) now checks identity removal without fixing the traversal order. |
 | **Model registration, delivery and publication independently.** | Stop consumes each registration before requesting; ordinary terminal completion removes its own remaining registration. Zero listeners can coexist with pending releases. A live runner gets the combined cause; a natively cancelled runner future drains but supplies no `Exit` to its waiters. |
 

@@ -8,9 +8,11 @@ generated:
   by: model:openai/gpt-6.2-astra
   at: 2026-11-19
 updated:
-  by: model:openai/gpt-6.2-astra#xhigh
-  at: 2026-11-23
+  by: model:openai/gpt-6.2-astra
+  at: 2026-11-28
 sources:
+  - resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9"
+    title: Chose one public Effect and pinned upstream usage as the pattern for the Zena port
   - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
     title: Linked the callable and interpreted run-lifetime architecture
   - resource: "opencode://ses_e05499a46ffeh9thlPHDvm13vP"
@@ -44,6 +46,8 @@ sources:
 ---
 
 # effna
+
+**API direction: mirror [Effect 4.1.4](https://github.com/Effect-TS/effect/tree/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect).** Port its public operations under their upstream names and in their corresponding modules. A file check and a whole batch should compose as the same lazy `Effect<A, E, R>`; the application supplies required services and runs the result at its boundary. Make today’s interpreted `Program` that public `Effect` and retire the callable type. Translate host concepts where needed (`runPromiseExit` → `runFutureExit`), and compare observable behavior with the pinned tests. The [module crosswalk](design/execution/layout0.gpt62a.md#crosswalk) maps this target; the usage below describes the package as it ships today.
 
 For the next implementation session, start with the [runner closeout and resource-bracket handoff](HANDOFF.md). The [development roadmap](ROADMAP.md) covers the supported-core target and downstream adoption milestones.
 

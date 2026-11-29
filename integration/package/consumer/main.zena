@@ -1,84 +1,51 @@
-import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
+import {Completer} from 'zena:async';
 import {Result} from 'zena:core';
 import {JsonArray, JsonObject, stringify} from 'zena:json';
-import {Effect, sync} from 'rektide:effna';
-import {fail, flatMap, succeed} from 'rektide:effna/effect';
-import {Defect, Failure, Interrupted, Success, awaitExit} from 'rektide:effna/exit';
-import {Scope, acquireRelease, scoped} from 'rektide:effna/scope';
+import {Effect, StopController, acquireUseRelease, fail, fromFutureResult, runFutureExit, succeed, sync} from 'rektide:effna';
+import {Exit, Success} from 'rektide:effna/exit';
+import {Fail, Interrupt} from 'rektide:effna/cause';
+import {Fiber} from 'rektide:effna/fiber';
+import {checkBase} from './base-probe.zena';
 
-final class Refused {
-  reason: String;
-  new(this.reason);
-}
-
-type Send = Effect<String, Refused, null>;
+type Send = Effect<String, String, null>;
 
 async function sendNotice(mode: String): Future<void> {
-  let trace = new JsonArray();
-  let parked = new Completer<void>();
-  let block = new Completer<void>();
-  let closing = new Completer<void>();
-  let release = new Completer<void>();
-  let faults = new GrowableArray<Error>();
-
-  let send = scoped<String, Refused, null>((scope: Scope): Send => {
-    let mailer = acquireRelease<String, Refused, null>(
-      scope, sync<String, Refused, null>(() => { trace.push('open:mailer'); return 'mailer'; }),
-      async (name: String, _: null): Future<void> => {
-        trace.push(`close:${name}`);
-        closing.complete();
-        await release.future;
-        trace.push(`closed:${name}`);
-      },
-    );
-    return flatMap<String, String, Refused, null>(mailer, (name: String): Send => {
-      trace.push(`send:${name}:ada`);
-      if (mode == 'refusal') { return fail<String, Refused, null>(new Refused('mailbox-full')); }
-      if (mode == 'interruption') {
-        return async (_: null): Future<Result<String, Refused>> => {
-          trace.push('parked');
-          parked.complete();
-          await block.future;
-          return (true, 'unexpected resume');
-        };
-      }
-      return succeed<String, Refused, null>('receipt:7');
-    });
-  }, faults);
-
-  let owner = new TaskGroup();
-  let worker = owner.spawn(() => send(null));
-  let observation = awaitExit<String, Refused>(worker);
-  if (mode == 'interruption') {
-    await parked.future;
-    trace.push('interrupt:request');
-    owner.cancel();
+  let trace = new JsonArray(); let native = new JsonArray();
+  let parked = new Completer<void>(); let wait = new Completer<void>();
+  let closing = new Completer<void>(); let release = new Completer<void>();
+  let send = acquireUseRelease<String, String, String, null>(
+    sync<String, String, null>((): String => { trace.push('open:mailer'); return 'mailer'; }),
+    (mailer: String): Send => {
+      trace.push(`send:${mailer}:ada`);
+      if (mode == 'refusal') { return fail<String, String, null>('mailbox-full'); }
+      if (mode == 'interruption') { return fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+        trace.push('parked'); parked.complete(); await wait.future; return (true, 'unexpected resume');
+      }); }
+      return succeed<String, String, null>('receipt:7');
+    }, (mailer: String, _: Exit<String, String>) => fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+      trace.push(`close:${mailer}`); closing.complete(); await release.future; trace.push(`closed:${mailer}`); return (true, null);
+    }));
+  let stop = new StopController();
+  var handle: Fiber<String, String>? = null;
+  let running = runFutureExit(send, null, 256, stop.signal, (f: Fiber<String, String>): void => { handle = f; });
+  let worker = handle; if (worker == null) { throw new Error('expected suspended check'); }
+  let observed = worker.awaitExit();
+  if (mode == 'interruption') { await parked.future; trace.push('interrupt:request'); stop.stop(); }
+  await closing.future; trace.push(`held:worker=${worker.isDone}:observer=${observed.isCompleted}`);
+  trace.push('release:go'); release.complete(); let x = await observed; await running; trace.push('observed');
+  if (x is Success<String>) { native.push('Exit.Success'); native.push(x.value); }
+  else {
+    native.push('Exit.Failure');
+    if (x.cause.length != 1) { throw new Error('unexpected cause'); }
+    let r = x.cause.reason(0);
+    if (r is Fail<String>) { native.push(`Fail:${r.error}`); }
+    else if (r is Interrupt) { native.push('Interrupt'); } else { throw new Error('unexpected defect'); }
   }
-  await closing.future;
-  drainMicrotasks();
-  trace.push(`held:worker=${worker.isCompleted}:observer=${observation.isCompleted}`);
-  trace.push('release:go');
-  release.complete();
-
-  let exit = await observation;
-  trace.push('observed');
-  if (faults.length != 0) { throw new Error('unexpected release fault'); }
-  let native = new JsonArray();
-  if (exit is Success<String>) { native.push('Success'); native.push(exit.value); }
-  else if (exit is Failure<Refused>) { native.push('Failure'); native.push(exit.error.reason); }
-  else if (exit is Interrupted) { native.push('Interrupted'); }
-  else if (exit is Defect) { throw exit.error; }
-  await owner.join();
-
-  let record = new JsonObject();
-  record['scenario'] = mode;
-  record['trace'] = trace;
-  record['native'] = native;
+  let record = new JsonObject(); record['scenario'] = mode; record['trace'] = trace; record['native'] = native;
   console.log(`QUICKSTART ${stringify(record)}`);
 }
 
 export async function main(): Future<void> {
-  await sendNotice('success');
-  await sendNotice('refusal');
-  await sendNotice('interruption');
+  await checkBase(false); await checkBase(true);
+  await sendNotice('success'); await sendNotice('refusal'); await sendNotice('interruption');
 }

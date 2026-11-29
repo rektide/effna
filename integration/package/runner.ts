@@ -10,7 +10,7 @@ const root = resolve(here, '../..');
 const deps = join(root, 'conformance/.deps');
 const zenaPin = '7e040feb3c2d78aa2479640be43fb4dfecd51946';
 const effectPin = '82904fe2d693f175e1cad7e0d755d6538ae8490a';
-const required = 'src/internal/scope-policy.zena';
+const required = 'src/internal/future-result.zena';
 const exec = promisify(execFile);
 
 function run(file: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) {
@@ -76,6 +76,7 @@ async function consumer(scratch: string, variant: string, staged: string) {
   await mkdir(app, { recursive: true });
   await Promise.all([
     cp(staged, pkg, { recursive: true }),
+    copyFile(join(root, 'conformance/base-probe.zena'), join(app, 'base-probe.zena')),
     ...['main.zena', 'zena-package.json'].map((file) => copyFile(join(here, 'consumer', file), join(app, file))),
   ]);
   return { app, pkg, env: await cleanEnv(dir) };
@@ -85,6 +86,18 @@ async function downstream(zena: string, scratch: string, staged: string) {
   const full = await consumer(scratch, 'full', staged);
   const { stdout } = await run(zena, ['run', '--no-cache', 'main.zena'], full.app, full.env);
   await writeFile(join(scratch, 'full.log'), stdout);
+  for (const [name, code, why] of [
+    ['callable', `import {succeed} from 'rektide:effna';\nexport function main(): void { let p = succeed<i32, String, null>(1); p(null); }`, /not callable|not a function|call.*non-function/i],
+    ['program', `import {Program} from 'rektide:effna/program';\nexport function main(): void {}`, /Library not found: 'rektide:effna\/program'/],
+    ['private', `import {Effect} from 'rektide:effna/internal/kernel';\nexport function main(): void {}`, /Library not found: 'rektide:effna\/internal\/kernel'/],
+  ] as const) {
+    await writeFile(join(full.app, `${name}.zena`), code);
+    await assert.rejects(run(zena, ['build', '--no-cache', '-o', `${name}.wasm`, `${name}.zena`], full.app, full.env), error => {
+      const e = error as { code: number; stdout: string; stderr: string };
+      assert.equal(e.code, 1); assert.match(e.stdout + e.stderr, why);
+      console.log(`REJECT ${name}`); return true;
+    });
+  }
   const withdrawn = await consumer(scratch, 'withdrawn', staged);
   await unlink(join(withdrawn.pkg, required));
   await assert.rejects(
@@ -95,8 +108,7 @@ async function downstream(zena: string, scratch: string, staged: string) {
       assert.equal(code, 1, `Expected a compiler error, not a command or tool failure:\n${diagnostic}`);
       const errors = diagnostic.split(/\r?\n/).filter((line) => line.includes(' - Error: '));
       assert.equal(errors.length, 1, `Expected just the missing import of ${required}:\n${diagnostic}`);
-      assert(errors[0].startsWith(`${withdrawn.pkg}/src/scope.zena:`), `Wrong compilation unit:\n${diagnostic}`);
-      assert.match(errors[0], / - Error: Library not found: '\.\/internal\/scope-policy\.zena'\.$/);
+      assert.match(errors[0], /^main\.zena:\d+:\d+ - Error: Library 'rektide:effna' has no exported member 'fromFutureResult'\.$/);
       console.log(`WITHDRAWN ${required} (compiler exit ${code})\n${diagnostic.trimEnd()}`);
       return true;
     },
@@ -128,6 +140,7 @@ async function reference(scratch: string, checkout: string, checkNdjson: boolean
   const manifest = JSON.parse(await readFile(join(dir, 'packages/effect/package.json'), 'utf8'));
   assert.equal(manifest.version, '4.1.4');
   await copyFile(join(here, 'effect-reference.ts'), join(dir, 'effect-reference.ts'));
+  await copyFile(join(root, 'conformance/base-reference.ts'), join(dir, 'base-reference.ts'));
   const { stdout } = await run(process.execPath, ['effect-reference.ts', dir, ...(checkNdjson ? ['--ndjson'] : [])],
     dir, await cleanEnv(dir));
   await writeFile(join(scratch, 'effect.log'), stdout);
@@ -138,10 +151,17 @@ async function reference(scratch: string, checkout: string, checkNdjson: boolean
 }
 
 function compare(effna: string, effect: string) {
+  const base = (text: string) => text.split(/\r?\n/).filter(l => l.startsWith('CONTRACT ')).map(l => JSON.parse(l.slice(9)));
+  assert.deepEqual(base(effect), [
+    { id: 'base-success', outcome: { kind: 'success', value: '21' }, trace: ['built:0:0', 'ran:1:1'] },
+    { id: 'typed-short-circuit', outcome: { kind: 'failure', value: 'bad' }, trace: ['built:0:0', 'ran:0:0'] },
+  ]);
+  assert.deepEqual(base(effna), base(effect));
+  console.log('MATCH installed base: lazy build, Success(21), Fail(bad) skips continuation');
   const scenarios = [
-    { scenario: 'success', effna: ['Success', 'receipt:7'], effect: ['Exit.Success', 'receipt:7'] },
-    { scenario: 'refusal', effna: ['Failure', 'mailbox-full'], effect: ['Exit.Failure', 'Fail:mailbox-full'] },
-    { scenario: 'interruption', effna: ['Interrupted'], effect: ['Exit.Failure', 'Interrupt:23'] },
+    { scenario: 'success', effna: ['Exit.Success', 'receipt:7'], effect: ['Exit.Success', 'receipt:7'] },
+    { scenario: 'refusal', effna: ['Exit.Failure', 'Fail:mailbox-full'], effect: ['Exit.Failure', 'Fail:mailbox-full'] },
+    { scenario: 'interruption', effna: ['Exit.Failure', 'Interrupt'], effect: ['Exit.Failure', 'Interrupt:23'] },
   ];
   const records = (stdout: string) => stdout.split(/\r?\n/).filter((line) => line.startsWith('QUICKSTART '))
     .map((line) => JSON.parse(line.slice('QUICKSTART '.length)));

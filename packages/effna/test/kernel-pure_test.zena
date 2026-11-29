@@ -1,5 +1,6 @@
 import {suite, test} from 'zena:test';
-import {Effect, SyncExit, die, succeed, fail, failCause, sync, suspend, flatMap, fold, onExit, runSyncAttempt} from '../src/internal/kernel.zena';
+import {Effect, NativeDone, SyncExit, die, succeed, fail, failCause, fromCallback, sync, suspend, flatMap, fold, onExit, runSyncAttempt} from '../src/internal/kernel.zena';
+import {Result} from 'zena:core';
 import {Exit, Failure, Success, Fail, Die, causeOf, combine, failReason, payload} from '../src/internal/outcome.zena';
 
 final class Service {
@@ -28,18 +29,18 @@ function increment(n: i32): Effect<i32, String, Service> {
 // evaluates itself recursively; the next call is under a new Suspend node.
 function dynamic(n: i32): Effect<i32, String, Service> {
   if (n == 0) { return succeed<i32, String, Service>(0); }
-  return suspend<i32, String, Service>((_: Service): Effect<i32, String, Service> =>
+  return suspend<i32, String, Service>((): Effect<i32, String, Service> =>
     flatMap<i32, i32, String, Service>(dynamic(n - 1), increment));
 }
 
 async function reuseAndDecode(): Future<void> {
   let service = new Service('socket');
   var runs = 0;
-  let head = sync<i32, String, Service>((_: Service): i32 => { runs += 1; return 41; });
+  let head = sync<i32, String, Service>((): i32 => { runs += 1; return 41; });
   let middle = flatMap<i32, String, String, Service>(head, (n: i32): Effect<String, String, Service> =>
-    sync<String, String, Service>((env: Service): String => {
+    fromCallback<String, String, Service>((env: Service, resume: (r: Result<String, String>) => boolean): NativeDone => {
       check(n == 41, 'first heterogeneous bind got the wrong input');
-      return env.label + ':42';
+      resume((true, env.label + ':42')); return new NativeDone();
     }));
   let tail = flatMap<String, boolean, String, Service>(middle, (text: String): Effect<boolean, String, Service> =>
     succeed<boolean, String, Service>(text == 'socket:42'));

@@ -2,7 +2,9 @@ import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {Die, Exit, Failure, Interrupt, Program, StopController, fromFutureResult, onExit, runFutureExit} from 'rektide:effna/program';
+import {Die, Interrupt} from 'rektide:effna/cause';
+import {Exit, Failure} from 'rektide:effna/exit';
+import {Effect, StopController, fromFutureResult, onExit, runFutureExit} from 'rektide:effna/effect';
 
 type Answer = Exit<String, String>;
 
@@ -16,7 +18,7 @@ async function observeRunner(running: Future<Answer>): Future<Answer?> {
   return exit;
 }
 
-// One borrowed resource: Program's release is its final user. Observe outer
+// One borrowed resource: Effect's release is its final user. Observe outer
 // adapter teardown separately from the actual runner's settlement.
 async function cancelAdapter(drain: boolean): Future<void> {
   let owner = new TaskGroup();
@@ -28,7 +30,7 @@ async function cancelAdapter(drain: boolean): Future<void> {
   let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
     await new Completer<void>().future; return (true, 'unexpected');
   });
-  let p = onExit(body, (_: Answer): Program<null, String, null> =>
+  let p = onExit(body, (_: Answer): Effect<null, String, null> =>
     fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
       releaseStarted = true;
       await gate.future;
@@ -76,7 +78,7 @@ async function releaseFault(order: StopOrder): Future<void> {
     try { await new Completer<void>().future; return (true, 'unexpected'); }
     cancel { bodyCancels += 1; }
   });
-  let p = onExit(body, (_: Answer): Program<null, String, null> =>
+  let p = onExit(body, (_: Answer): Effect<null, String, null> =>
     fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
       releases += 1;
       await gate.future;
@@ -113,7 +115,7 @@ async function releaseFault(order: StopOrder): Future<void> {
   equal(releases, 1);
 }
 
-export let tests = suite('public Program owner and adapter boundaries', () => {
+export let tests = suite('public Effect owner and adapter boundaries', () => {
   test('an ordinary adapter await can release its resource early', () => cancelAdapter(false));
   test('draining the actual runner protects adapter teardown', () => cancelAdapter(true));
   test('a live runner returns external interruption plus the release defect', () => releaseFault(StopOrder.ExternalOnly));

@@ -1,18 +1,19 @@
 import {Result} from 'zena:core';
-import {Program, Success, catchIf, fromFutureResult, runFutureExit} from 'rektide:effna/program';
+import {Effect, catchIf, fromFutureResult, runFutureExit} from 'rektide:effna/effect';
+import {Success} from 'rektide:effna/exit';
 
-export async function main(): Future<void> {
+export async function checkRetry(): Future<void> {
   var calls = 0;
   let lookup = async (value: i32): Future<Result<i32, String>> => {
     calls += 1;
     if (calls == 1) { return (false, 'busy'); }
     return (true, value);
   };
-  let attempt: Program<i32, String, i32> = fromFutureResult<i32, String, i32>(lookup);
+  let attempt: Effect<i32, String, i32> = fromFutureResult<i32, String, i32>(lookup);
   // Resuming with the original description gives one fresh attempt, with no
   // retry handler around that second attempt.
   let program = catchIf<i32, String, i32>(attempt, (error: String): boolean => error == 'busy',
-    (_: String): Program<i32, String, i32> => attempt);
+    (_: String): Effect<i32, String, i32> => attempt);
   console.log(`built: ${calls} attempts`);
   if (calls != 0) { throw new Error('lookup ran before the runner started'); }
   let answer = await runFutureExit(program, 42);
@@ -24,3 +25,5 @@ export async function main(): Future<void> {
     throw new Error('expected the second lookup to succeed');
   }
 }
+
+export async function main(): Future<void> { await checkRetry(); }

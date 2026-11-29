@@ -1,0 +1,6 @@
+import {suite, test} from 'zena:test';
+import {checkRetry} from '../retry.zena';
+
+export let tests = suite('public Effect example', () => {
+  test('a recovered native failure runs the lookup a second time', () => checkRetry());
+});

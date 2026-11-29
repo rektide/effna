@@ -1,4 +1,0 @@
-import {Result} from 'zena:core';
-
-// Calling the effect starts a run. Only returned errors inhabit E.
-export type Effect<A, E, R> = (env: R) => Future<Result<A, E>>;

@@ -1,8 +1,10 @@
 import {JsonArray, JsonObject, stringify} from 'zena:json';
 import {CancelScope, Completer, currentScope, drainMicrotasks} from 'zena:async';
 import {Result} from 'zena:core';
-import {Die, Exit, Fail, Fiber, Interrupt, Program as Interpreted, StopController, Success, catchIf, causeOf, combine,
-  dieReason, exit, failCause, failReason, fromExit, fromFutureResult, onExit, runFutureExit, suspend} from 'rektide:effna/program';
+import {Die, Fail, Interrupt, causeOf, combine, dieReason, failReason} from 'rektide:effna/cause';
+import {Exit, Success} from 'rektide:effna/exit';
+import {Fiber} from 'rektide:effna/fiber';
+import {Effect as Interpreted, StopController, catchIf, exit, failCause, fromExit, fromFutureResult, onExit, runFutureExit, suspend} from 'rektide:effna/effect';
 
 type Program = Interpreted<String, String, null>;
 type Answer = Exit<String, String>;
@@ -53,7 +55,7 @@ async function capture(program: Program): Future<Answer> {
 
 async function causeReplay(): Future<void> {
   let trace = new JsonArray();
-  let producer = suspend<String, String, null>((_: null): Program => {
+  let producer = suspend<String, String, null>((): Program => {
     trace.push('produce');
     let mixed = combine<String>(causeOf<String>(failReason<String>('typed')),
       causeOf<String>(dieReason<Error>(new Error('raw-defect'))));
@@ -86,7 +88,7 @@ async function multiFailCatchIf(): Future<void> {
 
 async function finalizerDefect(): Future<void> {
   let trace = new JsonArray();
-  let body = suspend<String, String, null>((_: null): Program => {
+  let body = suspend<String, String, null>((): Program => {
     trace.push('body');
     return failCause<String, String, null>(causeOf<String>(failReason<String>('body-failed')));
   });
@@ -144,7 +146,7 @@ async function preStoppedInline(): Future<void> {
   let trace = new JsonArray();
   let stop = new StopController();
   stop.stop();
-  let program = suspend<String, String, null>((_: null): Program => {
+  let program = suspend<String, String, null>((): Program => {
     trace.push('start'); return fromExit<String, String, null>(new Success<String>('inline'));
   });
   let result = await runFutureExit<String, String, null>(program, null, 256, stop.signal);
@@ -237,7 +239,7 @@ async function parkedStartHook(trace: JsonArray, cut: String): Future<void> {
 async function startHook(): Future<void> {
   let trace = new JsonArray();
   let stop = new StopController(); stop.stop();
-  let p = suspend<String, String, null>((_: null): Program => {
+  let p = suspend<String, String, null>((): Program => {
     trace.push('inline:start'); return fromExit<String, String, null>(new Success<String>('inline'));
   });
   let onStart = (_: Fiber<String, String>): void => { trace.push('unexpected inline hook'); };

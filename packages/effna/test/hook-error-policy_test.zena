@@ -2,8 +2,10 @@ import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {Exit, Failure, Fiber, HookErrorPolicy, Interrupt, Program, Success,
-  fromFutureResult, onExit, runFutureExit, setDefaultHookErrorPolicy} from 'rektide:effna/program';
+import {Exit, Failure, Success} from 'rektide:effna/exit';
+import {Fiber} from 'rektide:effna/fiber';
+import {HookErrorPolicy, Effect, fromFutureResult, onExit, runFutureExit, setDefaultHookErrorPolicy} from 'rektide:effna/effect';
+import {Interrupt} from 'rektide:effna/cause';
 
 type Answer = Exit<String, String>;
 
@@ -16,7 +18,7 @@ async function checkPolicy(global: HookErrorPolicy, explicit: boolean, expected:
     let value = await bodyGate.future;
     return (true, value);
   });
-  let p = onExit(body, (_: Answer): Program<null, String, null> =>
+  let p = onExit(body, (_: Answer): Effect<null, String, null> =>
     fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
       releases += 1; await releaseGate.future; return (true, null);
     }));
@@ -75,7 +77,7 @@ export let tests = suite('start hook error policy', () => {
     var closing = false;
     let p = onExit(fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
       await new Completer<void>().future; return (true, 'unexpected');
-    }), (_: Answer): Program<null, String, null> =>
+    }), (_: Answer): Effect<null, String, null> =>
       fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
         closing = true; await release.future; return (true, null);
       }));

@@ -2,15 +2,8 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
-import { cleanupContracts } from './cleanup-contracts.ts';
 import { bracketCases } from './bracket-reference.ts';
 import { maskCases } from './mask-reference.ts';
-import { managedDisposalFault } from './managed-contract.ts';
-import { mapErrorDrain } from './map-error-drain-contract.ts';
-import { journalDeadline, journalDeadlineCallerCancel } from './journal-deadline-contracts.ts';
-import { boundedFilesContracts } from './bounded-files-contract.ts';
-import { noticeQueueEnd, noticeQueueShutdown } from './notice-queue-contracts.ts';
-import { receiptReconcileBeforeCommit, receiptReconcileAfterCommit } from './receipt-reconcile-contracts.ts';
 import { incrementalLinesMatchedCases, incrementalLinesContracts } from './incremental-lines-contract.ts';
 
 const here = import.meta.dirname;
@@ -27,20 +20,10 @@ type Observation = {
 };
 
 const adaptedContracts = new Map<string, { effect: Required<Observation>; effna: Required<Observation> }>([
-  ...cleanupContracts,
-  [managedDisposalFault.effect.id, managedDisposalFault],
-  [mapErrorDrain.effect.id, mapErrorDrain],
-  [journalDeadline.effect.id, journalDeadline],
-  [journalDeadlineCallerCancel.effect.id, journalDeadlineCallerCancel],
-  ...boundedFilesContracts,
-  [noticeQueueEnd.effect.id, noticeQueueEnd],
-  [noticeQueueShutdown.effect.id, noticeQueueShutdown],
-  [receiptReconcileBeforeCommit.effect.id, receiptReconcileBeforeCommit],
-  [receiptReconcileAfterCommit.effect.id, receiptReconcileAfterCommit],
   ...incrementalLinesContracts,
 ]);
 const cases = [
-  'typed-short-circuit', 'retry-exhaustion', 'scope-close',
+  'base-success', 'typed-short-circuit',
   ...adaptedContracts.keys(),
   ...incrementalLinesMatchedCases,
   'program-cause-replay', 'program-catch-if', 'program-finalizer-defect',

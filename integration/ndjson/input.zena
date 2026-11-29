@@ -8,7 +8,6 @@ import {Descriptor, OpenFlags, pathFlagsSymlinkFollow, descriptorFlagsRead,
   ErrorCodeInvalid, ErrorCodeInvalidSeek, ErrorCodeIsDirectory, ErrorCodeLoop, ErrorCodeNameTooLong,
   ErrorCodeNoEntry, ErrorCodeNotDirectory, ErrorCodeNotEmpty, ErrorCodeNotPermitted, ErrorCodeReadOnly,
   ErrorCodeTooManyLinks} from 'wasi:filesystem/types';
-import {Effect} from 'rektide:effna/effect';
 
 export let ChunkSize = 4096;
 
@@ -112,7 +111,7 @@ export final class InputProblem {
   new(this.phase, this.error);
 }
 
-export let openInput: Effect<Input, InputProblem, String> = async (path: String): Future<Result<Input, InputProblem>> => {
+export let openInput: (path: String) => Future<Result<Input, InputProblem>> = async (path: String): Future<Result<Input, InputProblem>> => {
   try {
     let (base, relative) = resolve(path);
     let flags = (0 as u32) as OpenFlags;

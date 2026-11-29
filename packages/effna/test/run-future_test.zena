@@ -5,6 +5,7 @@ import {suite, test} from 'zena:test';
 import {Effect, Fiber, fail, fromNative, onExit, sync} from '../src/internal/kernel.zena';
 import {Exit, Fail, Failure, Interrupt, Success} from '../src/internal/outcome.zena';
 import {runFutureExit} from '../src/internal/run-future.zena';
+import {fromFutureResult} from '../src/internal/future-result.zena';
 
 type Answer = Exit<String, String>;
 type Resume<A> = (answer: Result<A, String>) => boolean;
@@ -15,7 +16,7 @@ function isInterrupt(exit: Answer): boolean {
 
 export let tests = suite('private owning future runner', () => {
   test('invalid budget still fails the returned future', async (): Future<void> => {
-    let p = sync<String, String, null>((_: null): String => 'ok');
+    let p = sync<String, String, null>((): String => 'ok');
     let result = runFutureExit(p, null, 0);
     var message = '';
     try { await result; } catch (error) { message = error.message; }
@@ -23,7 +24,7 @@ export let tests = suite('private owning future runner', () => {
   });
 
   test('returns success and typed failure as Exit values', async (): Future<void> => {
-    let good = await runFutureExit(sync<String, String, String>((env: String): String => 'read:' + env), 'input');
+    let good = await runFutureExit(fromFutureResult<String, String, String>(async (env: String): Future<Result<String, String>> => (true, 'read:' + env)), 'input');
     equal(good is Success<String> && good.value == 'read:input', true);
 
     let bad = await runFutureExit(fail<String, String, null>('missing'), null);
@@ -45,7 +46,7 @@ export let tests = suite('private owning future runner', () => {
   test('a pre-cancelled owner never evaluates the first instruction', async (): Future<void> => {
     let owner = new TaskGroup();
     var starts = 0;
-    let p = sync<String, String, null>((_: null): String => { starts += 1; return 'started'; });
+    let p = sync<String, String, null>((): String => { starts += 1; return 'started'; });
     owner.cancel();
     var hooks = 0;
     let result = owner.spawn(() => runFutureExit(p, null, 1, null, (_: Fiber<String, String>): void => { hooks += 1; }));

@@ -1,0 +1,28 @@
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {Effect, fail, sync} from 'rektide:effna';
+import {Effect as SubpathEffect, flatMap, runFutureExit, succeed} from 'rektide:effna/effect';
+import {Fail} from 'rektide:effna/cause';
+import {Exit, Failure, Success} from 'rektide:effna/exit';
+
+export async function checkBase(bad: boolean): Future<void> {
+  var evaluated = 0; var continued = 0;
+  let trace = new JsonArray();
+  let seed: Effect<i32, String, null> = if (bad) fail<i32, String, null>('bad') else
+    sync<i32, String, null>((): i32 => { evaluated += 1; return 20; });
+  let p: SubpathEffect<i32, String, null> = flatMap<i32, i32, String, null>(seed, (n: i32) => {
+    continued += 1; return succeed<i32, String, null>(n + 1);
+  });
+  trace.push(`built:${evaluated}:${continued}`);
+  let x: Exit<i32, String> = await runFutureExit(p, null);
+  trace.push(`ran:${evaluated}:${continued}`);
+  let outcome = new JsonObject();
+  if (x is Success<i32>) { outcome['kind'] = 'success'; outcome['value'] = `${x.value}`; }
+  else if (x is Failure<String> && x.cause.length == 1) {
+    let r = x.cause.reason(0);
+    if (!(r is Fail<String>)) { throw new Error('expected typed Fail'); }
+    outcome['kind'] = 'failure'; outcome['value'] = r.error;
+  } else { throw new Error('unexpected exit'); }
+  let record = new JsonObject(); record['id'] = if (bad) 'typed-short-circuit' else 'base-success';
+  record['trace'] = trace; record['outcome'] = outcome;
+  console.log(`CONTRACT ${stringify(record)}`);
+}

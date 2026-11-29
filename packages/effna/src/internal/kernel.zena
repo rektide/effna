@@ -52,12 +52,12 @@ function decode<A, E>(outcome: Outcome): Exit<A, E> {
 }
 
 final class Sync extends Node {
-  evaluate: (env: anyref) => anyref;
+  evaluate: () => anyref;
   new(this.evaluate) : super();
 }
 
 final class Suspend extends Node {
-  evaluate: (env: anyref) => Node;
+  evaluate: () => Node;
   new(this.evaluate) : super();
 }
 
@@ -137,12 +137,12 @@ export function die<A, E, R>(error: Error): Effect<A, E, R> {
   return new Effect<A, E, R>.[create](defect<Error>(error));
 }
 
-export function sync<A, E, R>(evaluate: (env: R) => A): Effect<A, E, R> {
-  return new Effect<A, E, R>.[create](new Sync((env: anyref): anyref => pack<A>(evaluate(unpack<R>(env)))));
+export function sync<A, E, R>(evaluate: () => A): Effect<A, E, R> {
+  return new Effect<A, E, R>.[create](new Sync((): anyref => pack<A>(evaluate())));
 }
 
-export function suspend<A, E, R>(evaluate: (env: R) => Effect<A, E, R>): Effect<A, E, R> {
-  return new Effect<A, E, R>.[create](new Suspend((env: anyref): Node => evaluate(unpack<R>(env)).[raw]()));
+export function suspend<A, E, R>(evaluate: () => Effect<A, E, R>): Effect<A, E, R> {
+  return new Effect<A, E, R>.[create](new Suspend((): Node => evaluate().[raw]()));
 }
 
 export function flatMap<A, B, E, R>(p: Effect<A, E, R>, next: (value: A) => Effect<B, E, R>): Effect<B, E, R> {
@@ -263,7 +263,7 @@ export function acquireUseRelease<H, A, E, R>(acquire: Effect<H, E, R>, use: (h:
     release: (h: H, used: Exit<A, E>) => Effect<null, E, R>): Effect<A, E, R> {
   return uninterruptibleMask<A, E, R>((restore: RestoreInterruptibility) =>
     flatMap<H, A, E, R>(acquire, (h: H) => onExit<A, E, R>(
-      suspend<A, E, R>((_: R) => restore.apply<A, E, R>(use(h))),
+      suspend<A, E, R>(() => restore.apply<A, E, R>(use(h))),
       (used: Exit<A, E>) => release(h, used))));
 }
 
@@ -455,10 +455,10 @@ final class Run {
         }
       } catch (error) { this.node = defect<Error>(error); }
     } else if (node is Sync) {
-      try { this.node = new Succeed(node.evaluate(this.env)); }
+      try { this.node = new Succeed(node.evaluate()); }
       catch (error) { this.node = defect<Error>(error); }
     } else if (node is Suspend) {
-      try { this.node = node.evaluate(this.env); }
+      try { this.node = node.evaluate(); }
       catch (error) { this.node = defect<Error>(error); }
     } else {
       throw new Error('kernel: unknown instruction');

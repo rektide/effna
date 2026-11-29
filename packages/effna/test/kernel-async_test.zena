@@ -100,7 +100,7 @@ async function interruptWhileParked(throwsAtConstruction: boolean): Future<void>
     });
     return flatMap<null, null, String, null>(gate, (_: null): P<null> => die<null, String, null>(broken));
   });
-  let outer = onExit(inner, (exit: X<String>): P<null> => sync<null, String, null>((_: null): null => {
+  let outer = onExit(inner, (exit: X<String>): P<null> => sync<null, String, null>((): null => {
     check(isInterruptDie(exit, broken), 'outer lost ordered Interrupt,Die(close)');
     trace.push('outer:Interrupt,Die(close)');
     return null;
@@ -208,7 +208,7 @@ async function settlementChannels(): Future<void> {
 async function budgetPeer(): Future<void> {
   var steps = 0;
   var seen = -1;
-  let leaf = suspend<i32, String, null>((_: null): P<i32> => { steps += 1; return succeed<i32, String, null>(1); });
+  let leaf = suspend<i32, String, null>((): P<i32> => { steps += 1; return succeed<i32, String, null>(1); });
   var p = succeed<i32, String, null>(0);
   for (var i = 0; i < 1024; i += 1) { p = flatMap<i32, i32, String, null>(p, (_: i32): P<i32> => leaf); }
   let fiber = fork(p, null, 8);

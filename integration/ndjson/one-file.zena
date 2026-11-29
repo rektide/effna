@@ -1,5 +1,7 @@
 import {exit, getArguments} from 'zena:cli';
-import {Die, Fail, Failure, Success, runFutureExit} from 'rektide:effna/program';
+import {Die, Fail} from 'rektide:effna/cause';
+import {Failure, Success} from 'rektide:effna/exit';
+import {runFutureExit} from 'rektide:effna/effect';
 import {Problem, checkOneFile, formatProblem} from './check.zena';
 
 export async function main(): Future<void> {
@@ -26,5 +28,5 @@ export async function main(): Future<void> {
       if (let (true, error) = reason.defect.read<Error>()) { throw error; }
     }
   }
-  throw new Error('unexpected one-file Program exit');
+  throw new Error('unexpected one-file Effect exit');
 }

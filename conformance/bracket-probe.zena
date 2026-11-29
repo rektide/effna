@@ -1,12 +1,13 @@
 import {Completer} from 'zena:async';
 import {Result} from 'zena:core';
 import {JsonArray, JsonObject, stringify} from 'zena:json';
-import {Die, Exit, Fail, Failure, Program, StopController, Success, acquireUseRelease, causeOf, failReason, fromExit, fromFutureResult,
-  flatMap, onExit, runFutureExit} from 'rektide:effna/program';
+import {Die, Fail, causeOf, failReason} from 'rektide:effna/cause';
+import {Exit, Failure, Success} from 'rektide:effna/exit';
+import {Effect, StopController, acquireUseRelease, fromExit, fromFutureResult, flatMap, onExit, runFutureExit} from 'rektide:effna/effect';
 
 type Answer = Exit<String, String>;
-type P = Program<String, String, null>;
-type Close = Program<null, String, null>;
+type P = Effect<String, String, null>;
+type Close = Effect<null, String, null>;
 
 function inFinalizer(p: P): P {
   let outer = fromExit<String, String, null>(new Success<String>('outer'));

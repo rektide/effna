@@ -2,7 +2,8 @@ import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {Fiber, StopController, StopSignal, runFutureExit} from 'rektide:effna/program';
+import {Fiber} from 'rektide:effna/fiber';
+import {StopController, StopSignal, runFutureExit} from 'rektide:effna/effect';
 import {Effect, finishStart, flatMap, fork, fromNative, onExit, sync} from '../src/internal/kernel.zena';
 import {Exit, Failure, Interrupt, Success} from '../src/internal/outcome.zena';
 import {stopCount, subscribeStop} from '../src/internal/stop.zena';
@@ -23,7 +24,7 @@ async function throwingHook(stopAfterThrow: boolean): Future<void> {
     trace += 'body;'; let value = await finish.future; resume((true, value));
   });
   let p = onExit(body, (_: Answer): Effect<null, String, null> =>
-    sync<null, String, null>((_: null): null => { trace += 'release;'; return null; }));
+    sync<null, String, null>((): null => { trace += 'release;'; return null; }));
   var saved: Fiber<String, String>? = null;
   var returned: Future<Answer>? = null;
   try {
@@ -59,7 +60,7 @@ export let tests = suite('external stop input', () => {
   test('inline exit skips live registration; a budget yield exposes a stoppable handle even without a signal', async (): Future<void> => {
     let controller = new StopController();
     var starts = 0;
-    let p = sync<String, String, null>((_: null): String => { starts += 1; return 'ok'; });
+    let p = sync<String, String, null>((): String => { starts += 1; return 'ok'; });
     var saved: Fiber<String, String>? = null;
     let save = (fiber: Fiber<String, String>): void => { saved = fiber; };
     let first = await runFutureExit(p, null, 256, controller.signal, save);
@@ -83,7 +84,7 @@ export let tests = suite('external stop input', () => {
     controller.stop(); controller.stop();
     equal(signal.stopped, true);
     var starts = 0;
-    let immediate = sync<String, String, null>((_: null): String => { starts += 1; return 'ok'; });
+    let immediate = sync<String, String, null>((): String => { starts += 1; return 'ok'; });
     let result = await runFutureExit(immediate, null, 256, signal);
     equal(result is Success<String> && result.value == 'ok', true);
     equal(starts, 1);
@@ -91,7 +92,7 @@ export let tests = suite('external stop input', () => {
 
     starts = 0;
     let longer = flatMap<String, String, String, null>(immediate,
-      (value: String): Effect<String, String, null> => sync<String, String, null>((_: null): String => value));
+      (value: String): Effect<String, String, null> => sync<String, String, null>((): String => value));
     equal(interrupted(await runFutureExit(longer, null, 1, signal)), true);
     equal(starts, 0);
   });
@@ -206,8 +207,8 @@ export let tests = suite('external stop input', () => {
     let controller = new StopController();
     var starts = 0;
     let p = flatMap<String, String, String, null>(
-      sync<String, String, null>((_: null): String => { starts += 1; return 'ok'; }),
-      (value: String): Effect<String, String, null> => sync<String, String, null>((_: null): String => value));
+      sync<String, String, null>((): String => { starts += 1; return 'ok'; }),
+      (value: String): Effect<String, String, null> => sync<String, String, null>((): String => value));
     let result = runFutureExit(p, null, 1, controller.signal);
     equal(starts, 0);
     equal(controller.signal.[stopCount](), 1);
@@ -273,7 +274,7 @@ export let tests = suite('external stop input', () => {
     });
     let program = flatMap<String, String, String, null>(body, (value: String): Effect<String, String, null> => {
       continued = true;
-      return sync<String, String, null>((_: null): String => value);
+      return sync<String, String, null>((): String => value);
     });
     let running = runFutureExit(program, null, 256, controller.signal);
     gate.complete();

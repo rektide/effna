@@ -32,25 +32,18 @@ jobs:
           node packages/effna/typetest/kernel-negative.ts
       - name: Compare public behavior with pinned Effect
         run: node conformance/run.ts
-      - name: Verify the comparison catches a changed upstream retry budget
+      - name: Verify the comparison catches a changed upstream continuation
         run: |
           status=0
           node conformance/run.ts --negative-control >control.log 2>&1 || status=$?
           cat control.log
           test "$status" -eq 1
-          test "$(grep '^MISMATCH ' control.log)" = 'MISMATCH retry-exhaustion'
-      - name: Run the isolated NDJSON consumer
+          test "$(grep '^MISMATCH ' control.log)" = 'MISMATCH base-success'
+      - name: Install descriptor tracer and pinned source packer
         run: |
           sudo apt-get update
           sudo apt-get install -y strace
-          integration/ndjson/check.sh
-      - name: Qualify service subprocess cleanup in pinned Zebra
-        env:
-          ZENA_CHECKOUT: conformance/.deps/zena-source
-        run: |
-          git init "$ZENA_CHECKOUT"
-          git -C "$ZENA_CHECKOUT" fetch --depth=1 https://github.com/elematic/zena.git 7e040feb3c2d78aa2479640be43fb4dfecd51946
-          sh integration/zebra/check.sh
-          sh integration/zebra/check-fault.sh
+          git init conformance/.deps/zena-source
+          git -C conformance/.deps/zena-source fetch --depth=1 https://github.com/elematic/zena.git 7e040feb3c2d78aa2479640be43fb4dfecd51946
       - name: Run the downstream quickstart and one-file NDJSON check from the staged archive
         run: node integration/package/check.ts --ndjson

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { runBaseReference } from './base-reference.ts';
 
 const source = pathToFileURL(resolve(process.argv[2], 'packages/effect/src') + '/');
+await runBaseReference(source);
 const [Effect, Deferred, Fiber] = await Promise.all(
   ['Effect', 'Deferred', 'Fiber'].map((name) => import(new URL(`${name}.ts`, source).href)),
 );

@@ -56,7 +56,7 @@ final class Fixture {
   }
 
   program(mode: Mode): Effect<String, String, null> {
-    let acquire = sync<null, String, null>((_: null): null => {
+    let acquire = sync<null, String, null>((): null => {
       let file = this.#available;
       if (file == null) { throw new Error('descriptor already acquired'); }
       this.#available = null;
@@ -80,7 +80,7 @@ final class Fixture {
     });
     return onExit(flatMap<null, String, String, null>(acquire, (_: null) => body), (_) => {
       if (mode != Mode.Interrupted) {
-        return sync<null, String, null>((_: null): null => { this.close(); return null; });
+        return sync<null, String, null>((): null => { this.close(); return null; });
       }
       return fromNative<null, String, null>(async (_: null, _resume: (answer: Result<null, String>) => boolean): Future<void> => {
         this.releaseEntered.complete();

@@ -2,9 +2,9 @@ import {Completer, TaskGroup, checkCancellation, drainMicrotasks} from 'zena:asy
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {AsyncHandoff, Cause, Die, Exit, Fail, Failure, Interrupt, Program, Success, SyncAttempt, SyncExit,
-  causeOf, combine, failCause, failReason, flatMap, flatMapWiden, foldCause, fromFutureResult, map,
-  mapError, mapFail, onExit, runFutureExit, runSyncAttempt, succeed, sync} from 'rektide:effna/program';
+import {AsyncHandoff, Effect, SyncAttempt, SyncExit, failCause, flatMap, flatMapWiden, foldCause, fromFutureResult, map, mapError, onExit, runFutureExit, runSyncAttempt, succeed, sync} from 'rektide:effna/effect';
+import {Cause, Die, Fail, Interrupt, causeOf, combine, failReason, mapFail} from 'rektide:effna/cause';
+import {Exit, Failure, Success} from 'rektide:effna/exit';
 
 async function finish<A, E>(attempt: SyncAttempt<A, E>): Future<Exit<A, E>> {
   if (attempt is SyncExit<A, E>) { return attempt.exit; }
@@ -28,13 +28,13 @@ export let tests = suite('public interpreted programs', () => {
   test('composes a lazy native leaf and reuses it with distinct environments', async (): Future<void> => {
     let gate = new Completer<void>();
     var starts = 0;
-    let leaf: Program<i32, String, i32> = fromFutureResult<i32, String, i32>(async (env: i32): Future<Result<i32, String>> => {
+    let leaf: Effect<i32, String, i32> = fromFutureResult<i32, String, i32>(async (env: i32): Future<Result<i32, String>> => {
       starts += 1;
       if (env == 20) { await gate.future; }
       return (true, env);
     });
-    let p: Program<i32, String, i32> = flatMap<i32, i32, String, i32>(leaf,
-      (value: i32): Program<i32, String, i32> => succeed<i32, String, i32>(value + 1));
+    let p: Effect<i32, String, i32> = flatMap<i32, i32, String, i32>(leaf,
+      (value: i32): Effect<i32, String, i32> => succeed<i32, String, i32>(value + 1));
     equal(starts, 0);
 
     let pending = runSyncAttempt(p, 20);
@@ -52,7 +52,7 @@ export let tests = suite('public interpreted programs', () => {
 
   test('constructs and reads a cause through the public types', async (): Future<void> => {
     let cause: Cause<String> = causeOf<String>(failReason<String>('missing'));
-    let p: Program<i32, String, null> = failCause<i32, String, null>(cause);
+    let p: Effect<i32, String, null> = failCause<i32, String, null>(cause);
     let exit = await finish<i32, String>(runSyncAttempt(p, null));
     if (!(exit is Failure<String>)) { throw new Error('expected Failure'); }
     equal(exit.cause.length, 1);
@@ -62,14 +62,14 @@ export let tests = suite('public interpreted programs', () => {
 
   test('maps a complete cause and widens independently typed program errors', async (): Future<void> => {
     let input = map<i32, String, i32, null>(succeed<i32, i32, null>(42), (value: i32): String => `${value}`);
-    let p = flatMapWiden<String, String, i32, String, String, null>(input, (text: String): Program<String, String, null> =>
+    let p = flatMapWiden<String, String, i32, String, String, null>(input, (text: String): Effect<String, String, null> =>
       failCause<String, String, null>(combine<String>(causeOf<String>(failReason<String>(text)),
         causeOf<String>(failReason<String>('missing')))),
       (error: i32): String => `input:${error}`, (error: String): String => `lookup:${error}`);
     let changed = mapError<String, String, String, null>(p, (error: String): String => `run:${error}`);
     let captured = foldCause<String, Cause<String>, String, String, null>(changed,
-      (_: String): Program<Cause<String>, String, null> => { throw new Error('expected failure'); },
-      (cause: Cause<String>): Program<Cause<String>, String, null> =>
+      (_: String): Effect<Cause<String>, String, null> => { throw new Error('expected failure'); },
+      (cause: Cause<String>): Effect<Cause<String>, String, null> =>
         succeed<Cause<String>, String, null>(mapFail<String, String>(cause, (error: String): String => `seen:${error}`)));
 
     let answer = await runFutureExit(captured, null);
@@ -122,10 +122,10 @@ export let tests = suite('public interpreted programs', () => {
         }
       }
     });
-    let p = onExit(body, (exit: Exit<String, String>): Program<null, String, null> => {
+    let p = onExit(body, (exit: Exit<String, String>): Effect<null, String, null> => {
       releaseSawInterrupt = isInterrupt(exit);
       trace += 'release selected;';
-      return sync<null, String, null>((_: null): null => { trace += 'released;'; return null; });
+      return sync<null, String, null>((): null => { trace += 'released;'; return null; });
     });
     let attempt = runSyncAttempt(p, null);
     if (!(attempt is AsyncHandoff<String, String>)) { throw new Error('held operation did not hand off'); }

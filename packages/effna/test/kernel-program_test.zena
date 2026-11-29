@@ -153,7 +153,7 @@ async function captureReplay(): Future<void> {
   let broken = new Error('close');
   var acquisitions = 0;
   var releases = 0;
-  let open = sync<i32, Missing, null>((_: null): i32 => { acquisitions += 1; return 42; });
+  let open = sync<i32, Missing, null>((): i32 => { acquisitions += 1; return 42; });
   let body = flatMap<i32, String, Missing, null>(open, (_: i32): Effect<String, Missing, null> => fail<String, Missing, null>(domain));
   let guarded = onExit(body, (_: Exit<String, Missing>): Effect<null, Missing, null> => { releases += 1; throw broken; });
   let captured: Exit<Exit<String, Missing>, never> = await runFutureExit(exit(guarded), null);
@@ -180,7 +180,7 @@ async function externalInterrupt(): Future<void> {
   var handlers = 0;
   var cleanups = 0;
   var maskedHandlers = 0;
-  let source = suspend<i32, String, null>((_: null): Effect<i32, String, null> => {
+  let source = suspend<i32, String, null>((): Effect<i32, String, null> => {
     // Budget one queues an interrupt *after* the source sets its pending
     // failure but *before* the driver reaches the installed cause frame.
     scheduleMicrotask(() => {

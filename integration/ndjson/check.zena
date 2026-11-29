@@ -1,9 +1,8 @@
 import {Result} from 'zena:core';
 import {checkCancellation} from 'zena:async';
 import {isValidUtf8} from 'zena:encoding';
-import {Effect, mapError} from 'rektide:effna/effect';
-import {Exit, Program, acquireUseRelease, fromFutureResult, mapError as mapProgramError} from 'rektide:effna/program';
-import {provideScoped} from 'rektide:effna/scope';
+import {Exit} from 'rektide:effna/exit';
+import {Effect, acquireUseRelease, fromFutureResult, mapError} from 'rektide:effna/effect';
 import {ChunkSize, Input, InputProblem, ReadInput, closeInput, openInput, readInput} from './input.zena';
 import {RecordProblem, validateLine} from './validate.zena';
 
@@ -75,8 +74,8 @@ function checkInput(input: Input, read: ReadInput): Future<Result<i32, Problem>>
 
 export function checkOneFile(
     release: (input: Input, path: String) => Future<void> = closeInput,
-    read: ReadInput = readInput): Program<i32, Problem, String> {
-  let acquire = mapProgramError<Input, InputProblem, Problem, String>(
+    read: ReadInput = readInput): Effect<i32, Problem, String> {
+  let acquire = mapError<Input, InputProblem, Problem, String>(
     fromFutureResult<Input, InputProblem, String>(openInput), (problem: InputProblem): Problem => problem);
   return acquireUseRelease<Input, i32, Problem, String>(acquire,
     (input: Input) => fromFutureResult<i32, Problem, String>((_: String) => checkInput(input, read)),
@@ -85,12 +84,4 @@ export function checkOneFile(
         await release(input, path);
         return (true, null);
       }));
-}
-
-export function checkFile(faults: GrowableArray<Error>,
-    release: (input: Input, path: String) => Future<void> = closeInput,
-    read: ReadInput = readInput): Effect<i32, Problem, String> {
-  let check = (input: Input): Future<Result<i32, Problem>> => checkInput(input, read);
-  let acquire = mapError<Input, InputProblem, Problem, String>(openInput, (e: InputProblem): Problem => e);
-  return provideScoped<i32, Problem, Input, String>(check, acquire, release, faults);
 }

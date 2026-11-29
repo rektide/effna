@@ -7,6 +7,7 @@ status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-21 }
 updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
 sources:
+  - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Cut the package to one interpreted Effect and checked its installed callers against the pin }
   - resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44"
     title: Compiled and traced the one-file Program consumer against the staged source archive
   - resource: "opencode://ses_e048991adffeoBE6u0CNqQdBqa"
@@ -54,13 +55,9 @@ fixture imported. The package manifest bytes are unchanged: this is a source
 archive and public import check, not a test of release metadata, a registry
 install, or admission to the registry.
 
-- **Intact:** the [fresh application](consumer/main.zena) imports the default
-  `rektide:effna` entry and the `/effect`, `/scope`, and `/exit` subpaths.
-  Its [manifest](consumer/zena-package.json) points only at the unpacked package.
-- **Withdrawn:** a second copy omits only `src/internal/scope-policy.zena`.
-  The same consumer must fail compilation with exit 1 and `Library not found:
-  './internal/scope-policy.zena'` from the staged package's `src/scope.zena`.
-  A generic build failure, timeout, or successful build does not pass.
+- **Intact:** the [consumer](consumer/main.zena) and [base call site](../../conformance/base-probe.zena) use the root, `/effect`, `/exit`, `/cause` and `/fiber`. Compare `Success(21)`, a skipped continuation after `Fail("bad")`, and the construction/run counts with pinned Effect.
+- **Rejected:** calling the value as `p(null)`, importing `/program`, or importing `/internal/kernel` must each fail compilation for the expected reason.
+- **Withdrawn:** a second copy omits only `src/internal/future-result.zena`. The same consumer must fail compilation because `fromFutureResult` no longer resolves through the public entry.
 
 The two apps run from separate directories outside the workspace, each with a
 fresh home and Zena cache and with `--no-cache`. The printed scratch directory
@@ -81,8 +78,8 @@ the same release gate. No wall-clock sleeps establish the ordering.
 | Scenario | Effna | Effect |
 | --- | --- | --- |
 | Success | `Success(receipt:7)` | `Exit.Success(receipt:7)` |
-| Mailbox refusal | `Failure(mailbox-full)` | `Exit.Failure` with only `Fail(mailbox-full)` |
-| Interruption | `Interrupted` | `Exit.Failure` with only `Interrupt(23)` |
+| Mailbox refusal | `Failure([Fail(mailbox-full)])` | `Exit.Failure` with only `Fail(mailbox-full)` |
+| Interruption | `Failure([Interrupt])` | `Exit.Failure` with only `Interrupt(23)` |
 
 `MATCH` means the trace matched on both sides and each native outcome matched
 its own assertion. Zena's native interruption has no interruptor ID. The check

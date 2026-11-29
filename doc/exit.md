@@ -1,13 +1,14 @@
 ---
 type: Guide
 title: Observing worker exits in Effna
-description: Inspect how already-started work settled without mistaking cancellation of the observer for interruption of the worker.
+description: Read success or complete failure causes from the public runner and fiber.
 resource: /doc/exit.md
 status: exploratory
 generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-19
 sources:
+  - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Cut the package to one interpreted Effect and checked its installed callers against the pin }
   - resource: "opencode://ses_e07eeef43ffe7Pq54HADElYJiS"
     title: Distinguished this native worker observer from the opt-in interpreted Program exit
   - resource: "opencode://ses_e0b30497effedgogm7EyD8qOGZ"
@@ -22,14 +23,8 @@ sources:
     title: Awaiting a cancelled Zena future uses the native cancellation channel
 ---
 
-# Observing worker exits in Effna
+# Observing Effect exits
 
-`awaitExit<A, E>(worker)` from `rektide:effna/exit` takes an **already-started** `Future<Result<A, E>>`. It returns `Future<Exit<A, E>>` with four cases: `Success<A>.value`, `Failure<E>.error`, `Defect.error` (a thrown Zena `Error`), or `Interrupted` (native cancellation, no payload). Values and errors are the original payloads. This is an observer like Effect 4.1.4's `Fiber.await`, not an `Effect.exit` combinator, a worker launcher, or a replacement for joining its task group.
+`rektide:effna/exit` exports `Exit<A,E>`, `Success<A>` and `Failure<E>`. Await `runFutureExit(effect, env)` to observe the whole run. For a fiber already running, await `fiber.awaitExit()`. A successful exit carries the value; a failed exit carries a `Cause<E>`. `Fail`, `Die` and `Interrupt` are reasons inside that cause, so interruption and a cleanup defect can both be reported.
 
-For an [interpreted `Program`](program.md), use `rektide:effna/program` instead. Its separate two-way `Exit` has `Success.value` or `Failure.cause`, which can retain multiple reasons from the same run, including release defects. Do not interchange these types or use the native worker observer to inspect a `Future<program.Exit>`.
-
-Run the observer outside the group you plan to cancel. Cancelling only the observer stops its wait natively and does not report `Interrupted` or cancel the independent worker. A peer observer can still read the worker's eventual exit. Zena delivers both kinds of cancellation through `cancel`, so the helper checks its own scope before publishing `Interrupted` to a separate future. The helper still unwinds natively and does not outlive the observer as detached work.
-
-Give `awaitExit` the actual worker future. It can report interruption after cleanup only if that future waits for its cleanup, as [scoped](scope.md) does. It does not join unrelated tasks or supervise detached work. This is one terminal outcome, not a combined `Cause`: a cancelled scope's cleanup failures remain in its caller-owned `cancelledReleases` sink. A [journal deadline](timeout.md) returned as a typed failure still reports `Failure`, not `Interrupted`.
-
-Run `zena run examples/dispatch-permits.zena` to see the supervisor distinguish a cancelled waiter from a timed-out active dispatch. The [public tests](../packages/effna/test/exit_test.zena) also cancel only the observer, check payload identity, and hold a release gate to prove an interrupted worker isn't reported early.
+See the [worked example](program.md#observe-the-whole-cause) and the [installed caller](../conformance/base-probe.zena). The former callable worker observer is archived with its [tests](../fixtures/callable/packages/effna/test/exit_test.zena).

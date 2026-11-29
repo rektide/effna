@@ -1,14 +1,15 @@
 ---
 type: ArchitectureGuide
 title: How Effna stops and observes work
-description: The two execution paths in the shipped package, the lifetime of a stop registration, and what a caller can observe after release.
+description: The interpreted execution path, the lifetime of a stop registration, and what a caller can observe after release.
 resource: /doc/architecture/README.md
 status: current implementation
 generated: { by: "model:openai/gpt-6.2-astra#xhigh", at: 2026-11-23 }
 sources:
+  - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Cut the package to one interpreted Effect and checked its installed callers against the pin }
   - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Mapped both package entry points and the terminal stop transition to their implementation and tests }
   - { resource: /design/execution/reviews/README.md, title: Joined design review of stop authority, adapter drain and the live native-offer window }
-  - { resource: /packages/effna/src/scope.zena, title: Callable acquisition, child registration, release and cancellation diagnostics }
+  - { resource: https://github.com/rektide/effna/blob/4dfbe7edc2666f915f01c17a0806361f2e0f8f8a/packages/effna/src/scope.zena, title: Callable acquisition, child registration, release and cancellation diagnostics }
   - { resource: /packages/effna/src/internal/kernel.zena, title: Interpreted budgeted start, stop attachment, masking and terminal publication }
   - { resource: /packages/effna/src/internal/stop.zena, title: Signal capabilities and one-shot registrations }
   - { resource: /packages/effna/src/internal/run-future.zena, title: Host owner checkpoint and shielded drain }
@@ -21,45 +22,9 @@ Closing a progress display should let a file check continue. Stopping the check 
 
 ## Which implementation is running?
 
-```mermaid
-flowchart TB
-    subgraph callable["Callable: default package entry"]
-      direction TB
-      invoke["Call effect(env)"] --> worker["Native Future of Result"]
-      worker -->|"already started"| project["/exit: Success, Failure, Defect or Interrupted"]
-    end
-    subgraph interpreted["Interpreted: /program"]
-      direction TB
-      build["Build a reusable Program"] -->|"runFutureExit"| driver["One Run and continuation stack"]
-      driver -->|"unwind through onExit"| outcome["Success or Failure with a Cause"]
-      driver -->|"native leaf"| park["One owned wait for this operation"]
-      park -->|"settled"| driver
-    end
-```
+Build a value through either public Effect entry and run it with `runFutureExit`. Each run owns its continuation stack, temporary native waits and installed releases.
 
-**Callable.** In [`/effect`](../../packages/effna/src/effect.zena) a combinator starts its operand in a native task scope. For example, `flatMap` waits for the active operand's actual future before unwinding. Callable [`scoped`](../../packages/effna/src/scope.zena) also waits for its body, then drains registered releases in reverse order. [`/exit`](../exit.md) observes the worker from another task. A typed body failure plus a release defect can surface as `ScopeCleanupError`; on native body interruption a run-local sink retains cleanup faults. See the [two cancellation cuts on a real descriptor](../consumer/ndjson.md) for why the timing matters.
-
-**Interpreted.** In [`/program`](../program.md) construction runs no user work. The driver owns one instruction, a stack of continuations and, at a real native wait, a park ticket. A finalizer sees the body exit *inside* that run; the driver combines its result before publishing. An interrupted body followed by defective release can yield `Failure([Interrupt, Die(close)])`. A live caller of `runFutureExit` reads that exit as data. On host cancellation the **actual runner future** stays pending through the drain, then settles natively cancelled. An enclosing async adapter can already have left its await; see [which future to register or shield](../program.md#own-the-run-or-just-observe-it).
-
-## Callable scope: one interrupted body and a failed release
-
-```mermaid
-sequenceDiagram
-    participant owner as Native task group
-    participant body as Scoped body
-    participant scope as Callable scope
-    participant observer as Independent observer
-    scope->>scope: Register release after successful acquisition
-    body->>body: Use resource and park
-    owner->>body: Cancel owning group
-    body-->>scope: Actual body future finishes unwinding
-    scope->>scope: Close under shield and drain releases in LIFO order
-    scope->>scope: Record release fault in this run's sink
-    scope-->>observer: Worker settles natively cancelled
-    observer->>observer: Read Interrupted and inspect sink for release fault
-```
-
-This is the **body interrupted before release** case. If the body already returned a typed failure when cancellation arrives during release, the caller can instead get `Defect(ScopeCleanupError)` preserving the typed body result and release error. Both paths wait for the release; the [paired scope cases](../../conformance/README.md#what-is-compared) distinguish which diagnostic reaches the observer.
+In [the public API](../program.md) construction runs no user work. The driver owns one instruction, a stack of continuations and, at a real native wait, a park ticket. A finalizer sees the body exit *inside* that run; the driver combines its result before publishing. An interrupted body followed by defective release can yield `Failure([Interrupt, Die(close)])`. A live caller of `runFutureExit` reads that exit as data. On host cancellation the **actual runner future** stays pending through the drain, then settles natively cancelled. An enclosing async adapter can already have left its await; see [which future to register or shield](../program.md#own-the-run-or-just-observe-it).
 
 ## External stop: start, attach, finish
 

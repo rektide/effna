@@ -22,11 +22,11 @@ sources:
 
 # Interpreted programs in Effna
 
-Import `Program<A,E,R>` from `rektide:effna/program`. It describes a success type `A`, typed error `E`, and explicit environment `R`. Building and composing a description does not start it. Use `sync` for synchronous work, `suspend` for lazy construction, and `fromFutureResult(env => …)` for a native operation. Give `fromFutureResult` a factory that starts the operation when called and returns the actual future through cleanup; it does not supervise detached work.
+Import `Effect<A,E,R>` from `rektide:effna`. It describes a success type `A`, typed error `E`, and explicit environment `R`. Building and composing a description does not start it. Use `sync` for synchronous work, `suspend` for lazy construction, and `fromFutureResult(env => …)` for a native operation. Give `fromFutureResult` a factory that starts the operation when called and returns the actual future through cleanup; it does not supervise detached work.
 
 Run [the one-retry example](../examples/retry.zena) with `zena run examples/retry.zena`. `catchIf` checks the first `Fail` and, on `busy`, resumes with the original description once. A predicate miss keeps the whole cause intact; a `Die` skips typed recovery and retags any `Fail` reasons as defects. `mapError` instead maps every `Fail`, and `flatMapWiden` takes explicit injections from each branch's error type into one common type.
 
-This is an opt-in entry, not a default switch. `rektide:effna` and `rektide:effna/effect` still export callable `Effect<A,E,R>`; existing Scope, Layer, and scheduled retry consumers have not moved to `Program`.
+The root entry and `/effect` export the same type. Both `sync` and `suspend` take zero-argument thunks.
 
 ## Close one handle before returning
 
@@ -36,11 +36,12 @@ Use `acquireUseRelease` when one Program owns the handle for exactly one use. Fo
 
 ```zena
 import {Result} from 'zena:core';
-import {Exit, Program, acquireUseRelease, fromFutureResult} from 'rektide:effna/program';
+import {Exit} from 'rektide:effna/exit';
+import {Effect, acquireUseRelease, fromFutureResult} from 'rektide:effna/effect';
 
 function checkFile(open: (path: String) => Future<Result<i32, String>>,
     count: (fd: i32) => Future<Result<i32, String>>,
-    close: (fd: i32) => Future<Result<null, String>>): Program<i32, String, String> {
+    close: (fd: i32) => Future<Result<null, String>>): Effect<i32, String, String> {
   return acquireUseRelease<i32, i32, String, String>(fromFutureResult<i32, String, String>(open),
     (fd: i32) => fromFutureResult<i32, String, String>((_: String) => count(fd)),
     (fd: i32, used: Exit<i32, String>) => fromFutureResult<null, String, String>((_: String) => close(fd)));
@@ -56,9 +57,11 @@ Choose one `E` and one `R` for all three Programs; use `mapError` to inject dist
 `await runFutureExit(p, env)` returns the two-way `Exit<A,E>`: `Success<A>.value` or `Failure<E>.cause`. Iterate `cause.length` and `cause.reason(i)` in order. `Fail<E>.error` is typed; `Die.defect.read<T>()` tries to read the payload at the **exact declared type** used when it was stored. Thrown Zena errors are stored as `Error`; `dieReason<Base>(value)` must be read as `Base`, not the runtime subclass. A failure retagged as `Die` retains its payload at its declared error type. A wrong type returns `(false, null)`, not a cast. `Interrupt` records interruption.
 
 ```zena
-import {Die, Fail, Failure, Interrupt, Program, runFutureExit} from 'rektide:effna/program';
+import {Die, Fail, Interrupt} from 'rektide:effna/cause';
+import {Failure} from 'rektide:effna/exit';
+import {Effect, runFutureExit} from 'rektide:effna/effect';
 
-async function report(p: Program<i32, String, null>): Future<void> {
+async function report(p: Effect<i32, String, null>): Future<void> {
   let answer = await runFutureExit(p, null);
   if (answer is Failure<String>) {
     for (var i = 0; i < answer.cause.length; i += 1) {
@@ -74,7 +77,7 @@ async function report(p: Program<i32, String, null>): Future<void> {
 }
 ```
 
-Inside a program, use `foldCause` for the complete cause or `exit(p)` to capture the outcome as a value. `fromExit` replays that value without rerunning the original body or its release. `onExit` runs release before publication; a failed body and a dying release can both be retained, with typed failures retagged as defects. The separate [`rektide:effna/exit`](exit.md) observer takes an already-started native worker future and reports one of four outcomes (`Success`, `Failure`, `Defect`, `Interrupted`), not a combined cause.
+Inside a program, use `foldCause` for the complete cause or `exit(p)` to capture the outcome as a value. `fromExit` replays that value without rerunning the original body or its release. `onExit` runs release before publication; a failed body and a dying release can both be retained, with typed failures retagged as defects. Import `Exit`, `Success`, and `Failure` from `rektide:effna/exit`; import reason types from `rektide:effna/cause`.
 
 `combine` is the ordered union of two nonempty causes: it keeps the first equal reason; an empty cause is an identity. It does not elect defects. `mapFail` maps all typed reasons without deduplication. Equality uses reason tags and Zena equality at the payload's construction type (primitives and strings by value, ordinary objects by identity unless they define equality), and interrupt IDs if present. It is not general deep equality. There are no cause annotations or upstream `Done` exemption yet.
 
@@ -93,9 +96,10 @@ For a synchronous attempt with an explicit handle on suspension, use `runSyncAtt
 Keep a `StopController` with the code that decides when work should stop. Pass its read-only `signal` as the fourth argument to `runFutureExit`. One controller can stop several runs. The call to `stop()` requests interruption; await each run's future to wait for release and read the outcome.
 
 ```zena
-import {Exit, Program, StopController, runFutureExit} from 'rektide:effna/program';
+import {Exit} from 'rektide:effna/exit';
+import {Effect, StopController, runFutureExit} from 'rektide:effna/effect';
 
-function stopAfterStart(p: Program<i32, String, null>): Future<Exit<i32, String>> {
+function stopAfterStart(p: Effect<i32, String, null>): Future<Exit<i32, String>> {
   let controller = new StopController();
   let running = runFutureExit(p, null, 256, controller.signal);
   controller.stop();
@@ -114,12 +118,14 @@ An already-cancelled native owner starts no work. If native cancellation arrives
 Pass a synchronous `onFiberStart` as the optional fifth argument when the host needs to address a single run. For example, give each file check its own stop button even if several checks share the same signal:
 
 ```zena
-import {Exit, Fiber, Program, StopSignal, runFutureExit} from 'rektide:effna/program';
+import {Exit} from 'rektide:effna/exit';
+import {Fiber} from 'rektide:effna/fiber';
+import {Effect, StopSignal, runFutureExit} from 'rektide:effna/effect';
 
 final class CheckButton {
   var handle: Fiber<i32, String>? = null;
 
-  start(p: Program<i32, String, null>, signal: StopSignal?): Future<Exit<i32, String>> {
+  start(p: Effect<i32, String, null>, signal: StopSignal?): Future<Exit<i32, String>> {
     return runFutureExit(p, null, 256, signal, (fiber: Fiber<i32, String>): void => {
       this.handle = fiber;
     });
@@ -141,7 +147,7 @@ Use a fresh button per run. A check that finishes in its first slice installs no
 With **`HookErrorPolicy.InterruptAndDrain`**, the same call returns a future. The runner requests interruption and the future fails with the original hook error after cleanup finishes. The saved fiber still reports its own Program exit. If the native owner is cancelled during cleanup, the runner drains and propagates native cancellation as usual.
 
 ```zena
-import {HookErrorPolicy, runFutureExit, setDefaultHookErrorPolicy} from 'rektide:effna/program';
+import {HookErrorPolicy, runFutureExit, setDefaultHookErrorPolicy} from 'rektide:effna/effect';
 
 // At application startup, choose the default for this instance of the package.
 setDefaultHookErrorPolicy(HookErrorPolicy.InterruptAndDrain);

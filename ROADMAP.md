@@ -33,11 +33,11 @@ sources:
 
 The dispatch application established that these pieces compose in one domain. It remains a regression fixture. The next adoption milestone is a second, independently useful application with a real host resource. Another dispatch example cannot establish that milestone.
 
-The [Effect atlas](design/port/atlas/README.md) maps the full port. The callable API is still the package default; the [chosen destination](README.md) is one interpreted `Effect`.
+The [Effect atlas](design/port/atlas/README.md) maps the full port. The package now ships [one interpreted `Effect`](README.md).
 
 ## Base Effect parity first
 
-1. **One public computation type.** The root and `/effect` must export the interpreter's `Effect<A, E, R>`. Retire the callable representation and public `Program` name. Let `/exit` and `/cause` describe the outcome of running that same value. Use the [module crosswalk](design/execution/layout0.gpt62a.md#crosswalk) for ownership.
+1. **One public computation type — shipped at `c0973afc`.** The root and `/effect` export the interpreter’s `Effect<A, E, R>`. `/exit` and `/cause` describe its outcomes. The callable representation and `/program` are retired. Use the [module crosswalk](design/execution/layout0.gpt62a.md#crosswalk) for ownership.
 2. **Compare the surface that already exists.** Take [Effect.ts at 4.1.4](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts) in one hand and a Zena call site in the other. Check laziness and zero-argument thunks for `sync`/`suspend`; success, error and requirement types through `map`/`flatMap`; typed versus cause recovery (`matchEffect`/`matchCauseEffect`); and the `Exit` received at the runner. Record a Zena adaptation only where a direct translation actually fails.
 
 The test for this milestone is small: an installed caller composes root and `/effect` values without conversion; construction runs nothing; success runs the continuation once, typed failure skips it, and a recovery can change the error type. Compare the exits with the pin. No additional runtime facility is a prerequisite for deciding which type callers import.
@@ -49,7 +49,7 @@ The test for this milestone is small: an installed caller composes root and `/ef
 | Chunk | What works now | Completion test |
 |---|---|---|
 | 1. Composition, outcomes and interruption | Stack-safe bind, cause capture/replay, finalization, interruptible regions and both restore masks. Seven direct mask cases and fifteen bracket cases match the pin. | Expose upstream-shaped typed and cause matching, including changing the error type; preserve the ordered pending interruptors across recovery, nested masks and release. Check mixed causes against the pin. |
-| 2. Context and provision | A run has one explicit `env`; `sync` and `suspend` currently receive it. | Introduce service lookup and scoped override; restore the outer service after success, failure or interrupt. Prove concurrent runs cannot see each other's override. Give ordinary `sync` and `suspend` zero-argument thunks. |
+| 2. Context and provision | `sync` and `suspend` take zero-argument thunks; native factories still receive an explicit `env`. | Introduce service lookup and scoped override; restore the outer service after success, failure or interrupt. Prove concurrent runs cannot see each other's override. |
 | 3. Host suspension, scheduling and runners | Inline execution can hand the *same run* to a live fiber; native future drain, external stop and start hooks have tests. | Qualify the public callback adapter (inline, parked, late and cancelled), explicit yield, per-run scheduling/options and fork/observe. No double resume, lost release or restarted work across any runner boundary. |
 | 4. Structured ownership | A root handle can interrupt and observe one fiber. The lexical bracket releases one handle. | Fork a supervised child; distinguish observing it from joining and replaying its exit. Interrupt the parent with child release held: the parent publishes only after child cleanup. Use the same controls for sequential Scope close and late registration. |
 
@@ -57,11 +57,13 @@ The test for this milestone is small: an installed caller composes root and `/ef
 
 ## Release outcomes
 
+The following application and adoption briefs record the pre-cut experiments. Read their callable capabilities as historical evidence; [the package surface](README.md) and [handoff](HANDOFF.md) describe what ships.
+
 | Stage | Work and dependency | Evidence required to call it done |
 |---|---|---|
-| Application core — existing baseline | Composition and recovery; scoped services; bounded work, deadlines, retry, worker exits and application shutdown. | The [public package](packages/effna/zena-package.json), [dispatch consumer](examples/dispatch-application.zena) and [scope](doc/scope.md), [queue](doc/queue.md) and [application](doc/application.md) contracts are the starting point. They establish behavior on the pinned preview. |
+| Application core — existing baseline | Composition and recovery; scoped services; bounded work, deadlines, retry, worker exits and application shutdown. | The [public package](packages/effna/zena-package.json), [dispatch consumer](fixtures/callable/examples/dispatch-application.zena) and [scope](doc/scope.md), [queue](doc/queue.md) and [application](doc/application.md) contracts are the starting point. They establish behavior on the pinned preview. |
 | Compare against Effect — active | The [paired suite](conformance/README.md) covers short-circuiting, retry, release order, a failed body with failed cleanup, and cancellation before and during cleanup. | `node conformance/run.ts` checks both implementations. For deliberate differences it prints both native outcomes and checks each against its own expectation. Missing one side is an incomplete comparison. |
-| Adopt outside dispatch — local trial | [zhakram's guest](doc/consumer/zhakram.md) remains parser-blocked. The [NDJSON prototype](doc/consumer/ndjson.md) qualifies real descriptor cleanup. The [Zebra trial](integration/zebra/check.sh) applies the public package to an existing service subprocess lifetime on the supported preview. | A host can qualify the local patch, but adoption still requires a maintained downstream to use it. Compare against the smallest correct native implementation and show what the application no longer has to do by hand. |
+| Adopt outside dispatch — local trial | [zhakram's guest](doc/consumer/zhakram.md) remains parser-blocked. The [NDJSON prototype](doc/consumer/ndjson.md) qualifies real descriptor cleanup. The [Zebra trial](fixtures/callable/integration/zebra/check.sh) applies the public package to an existing service subprocess lifetime on the supported preview. | A host can qualify the local patch, but adoption still requires a maintained downstream to use it. Compare against the smallest correct native implementation and show what the application no longer has to do by hand. |
 | Establish the supported core — release candidate | Use those two consumers and the comparison results to decide which exports to support together. Resolve or explicitly constrain the two architectural questions below. | A clean downstream can obtain the declared package files and run the quickstart. CI runs public tests, cross-language comparisons and downstream smoke checks on named toolchain versions. Publish a support table by **behavior**: matched, Zena adaptation, experimental, or absent. A version bump alone does not establish this. |
 
 ## Decisions with consequences for the whole port
@@ -78,17 +80,17 @@ The [local Zebra watch trial](doc/consumer/zebra.md) now reports a service
 shutdown failure separately from the build result. After a successful build,
 the driver reported `build succeeded (3 ran)`, identified the service that
 exited 17, and exited **1**. The host trace showed both children reaped before
-the report. Clean shutdown still exited **0**. The [status policy](integration/zebra/watch-stop-status.patch)
+the report. Clean shutdown still exited **0**. The [status policy](fixtures/callable/integration/zebra/watch-stop-status.patch)
 belongs to the downstream reporter.
 
 On cancellation, callable `flatMap` and `flatMapUnion` wait for the active
 operand. The [NDJSON check](doc/consumer/ndjson.md#cancellation-during-a-composed-read)
 observed the final read, one close, then interruption. The same ordering holds
 through `map`, `catchIf`, `retryOnce`, and sequential `partition`: in a combined
-check of the [notice caller](examples/test/notice-settlement_test.zena), delivery
+check of the [notice caller](fixtures/callable/examples/test/notice-settlement_test.zena), delivery
 made its last use of the mailer before disconnect, and the next item never started.
 
-The [dispatch build](examples/dispatch-build.zena) wraps delivery in `mapError`.
+The [dispatch build](fixtures/callable/examples/dispatch-build.zena) wraps delivery in `mapError`.
 That wrapper used to disconnect the journal before it flushed an accepted
 receipt. The [paired regression](conformance/README.md) now runs dispatch
 both directly and through error translation on Effna and pinned Effect. On
@@ -143,7 +145,7 @@ Keep managed application admission distinct from upstream Scope behavior. At the
 
 ### Completed baseline to retain
 
-The six previous briefs are regression evidence, not queued work: [bounded file traversal](conformance/bounded-files-contract.ts), [incremental NDJSON](conformance/incremental-lines-contract.ts), [full queue shutdown](conformance/notice-queue-contracts.ts), [journal deadline vs. caller cancellation](conformance/journal-deadline-contracts.ts), [lost-acknowledgement reconciliation](conformance/receipt-reconcile-contracts.ts), and the [staged callable quickstart](integration/package/README.md). The [workspace CI](.github/workflows/check.yml) runs the comparison suite and negative control alongside package and host checks.
+The six previous briefs are regression evidence, not queued work: [bounded file traversal](fixtures/callable/conformance/bounded-files-contract.ts), [incremental NDJSON](conformance/incremental-lines-contract.ts), [full queue shutdown](fixtures/callable/conformance/notice-queue-contracts.ts), [journal deadline vs. caller cancellation](fixtures/callable/conformance/journal-deadline-contracts.ts), [lost-acknowledgement reconciliation](fixtures/callable/conformance/receipt-reconcile-contracts.ts), and the [staged callable quickstart](integration/package/README.md). The [workspace CI](.github/workflows/check.yml) runs the comparison suite and negative control alongside package and host checks.
 
 ### Acceptance criteria
 

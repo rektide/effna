@@ -1,0 +1,13 @@
+// This file is a compile-fail control at the review pin; probe.zena is a positive control.
+import {Effect, fail, fold, succeed} from 'rektide:effna/effect';
+
+let source = fail<i32, String, null>('missing');
+
+export function main(): void {
+  let handled: Effect<i32, never, null> = fold<i32, i32, String, null>(source,
+    (n: i32): Effect<i32, never, null> => succeed<i32, never, null>(n),
+    (_: String): Effect<i32, never, null> => succeed<i32, never, null>(0));
+  let replaced: Effect<i32, i32, null> = fold<i32, i32, String, null>(source,
+    (n: i32): Effect<i32, i32, null> => succeed<i32, i32, null>(n),
+    (_: String): Effect<i32, i32, null> => fail<i32, i32, null>(7));
+}

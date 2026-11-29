@@ -1,0 +1,141 @@
+// Review witness, not a conformance gate. See the implemented-effect-parity review.
+import {Result} from 'zena:core';
+import {Completer} from 'zena:async';
+import {Effect, StopController, RestoreInterruptibility, catchIf, exit, fail, failCause, flatMap,
+  fold, foldCause, fromExit, fromFutureResult, interruptibleMask, map, mapError, onExit, runFutureExit,
+  succeed, suspend, sync, uninterruptible} from 'rektide:effna/effect';
+import {Cause, Die, Fail, Interrupt, Reason, causeFromReasons, causeOf, combine, dieReason, failReason} from 'rektide:effna/cause';
+import {Exit, Failure, Success} from 'rektide:effna/exit';
+
+type P = Effect<i32, String, null>;
+
+function showCause(c: Cause<String>): String {
+  var text = '';
+  for (var i = 0; i < c.length; i += 1) {
+    if (i > 0) { text = text + ','; }
+    let reason = c.reason(i);
+    if (reason is Fail<String>) { text = text + 'Fail(' + reason.error + ')'; }
+    else if (reason is Die) {
+      if (let (true, x) = reason.defect.read<Error>()) { text = text + 'Die(' + x.message + ')'; }
+      else if (let (true, x) = reason.defect.read<String>()) { text = text + 'Die(' + x + ')'; }
+      else { text = text + 'Die(?)'; }
+    } else { text = text + 'Interrupt'; }
+  }
+  return text;
+}
+
+function show(e: Exit<i32, String>): String {
+  if (e is Success<i32>) { return `Success(${e.value})`; }
+  return showCause(e.cause);
+}
+
+async function retry(): Future<void> {
+  var attempts = 0;
+  var mapped = 0;
+  let lookup: P = suspend<i32, String, null>(() => {
+    attempts += 1;
+    if (attempts == 1) { return fail<i32, String, null>('busy'); }
+    return sync<i32, String, null>(() => 20);
+  });
+  let p = map<i32, i32, String, null>(catchIf<i32, String, null>(lookup,
+    (e: String) => e == 'busy', (_: String): P => lookup), (n: i32) => { mapped += 1; return n + 1; });
+  console.log(`retry built=${attempts}/${mapped}`);
+  let first = await runFutureExit(p, null);
+  let second = await runFutureExit(p, null);
+  console.log(`retry ran=${attempts}/${mapped} ${show(first)} ${show(second)}`);
+}
+
+async function outcomes(): Future<void> {
+  let boom = new Error('boom');
+  let thrownSync = sync<i32, String, null>((): i32 => { throw boom; });
+  let thrownSuspend = suspend<i32, String, null>((): P => { throw boom; });
+  let thrownMap = map<i32, i32, String, null>(succeed<i32, String, null>(1), (_: i32): i32 => { throw boom; });
+  let thrownBind = flatMap<i32, i32, String, null>(succeed<i32, String, null>(1), (_: i32): P => { throw boom; });
+  console.log('throws ' + show(await runFutureExit(thrownSync, null)) + '/' + show(await runFutureExit(thrownSuspend, null)) +
+    '/' + show(await runFutureExit(thrownMap, null)) + '/' + show(await runFutureExit(thrownBind, null)));
+  let reasons = new GrowableArray<Reason<String>>();
+  reasons.push(new Interrupt()); reasons.push(failReason<String>('busy')); reasons.push(failReason<String>('later'));
+  let left = failCause<i32, String, null>(causeFromReasons<String>(reasons));
+  let typed = (e: String): P => succeed<i32, String, null>(if (e == 'busy') 7 else -1);
+  let ok = (n: i32): P => succeed<i32, String, null>(n);
+  let no = catchIf<i32, String, null>(left, (e: String) => e == 'later', typed);
+  console.log('recorded ' + show(await runFutureExit(fold<i32, i32, String, null>(left, ok, typed), null)) +
+    ' miss=' + show(await runFutureExit(no, null)));
+  reasons.push(dieReason<Error>(boom));
+  let mixed = failCause<i32, String, null>(causeFromReasons<String>(reasons));
+  let recovered = fold<i32, i32, String, null>(mixed, ok, typed);
+  let mapped = mapError<i32, String, String, null>(mixed, (e: String) => '?' + e);
+  let full = foldCause<i32, i32, String, String, null>(mixed, ok,
+    (c: Cause<String>): P => succeed<i32, String, null>(c.length));
+  console.log('mixed typed=' + show(await runFutureExit(recovered, null)) + ' mapped=' + show(await runFutureExit(mapped, null)) +
+    ' whole=' + show(await runFutureExit(full, null)));
+  var body = 0;
+  var closed = 0;
+  let opened = flatMap<i32, i32, String, null>(sync<i32, String, null>(() => { body += 1; return 0; }), (_: i32): P => mixed);
+  let program = onExit<i32, String, null>(opened, (_: Exit<i32, String>) =>
+    sync<null, String, null>(() => { closed += 1; return null; }));
+  let cap = await runFutureExit(exit<i32, String, null>(program), null);
+  if (cap is Success<Exit<i32, String>>) {
+    let replay = await runFutureExit(fromExit<i32, String, null>(cap.value), null);
+    console.log(`capture/replay ${show(cap.value)}/${show(replay)} body/release=${body}/${closed}`);
+  } else { throw new Error('capture did not succeed'); }
+}
+
+// An async gate ensures that the runner has installed its stop listener.
+// No timer or race against an outside thread; stop() runs inside the user callback.
+async function stopInCallback(mode: String): Future<void> {
+  let gate = new Completer<void>();
+  let stop = new StopController();
+  let wait = fromFutureResult<i32, String, null>(async (_: null): Future<Result<i32, String>> => {
+    await gate.future;
+    return (true, 1);
+  });
+  let p = flatMap<i32, i32, String, null>(wait, (_: i32): P => {
+    if (mode == 'unmasked-return-fail' || mode == 'unmasked-return-success') {
+      return suspend<i32, String, null>((): P => {
+        stop.stop();
+        return if (mode == 'unmasked-return-fail') fail<i32, String, null>('unused') else succeed<i32, String, null>(7);
+      });
+    }
+    if (mode == 'pending-factory-throw') {
+      return uninterruptible<i32, String, null>(suspend<i32, String, null>((): P => {
+        stop.stop();
+        return interruptibleMask<i32, String, null>((_: RestoreInterruptibility): P => { throw new Error('boom'); });
+      }));
+    }
+    let body = sync<i32, String, null>((): i32 => { stop.stop(); throw new Error('boom'); });
+    return if (mode == 'masked-throw') uninterruptible<i32, String, null>(body) else body;
+  });
+  var released = '';
+  let own = onExit<i32, String, null>(p, (e: Exit<i32, String>) => {
+    released = show(e);
+    return succeed<null, String, null>(null);
+  });
+  let running = runFutureExit(own, null, 256, stop.signal);
+  gate.complete();
+  let finished = await running;
+  console.log(mode + ' release=' + released + ' outer=' + show(finished));
+}
+
+final class Missing {
+  code: String;
+  new(this.code);
+}
+
+function combineCounts(): void {
+  let primitive = combine<String>(causeOf<String>(failReason<String>('missing')), causeOf<String>(failReason<String>('missing')));
+  let first = causeOf<Missing>(failReason<Missing>(new Missing('missing')));
+  let second = causeOf<Missing>(failReason<Missing>(new Missing('missing')));
+  console.log(`combine primitive=${primitive.length} distinct-equal-fields=${combine<Missing>(first, second).length} same-reason=${combine<Missing>(first, first).length}`);
+}
+
+export async function main(): Future<void> {
+  await retry();
+  await outcomes();
+  await stopInCallback('unmasked-return-success');
+  await stopInCallback('unmasked-return-fail');
+  await stopInCallback('unmasked-throw');
+  await stopInCallback('masked-throw');
+  await stopInCallback('pending-factory-throw');
+  combineCounts();
+}

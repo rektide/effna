@@ -65,7 +65,18 @@ export async function main(): Future<void> {
 
 ## Workspace and package
 
-- [Public API guide](doc/program.md): typed recovery, resource brackets, external stop and observing a fiber.
+- [Public API guide](doc/effect.md): typed recovery, resource brackets, external stop and observing a fiber.
 - [One-retry example](examples/retry.zena): `zena run examples/retry.zena` builds a description without starting the lookup, then observes two attempts.
 - [Conformance](conformance/README.md) compares public behavior with the pinned TypeScript source. The [staged package check](integration/package/README.md) compiles a separate consumer and exercises the real one-file checker.
 - [Handoff](HANDOFF.md): verified base and remaining parity work. The former function-based package is retired; its [fixtures](fixtures/callable/README.md) preserve the behavioral tests for later ports.
+
+From the repository root, with [Zena preview.1, Node 24+, and the pinned Effect checkout](conformance/README.md#one-time-setup):
+
+```sh
+zena test --force                            # workspace behavior tests
+node packages/effna/typetest/kernel-negative.ts  # compiler and kernel controls
+node conformance/run.ts                      # compare traces with Effect 4.1.4
+node integration/package/check.ts --ndjson   # compile and run a caller of the unpacked archive
+```
+
+The last check needs the [pinned Zena source packer](integration/package/README.md); `--ndjson` also needs Linux and `strace`.

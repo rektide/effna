@@ -7,7 +7,7 @@ status: proposed
 generated: { by: "model:zai-coding-plan/glm-5.4", at: 2026-11-24 }
 sources:
   - { resource: "opencode://ses_df514a385ffetItHT2VydQMyNm", title: "Reviewed the stop base against code, committed tests, scratch probes and the pinned Effect, and wrote this review" }
-  - { resource: "/doc/program.md", title: "Guide section 'Stop work and read its exit' at 3339b254" }
+  - { resource: "https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/doc/program.md", title: "Guide section 'Stop work and read its exit' at 3339b254" }
   - { resource: "/packages/effna/src/internal/stop.zena", title: "Registration, signal and controller at 61f417e5" }
   - { resource: "/packages/effna/src/internal/kernel.zena", title: "Interrupt latch, delivery gate, park, unwind and terminal transition" }
   - { resource: "/packages/effna/src/internal/run-future.zena", title: "Owning runner: owner checkpoint and shielded drain" }
@@ -15,7 +15,7 @@ sources:
   - { resource: "/packages/effna/test/kernel-async_test.zena", title: "Masked interrupt and Interrupt,Die witnesses through Fiber.interrupt()" }
   - { resource: "/packages/effna/test/run-future_test.zena", title: "Owner cancellation versus cancelled observation" }
   - { resource: "/packages/effna/typetest/kernel-negative.ts", title: "Committed negative controls at 3339b254" }
-  - { resource: "/conformance/program-reference.ts", title: "Paired stop cases against the pin" }
+  - { resource: "https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/conformance/program-reference.ts", title: "Paired stop cases against the pin" }
   - { resource: "/doc/architecture/README.md", title: "Start, attach and finish diagram landed after the reviewed revisions" }
   - { resource: "/doc/architecture/native-park.md", title: "Offer, settlement, drain and the real file witness" }
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts", title: "Pinned Effect 4.1.4 fiber evaluation, interruption, callback resume and runForkWith" }
@@ -29,7 +29,7 @@ sources:
 
 ## Scope and method
 
-Reviewed [the guide section](../../../doc/program.md#stop-work-and-read-its-exit) at `3339b254` and the implementation at `61f417e5`. `packages/effna/src` was byte-identical between `61f417e5` and the working copy throughout. I read the public and private tests named in the sources, Zena preview.1's `async.zena` and executor, and the pinned Effect fiber. I ran:
+Reviewed [the guide section](https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/doc/program.md#stop-work-and-read-its-exit) at `3339b254` and the implementation at `61f417e5`. `packages/effna/src` was byte-identical between `61f417e5` and the working copy throughout. I read the public and private tests named in the sources, Zena preview.1's `async.zena` and executor, and the pinned Effect fiber. I ran:
 
 - the package's unit suite on an isolated export of `61f417e5` (30 test files pass) and the committed negative controls from the working copy (4 pass);
 - `node conformance/run.ts`: 33 scenarios per side, all `MATCH` or `ADAPTED`, including `stop-pre-inline`, `stop-pre-parked`, `stop-live-parked`, `stop-completion-first`;

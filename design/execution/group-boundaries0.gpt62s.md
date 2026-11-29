@@ -38,7 +38,7 @@ Effna witnesses: [`scope.zena`](../../packages/effna/src/scope.zena),
 [`layer.zena`](../../packages/effna/src/layer.zena),
 [fork tests](../../packages/effna/test/fork_test.zena),
 [Application peer shutdown](../../packages/effna/test/application_test.zena), and
-[Program ownership](../../doc/program.md#own-the-run-or-just-observe-it). The
+[Program ownership](https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/doc/program.md#own-the-run-or-just-observe-it). The
 callable release-list insertion is private; it is **not** itself an open/closed
 admission check. The acquisition reservation is what makes its late completion
 legitimate. Reject a fresh entrant, not an already-owed release.

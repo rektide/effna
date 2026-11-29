@@ -167,7 +167,7 @@ interruption,” and “named registrations” for the above cuts.
 | Terminal outcome | Publish only after drain and unwind; preserve the combined `Exit` and existing finalizer-election rules. A failed admission is a separate result, not another reason appended to the owning run. A native-cancelled host owner does not itself return the `Exit`; a surviving observer of the live fiber can read it. |
 
 These rules follow [kernel-decision0](kernel-decision0.gpt62s.md), the
-[Program owner/handoff contract](../../doc/program.md#own-the-run-or-just-observe-it),
+[Program owner/handoff contract](https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/doc/program.md#own-the-run-or-just-observe-it),
 [`runFutureExit`](../../packages/effna/src/internal/run-future.zena), and
 [`kernel.zena`](../../packages/effna/src/internal/kernel.zena) (`Park.stop`,
 `nativeMember`, `Run.requestInterrupt/deliverInterrupt/unwind`, `drive`, `Fiber`).

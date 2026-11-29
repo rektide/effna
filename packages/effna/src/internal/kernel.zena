@@ -258,7 +258,7 @@ export function interruptibleMask<A, E, R>(body: (restore: RestoreInterruptibili
 }
 
 /** Own one acquired handle until release finishes. The use factory is
- * protected; the Program it returns inherits the caller's interruptibility. */
+ * protected; the effect it returns inherits the caller's interruptibility. */
 export function acquireUseRelease<H, A, E, R>(acquire: Effect<H, E, R>, use: (h: H) => Effect<A, E, R>,
     release: (h: H, used: Exit<A, E>) => Effect<null, E, R>): Effect<A, E, R> {
   return uninterruptibleMask<A, E, R>((restore: RestoreInterruptibility) =>

@@ -44,7 +44,7 @@ function report(id: string, exit: Answer, trace: string[]) {
 }
 
 // source is the packages/effect/src/ URL from the checkout verified by the runner.
-export async function runProgramReference(source: URL) {
+export async function runEffectRuntimeReference(source: URL) {
   const [Effect, Cause] = await Promise.all(
     ['Effect', 'Cause'].map((name) => import(new URL(`${name}.ts`, source).href)),
   );
@@ -64,7 +64,7 @@ export async function runProgramReference(source: URL) {
     });
     const replayed = await Effect.runPromise(program);
     traceExit(trace, 'replayed', replayed);
-    report('program-cause-replay', replayed, trace);
+    report('effect-cause-replay', replayed, trace);
   }
 
   async function multiFailCatchIf() {
@@ -82,7 +82,7 @@ export async function runProgramReference(source: URL) {
     // The second reason would match, but catchIf only considers the first.
     const declined = await Effect.runPromise(Effect.exit(recover('decline', 'second')));
     traceExit(trace, 'decline', declined);
-    report('program-catch-if', declined, trace);
+    report('effect-catch-if', declined, trace);
   }
 
   async function finalizerDefect() {
@@ -109,7 +109,7 @@ export async function runProgramReference(source: URL) {
     });
     const observed = await Effect.runPromise(Effect.exit(program));
     traceExit(trace, 'observed', observed);
-    report('program-finalizer-defect', observed, trace);
+    report('effect-finalizer-defect', observed, trace);
   }
 
   await causeReplay();

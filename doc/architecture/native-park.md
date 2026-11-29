@@ -20,7 +20,7 @@ sources:
 
 # Native waits in the Program interpreter
 
-**An accepted `resume` stores an answer; it does not settle the operation, run its continuation, or publish an exit.** This is the current opt-in [`rektide:effna/program`](../program.md) path, not the default callable [`Effect`](../../packages/effna/src/effect.zena) or the [four-way observer of native futures](../exit.md). Effna source and witnesses below are at `a3a63b36b6ea41c6cee7cadb2cbdde2838ae3c7e`; runtime behavior is pinned to [Zena `0.0.2-preview.1`](https://github.com/elematic/zena/releases/tag/v0.0.2-preview.1). External stop signal timing and fan-out are outside this account.
+**An accepted `resume` stores an answer; it does not settle the operation, run its continuation, or publish an exit.** This is the public [`Effect`](../effect.md) execution path. Effna source and witnesses below are at `a3a63b36b6ea41c6cee7cadb2cbdde2838ae3c7e`; runtime behavior is pinned to [Zena `0.0.2-preview.1`](https://github.com/elematic/zena/releases/tag/v0.0.2-preview.1). External stop signal timing and fan-out are outside this account.
 
 ## Offer, settlement, and drain
 
@@ -73,7 +73,7 @@ sequenceDiagram
     driver-->>observer: After unwind, Failure with Interrupt then Die(close)
 ```
 
-The [private async tests](../../packages/effna/test/kernel-async_test.zena#L58-L206) also check concurrent reuse, a missing offer, failure after an offer, observer-only cancellation, and a first interrupt during an already-parked release. The [public Program tests](../../packages/effna/test/program_test.zena#L85-L150) distinguish `Fail`, `Die`, and `Interrupt` and gate the **actual** `fromFutureResult` operation's cleanup before release. To replay the witnesses on the pinned preview from `packages/effna/`: `zena test -f effect-run_test.zena`, `zena test -f kernel-async_test.zena`, and `zena test -f program_test.zena` (also matches [`kernel-program_test.zena`](../../packages/effna/test/kernel-program_test.zena#L176-L228), which checks interrupted recovery and masked handlers).
+The [private async tests](../../packages/effna/test/kernel-async_test.zena#L58-L206) also check concurrent reuse, a missing offer, failure after an offer, observer-only cancellation, and a first interrupt during an already-parked release. The [public Effect tests](../../packages/effna/test/effect_test.zena#L85-L150) distinguish `Fail`, `Die`, and `Interrupt` and gate the **actual** `fromFutureResult` operation's cleanup before release. To replay the witnesses on the pinned preview from `packages/effna/`: `zena test -f effect-run_test.zena`, `zena test -f kernel-async_test.zena`, and `zena test -f program_test.zena` (also matches [`kernel-program_test.zena`](../../packages/effna/test/kernel-continuation_test.zena#L176-L228), which checks interrupted recovery and masked handlers).
 
 ## What is adapted from Effect
 

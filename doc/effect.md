@@ -1,8 +1,8 @@
 ---
 type: Guide
-title: Interpreted programs in Effna
+title: Using Effect in Effna
 description: Compose lazy typed programs, own their runs, and observe complete failure causes.
-resource: /doc/program.md
+resource: /doc/effect.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
 updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
@@ -20,7 +20,7 @@ sources:
     title: Shared interpreter rules for typed recovery, complete causes, widening, capture, and replay
 ---
 
-# Interpreted programs in Effna
+# Using Effect in Effna
 
 Import `Effect<A,E,R>` from `rektide:effna`. It describes a success type `A`, typed error `E`, and explicit environment `R`. Building and composing a description does not start it. Use `sync` for synchronous work, `suspend` for lazy construction, and `fromFutureResult(env => …)` for a native operation. Give `fromFutureResult` a factory that starts the operation when called and returns the actual future through cleanup; it does not supervise detached work.
 
@@ -32,7 +32,7 @@ The root entry and `/effect` export the same type. Both `sync` and `suspend` tak
 
 For lower-level ownership code, use `uninterruptibleMask(restore => …)` to protect registration and `restore.apply(p)` for work that should inherit the caller’s interruptibility. This is the Zena spelling of upstream `restore(p)`: inside an already protected caller it leaves `p` protected. `interruptible(p)` explicitly enables delivery, `uninterruptible(p)` postpones it, and `interruptibleMask` provides the reverse region with a restore handle. Restoration also runs on failure. A pending stop can survive successful local recovery in cleanup; see the [paired mask traces](../conformance/mask-reference.ts). The bracket below is derived from these controls.
 
-Use `acquireUseRelease` when one Program owns the handle for exactly one use. For example, give a file check lazy open, count and close operations. All three see the same path environment; the caller gets the count only after close finishes.
+Use `acquireUseRelease` when one effect owns the handle for exactly one use. For example, give a file check lazy open, count and close operations. All three see the same path environment; the caller gets the count only after close finishes.
 
 ```zena
 import {Result} from 'zena:core';
@@ -48,7 +48,7 @@ function checkFile(open: (path: String) => Future<Result<i32, String>>,
 }
 ```
 
-Failed acquisition calls neither callback. Once acquired, the handle is released exactly once, even if constructing the use Program throws. **Start work inside the returned Program:** a stop requested during open still allows the use factory to be called, but can prevent `count(fd)` from running. An enclosing masked finalizer keeps use masked as well. Release sees the use `Exit` and runs protected; stop can wait indefinitely for a close that does not finish.
+Failed acquisition calls neither callback. Once acquired, the handle is released exactly once, even if constructing the use effect throws. **Start work inside the returned effect:** a stop requested during open still allows the use factory to be called, but can prevent `count(fd)` from running. An enclosing masked finalizer keeps use masked as well. Release sees the use `Exit` and runs protected; stop can wait indefinitely for a close that does not finish.
 
 Choose one `E` and one `R` for all three Programs; use `mapError` to inject distinct typed errors into a common type. A close failure can fail the check even after a successful count. If both use and release fail, inspect the resulting reasons as below. [Gated examples and exact exits](../design/execution/scope-bracket0.gpt62a.md#acceptance-and-evidence).
 
@@ -87,7 +87,7 @@ For the implementation, see the [runner and stop-registration diagram](architect
 
 **The future returned by `runFutureExit` is the drain boundary.** On native cancellation the runner interrupts its fiber and keeps that future pending through the native operation and its releases. The future then settles **natively cancelled**, so even an independent waiter on it does not receive an `Exit` value. Cancelling only an independent waiter leaves the runner alone. An active interrupt bypasses in-program recovery and capture while releases still run; an `Interrupt` reason in a captured or replayed cause is data, not a new interrupt request.
 
-If a `TaskGroup` must wait for cleanup, register the actual future: `group.spawn(() => runFutureExit(p, env))`. In `group.spawn(async () => await runFutureExit(p, env))`, the extra async frame can unwind first: `group.join()` can finish while a release still uses a borrowed resource. An adapter that needs its own resource-dependent `finally` should retain `running = runFutureExit(...)`, and in its `cancel` clause shield-await **that same `running` future** before teardown. The [adapter tests](../packages/effna/test/program-adapter_test.zena) show both forms with release held open.
+If a `TaskGroup` must wait for cleanup, register the actual future: `group.spawn(() => runFutureExit(p, env))`. In `group.spawn(async () => await runFutureExit(p, env))`, the extra async frame can unwind first: `group.join()` can finish while a release still uses a borrowed resource. An adapter that needs its own resource-dependent `finally` should retain `running = runFutureExit(...)`, and in its `cancel` clause shield-await **that same `running` future** before teardown. The [adapter tests](../packages/effna/test/effect-future-adapter_test.zena) show both forms with release held open.
 
 For a synchronous attempt with an explicit handle on suspension, use `runSyncAttempt`. It returns `SyncExit` inline or an `AsyncHandoff` carrying the same live run, not a restart. The caller owns that handoff: await `fiber.awaitExit()` to completion, or call `fiber.interrupt()` and await it from a non-cancelled observer to drain and read the exit. Cancelling only an `awaitExit()` observer does not interrupt the fiber.
 
@@ -144,7 +144,7 @@ Use a fresh button per run. A check that finishes in its first slice installs no
 
 **`HookErrorPolicy.Propagate` is the built-in default**, matching [Effect's `runPromiseExit`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5859-L5873). Catch the original host error around the call itself: no future is returned and the fiber stays live. Save the handle before fallible hook code if you need to observe or interrupt that run later.
 
-With **`HookErrorPolicy.InterruptAndDrain`**, the same call returns a future. The runner requests interruption and the future fails with the original hook error after cleanup finishes. The saved fiber still reports its own Program exit. If the native owner is cancelled during cleanup, the runner drains and propagates native cancellation as usual.
+With **`HookErrorPolicy.InterruptAndDrain`**, the same call returns a future. The runner requests interruption and the future fails with the original hook error after cleanup finishes. The saved fiber still reports its own exit. If the native owner is cancelled during cleanup, the runner drains and propagates native cancellation as usual.
 
 ```zena
 import {HookErrorPolicy, runFutureExit, setDefaultHookErrorPolicy} from 'rektide:effna/effect';

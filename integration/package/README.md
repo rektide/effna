@@ -56,6 +56,7 @@ archive and public import check, not a test of release metadata, a registry
 install, or admission to the registry.
 
 - **Intact:** the [consumer](consumer/main.zena) and [base call site](../../conformance/base-probe.zena) use the root, `/effect`, `/exit`, `/cause` and `/fiber`. Compare `Success(21)`, a skipped continuation after `Fail("bad")`, and the construction/run counts with pinned Effect.
+- **Fixture assembly:** the runner copies `consumer/main.zena` and `conformance/base-probe.zena` into the same scratch `app/`. That gives `main.zena` its relative `./base-probe.zena` import. The fixture uses `acquireUseRelease` from the unpacked package through a path dependency.
 - **Rejected:** calling the value as `p(null)`, importing `/program`, or importing `/internal/kernel` must each fail compilation for the expected reason.
 - **Withdrawn:** a second copy omits only `src/internal/future-result.zena`. The same consumer must fail compilation because `fromFutureResult` no longer resolves through the public entry.
 

@@ -27,4 +27,4 @@ sources:
 
 `rektide:effna/exit` exports `Exit<A,E>`, `Success<A>` and `Failure<E>`. Await `runFutureExit(effect, env)` to observe the whole run. For a fiber already running, await `fiber.awaitExit()`. A successful exit carries the value; a failed exit carries a `Cause<E>`. `Fail`, `Die` and `Interrupt` are reasons inside that cause, so interruption and a cleanup defect can both be reported.
 
-See the [worked example](program.md#observe-the-whole-cause) and the [installed caller](../conformance/base-probe.zena). The former callable worker observer is archived with its [tests](../fixtures/callable/packages/effna/test/exit_test.zena).
+See the [worked example](effect.md#observe-the-whole-cause) and the [installed caller](../conformance/base-probe.zena). The former callable worker observer is archived with its [tests](../fixtures/callable/packages/effna/test/exit_test.zena).

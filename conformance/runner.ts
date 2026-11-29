@@ -26,7 +26,7 @@ const cases = [
   'base-success', 'typed-short-circuit',
   ...adaptedContracts.keys(),
   ...incrementalLinesMatchedCases,
-  'program-cause-replay', 'program-catch-if', 'program-finalizer-defect',
+  'effect-cause-replay', 'effect-catch-if', 'effect-finalizer-defect',
   'stop-pre-inline', 'stop-pre-parked', 'stop-live-parked', 'stop-completion-first',
   'IC-START-HOOK', 'IC-START-HOOK-THROW', 'IC-SAME-TURN',
   ...bracketCases,

@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runIncrementalLinesReference } from './incremental-lines-reference.ts';
-import { runProgramReference } from './program-reference.ts';
+import { runEffectRuntimeReference } from './effect-runtime-reference.ts';
 import { runBracketReference } from './bracket-reference.ts';
 import { runMaskReference } from './mask-reference.ts';
 
@@ -12,6 +12,6 @@ import { runBaseReference } from './base-reference.ts';
 const source = pathToFileURL(resolve(process.argv[2], 'packages/effect/src') + '/');
 await runBaseReference(source, process.argv[3] === '--negative-control');
 await runIncrementalLinesReference(source);
-await runProgramReference(source);
+await runEffectRuntimeReference(source);
 await runBracketReference(source);
 await runMaskReference(source);

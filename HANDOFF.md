@@ -11,7 +11,7 @@ sources:
   - { resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44", title: Qualified the public bracket with a real NDJSON descriptor from the staged source archive }
   - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Closed the runner comparison, reviewed the completed bracket, and handed off the one-file consumer }
   - { resource: /design/execution/scope-bracket0.gpt62a.md, title: Implemented lexical bracket and pinned acquisition, use and release traces }
-  - { resource: /doc/program.md, title: Public runner, stop and start-hook policies }
+  - { resource: /doc/effect.md, title: Public runner, stop and start-hook policies }
   - { resource: /design/execution/effect-interruption-contract0.gpt62s.md, title: Named upstream operations and parity evidence }
   - { resource: /conformance/README.md, title: Reproduction and paired caller scenarios }
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4504-L4516", title: The lexical acquireUseRelease operation at the port pin }
@@ -27,7 +27,7 @@ sources:
 
 ## Completed: `effna-scope-bracket`
 
-[Effect.acquireUseRelease](doc/program.md#close-one-handle-before-returning) owns each successfully acquired handle through exactly one release. If stop arrives during a successful acquisition, Effect still calls `use(handle)` to construct the use program. For an interruptible caller, it skips evaluation of that returned program and releases the handle with `Interrupt`. Put the actual read inside the Program's native leaf. See the [design and executable evidence](design/execution/scope-bracket0.gpt62a.md#acceptance-and-evidence) for inherited masks, factory throws, and release faults.
+[Effect.acquireUseRelease](doc/effect.md#close-one-handle-before-returning) owns each successfully acquired handle through exactly one release. If stop arrives during a successful acquisition, Effect still calls `use(handle)` to construct the use program. For an interruptible caller, it skips evaluation of that returned program and releases the handle with `Interrupt`. Put the actual read inside the native operation. See the [design and executable evidence](design/execution/scope-bracket0.gpt62a.md#acceptance-and-evidence) for inherited masks, factory throws, and release faults.
 
 ## Completed: one NDJSON file check
 

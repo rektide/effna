@@ -24,11 +24,11 @@ Closing a progress display should let a file check continue. Stopping the check 
 
 Build a value through either public Effect entry and run it with `runFutureExit`. Each run owns its continuation stack, temporary native waits and installed releases.
 
-In [the public API](../program.md) construction runs no user work. The driver owns one instruction, a stack of continuations and, at a real native wait, a park ticket. A finalizer sees the body exit *inside* that run; the driver combines its result before publishing. An interrupted body followed by defective release can yield `Failure([Interrupt, Die(close)])`. A live caller of `runFutureExit` reads that exit as data. On host cancellation the **actual runner future** stays pending through the drain, then settles natively cancelled. An enclosing async adapter can already have left its await; see [which future to register or shield](../program.md#own-the-run-or-just-observe-it).
+In [the public API](../effect.md) construction runs no user work. The driver owns one instruction, a stack of continuations and, at a real native wait, a park ticket. A finalizer sees the body exit *inside* that run; the driver combines its result before publishing. An interrupted body followed by defective release can yield `Failure([Interrupt, Die(close)])`. A live caller of `runFutureExit` reads that exit as data. On host cancellation the **actual runner future** stays pending through the drain, then settles natively cancelled. An enclosing async adapter can already have left its await; see [which future to register or shield](../effect.md#own-the-run-or-just-observe-it).
 
 ## External stop: start, attach, finish
 
-The check of the host owner and the check of the external signal sit on opposite sides of the first slice. If that slice finishes the run, the runner skips both signal and start hook. Otherwise it handles the signal first and then calls the optional [`onFiberStart`](../program.md#keep-a-handle-to-one-check) once with the same fiber it will await. With a pre-stopped signal, interruption has already been requested when the hook gets the handle.
+The check of the host owner and the check of the external signal sit on opposite sides of the first slice. If that slice finishes the run, the runner skips both signal and start hook. Otherwise it handles the signal first and then calls the optional [`onFiberStart`](../effect.md#keep-a-handle-to-one-check) once with the same fiber it will await. With a pre-stopped signal, interruption has already been requested when the hook gets the handle.
 
 ```mermaid
 flowchart TD
@@ -69,7 +69,7 @@ For the work between the request and the exit, follow the [native park and real 
 | If changing… | Preserve this observation |
 |---|---|
 | Signal attachment, broadcast or retirement | [External-stop tests](../../packages/effna/test/external-stop_test.zena): with several pending runs, `stop()` reaches the ones still live; the first completed run stays successful. Native owner cancellation retains a live registration through held cleanup and removes it on terminal completion. |
-| The owning runner or an adapter | [Runner tests](../../packages/effna/test/run-future_test.zena): a pre-cancelled host owner starts zero instructions. [Adapter tests](../../packages/effna/test/program-adapter_test.zena): compare runner, enclosing frame and group join with release held. |
+| The owning runner or an adapter | [Runner tests](../../packages/effna/test/run-future_test.zena): a pre-cancelled host owner starts zero instructions. [Adapter tests](../../packages/effna/test/effect-future-adapter_test.zena): compare runner, enclosing frame and group join with release held. |
 | Passive observation and finalizers | [Kernel async tests](../../packages/effna/test/kernel-async_test.zena): cancelling one waiter leaves the worker live; an independent observer sees the ordered interruption and cleanup defect only after release. |
 | The public import | [Paired suite](../../conformance/README.md#what-is-compared): `stop-pre-inline`, `stop-pre-parked`, `stop-live-parked`, `stop-completion-first` use the package against pinned Effect. In the last case, one run succeeds before stop and two still-parked peers receive `Interrupt`. |
 

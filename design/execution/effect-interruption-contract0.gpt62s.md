@@ -77,7 +77,7 @@ Use explicit gates or controlled dispatch; assert pending state at a named bound
 | `IC-ADAPTER-FINALLY` | Stop a parked run with gated cleanup inside ordinary JS `try { return await runPromiseExit(...) } finally { ... }`; no adapter teardown before the cleanup gate opens. | **Adapted:** ordinary *cancelled* Zena adapter await allows early `finally` and group join; explicit shield-drain in its cancel arm keeps both pending until the release gate opens. [Adapter tests][adapter-test] · [JS witness][js-witness]. |
 | `IC-SAME-TURN` | After async registration, `resolve(value); abort()` gives `Failure(Interrupt)` for a native Promise. No yield between the two actions. | **Matched** in the [public Effna][program-probe] and [Effect][program-reference] probes: both record registration then `Failure(Interrupt)`. Separately, the [private accepted offer][offer-test] **diverges** from direct `Effect.callback` resumption in the [JS witness][js-witness]. |
 | `IC-RACE` | Race immediate `Fail("bad")` against gated success `"ok"`: `raceFirst` yields `Fail("bad")`; `race` stays pending and succeeds after opening the gate. For either operation, first start a pending loser with gated cleanup; settle the winner and hold the loser's interrupt cleanup: result stays pending until it finishes. Repeat with the loser itself waking the winner during its immediate startup, then parking: still drain the loser. For the queued-loser cut, make its queue take runnable, suppress the parent's next slice, settle the winner and drain scheduled work: loser interrupted, queued item remains. | **Absent** as Program race. [Program exports][program-export] · [Upstream async finalizers][race-drain-tests] · [Upstream startup and queued-loser tests][race-cut-tests]. |
-| `IC-START-HOOK` | Run immediate success with a pre-aborted instrumented signal: effect runs, no listener or hook. Run a body that records `start` then parks: for a live signal the hook sees that same pending handle after listener installation; for pre-abort it runs after interruption is requested (a bare `never` may already show `Interrupt`). For the live branch exercise both completion-first and abort-first. The former unlinks and ignores later abort; the latter delivers one request, waits through a held release and then publishes `Interrupt`. | **Matched** for startup, signal ordering and the observed exit of the retained handle. [Effect probe][program-reference] · [Effna probe][program-probe] · [Guide and hook-throw adaptation](../../doc/program.md#keep-a-handle-to-one-check). |
+| `IC-START-HOOK` | Run immediate success with a pre-aborted instrumented signal: effect runs, no listener or hook. Run a body that records `start` then parks: for a live signal the hook sees that same pending handle after listener installation; for pre-abort it runs after interruption is requested (a bare `never` may already show `Interrupt`). For the live branch exercise both completion-first and abort-first. The former unlinks and ignores later abort; the latter delivers one request, waits through a held release and then publishes `Interrupt`. | **Matched** for startup, signal ordering and the observed exit of the retained handle. [Effect probe][program-reference] · [Effna probe][program-probe] · [Guide and hook-throw adaptation](https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/doc/program.md#keep-a-handle-to-one-check). |
 
 ## Implementation suggestions
 
@@ -87,7 +87,7 @@ Reuse the kernel's existing handoff and exit publication rather than add an even
 
 **Finish condition met — `effna-fiber-run-external-cancellation`.** The implementation (`c09dca1b`) and paired `IC-START-HOOK` witness (`68a006e7`) establish no hook/no registration on immediate exit, one hook with the same pending handle after live-signal attachment, and hook delivery *after* the pre-abort request on the suspended path. The hook samples the parked operation's cancellation state, so reversing hook and signal handling fails even with identical eventual exits. The four `stop-*` traces and unlink/owner tests still pass.
 
-**`IC-START-HOOK-THROW` is matched by default.** With `HookErrorPolicy.Propagate`, the original hook error escapes synchronously with no returned future and the fiber stays live (`182aac0d`, paired witness `2d598122`). `InterruptAndDrain` is an explicit Effna extension: an application can select it globally or per run to report the same error through the returned future after teardown. [Policy and precedence](../../doc/program.md#choose-what-happens-if-the-start-hook-throws) · [Policy tests](../../packages/effna/test/hook-error-policy_test.zena) · [Differential suite][conformance].
+**`IC-START-HOOK-THROW` is matched by default.** With `HookErrorPolicy.Propagate`, the original hook error escapes synchronously with no returned future and the fiber stays live (`182aac0d`, paired witness `2d598122`). `InterruptAndDrain` is an explicit Effna extension: an application can select it globally or per run to report the same error through the returned future after teardown. [Policy and precedence](https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/doc/program.md#choose-what-happens-if-the-start-hook-throws) · [Policy tests](../../packages/effna/test/hook-error-policy_test.zena) · [Differential suite][conformance].
 
 [fiber-core]: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L594-L724
 [mask]: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4673-L4741
@@ -115,7 +115,7 @@ Reuse the kernel's existing handoff and exit publication rather than add an even
 [future-result]: ../../packages/effna/src/internal/future-result.zena
 [run-future]: ../../packages/effna/src/internal/run-future.zena
 [program-export]: ../../packages/effna/src/program.zena
-[adapter-test]: ../../packages/effna/test/program-adapter_test.zena
+[adapter-test]: https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/packages/effna/test/program-adapter_test.zena
 [owner-test]: ../../packages/effna/test/run-future_test.zena
 [offer-test]: ../../packages/effna/test/external-stop_test.zena#L271-L289
 [local-observer]: ../../packages/effna/test/external-stop_test.zena#L255-L269
@@ -124,11 +124,11 @@ Reuse the kernel's existing handoff and exit publication rather than add an even
 [callable-scope]: ../../packages/effna/src/scope.zena#L190-L211
 [local-scope]: ../../packages/effna/test/scope_test.zena#L143-L253
 [local-scope-late]: ../../packages/effna/test/scope_test.zena#L290-L318
-[program-native]: ../../packages/effna/test/program_test.zena#L110-L150
+[program-native]: https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/packages/effna/test/program_test.zena#L110-L150
 [kernel-async]: ../../packages/effna/test/kernel-async_test.zena
-[handoff]: ../../doc/program.md#own-the-run-or-just-observe-it
+[handoff]: https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/doc/program.md#own-the-run-or-just-observe-it
 [native-park]: ../../doc/architecture/native-park.md
 [conformance]: ../../conformance/README.md#what-is-compared
-[program-reference]: ../../conformance/program-reference.ts
-[program-probe]: ../../conformance/program-probe.zena
+[program-reference]: https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/conformance/program-reference.ts
+[program-probe]: https://github.com/rektide/effna/blob/dfb278eaeec9f149835fa63c8170b07f8807f9f3/conformance/program-probe.zena
 [js-witness]: witness/host-interrupt-reference.ts

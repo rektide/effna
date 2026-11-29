@@ -25,7 +25,9 @@ Use the [Program guide](doc/program.md) to write a caller, the [interruption spe
 
 **Verified baseline: `24958837`.** On Zena 0.0.2-preview.1 and Effect 4.1.4 at `82904fe2`, all 58 paired scenarios met their expectations, including 7 direct mask and 15 bracket matches. The forced workspace tests and kernel negative controls passed. The conformance negative control produced only the expected `retry-exhaustion` mismatch.
 
-**Next:** finish the outcome and interruption row of the [runtime foundation milestone](ROADMAP.md#runtime-foundation-milestone), then service lookup and scoped provision. Masking and restore now work independently of any resource abstraction. `mask-release-recovery` previously observed success after a finalizer handled a pending interruption; the pinned fiber remained interrupted. Both now recover *inside* the protected cleanup and deliver the stop on return. Tracking distinct interruptors remains open.
+**Next: make `Program` the only public `Effect`.** Today `rektide:effna` and `/effect` still export the callable alias; `/program` exports the kernel’s nominal `Effect` under another name. Give the default and `/effect` imports that same kernel type, retire the public `/program` name and callable representation, and put the interpreted `Exit` and `Cause` in their upstream module homes. The first proof is a small installed caller: construct a lazy effect through one import, compose it through the other, run it, and inspect its exit. Then compare the [existing base operations with pinned Effect](ROADMAP.md#base-effect-parity-first) before adding runtime capabilities.
+
+The masking work remains useful evidence about evaluation. `mask-release-recovery` previously observed success after a finalizer handled a pending interruption; the pinned fiber remained interrupted. Both now recover *inside* the protected cleanup and deliver the stop on return.
 
 From the root after [one-time setup](conformance/README.md#one-time-setup):
 

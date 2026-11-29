@@ -33,7 +33,14 @@ sources:
 
 The dispatch application established that these pieces compose in one domain. It remains a regression fixture. The next adoption milestone is a second, independently useful application with a real host resource. Another dispatch example cannot establish that milestone.
 
-The [Effect atlas](design/port/atlas/README.md) maps the full port. The callable API is still the package default; the [chosen destination](README.md) is one interpreted `Effect`. The runtime foundation is the immediate milestone. Use the [pinned behavior spec](design/execution/effect-interruption-contract0.gpt62s.md) to decide what counts as parity.
+The [Effect atlas](design/port/atlas/README.md) maps the full port. The callable API is still the package default; the [chosen destination](README.md) is one interpreted `Effect`.
+
+## Base Effect parity first
+
+1. **One public computation type.** The root and `/effect` must export the interpreter's `Effect<A, E, R>`. Retire the callable representation and public `Program` name. Let `/exit` and `/cause` describe the outcome of running that same value. Use the [module crosswalk](design/execution/layout0.gpt62a.md#crosswalk) for ownership.
+2. **Compare the surface that already exists.** Take [Effect.ts at 4.1.4](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts) in one hand and a Zena call site in the other. Check laziness and zero-argument thunks for `sync`/`suspend`; success, error and requirement types through `map`/`flatMap`; typed versus cause recovery (`matchEffect`/`matchCauseEffect`); and the `Exit` received at the runner. Record a Zena adaptation only where a direct translation actually fails.
+
+The test for this milestone is small: an installed caller composes root and `/effect` values without conversion; construction runs nothing; success runs the continuation once, typed failure skips it, and a recovery can change the error type. Compare the exits with the pin. No additional runtime facility is a prerequisite for deciding which type callers import.
 
 ## Runtime foundation milestone
 
@@ -112,7 +119,7 @@ The epics identify owners; the fronts describe what changes for a consumer. Thes
 | **Make live work inspectable.** Go from end-of-run reports to a consistent live view of what committed and what is still draining. | `effna-coord`, `effna-observe`. `effna-coord-publish-state-commit` and `effna-coord-publish-state-subscription-lifetime` concern subscribers; `effna-observe-span-scoped-lifetime` concerns recording the owner's exit. | For a live status consumer, compare one snapshot-plus-updates view with two readers and verify that disconnect retires only its reader. If the need is instead a postmortem trace, pair one scoped span with its closing exit before building an exporter. |
 | **Recover across process loss.** Go from local receipt repair to resuming work using durable outcomes. | `effna-workflow`, `effna-persistence`, `effna-eventlog`. `effna-workflow-replay` is the starting contract. The lost-ack receipt regression demonstrates local reconciliation, not general workflow replay. | Preserve this as a farther option. Revisit when a consumer needs restart recovery and can demonstrate a committed operation whose result wasn't observed; require the recovery path to avoid repeating the external effect under that consumer's stated storage guarantees. |
 
-**Current priority:** use existing consumers to test the [runtime foundation](#runtime-foundation-milestone); choose new library and adoption work after that milestone.
+**Current priority:** [base Effect parity](#base-effect-parity-first). The broader runtime controls above follow this cut.
 
 ### Proposed briefs for the interpreted lifetime front
 

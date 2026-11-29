@@ -7,6 +7,7 @@ status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
 updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
 sources:
+  - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Compared direct mask and restore operations and used them to derive the resource bracket }
   - resource: "opencode://ses_dde9ce34affeSRMhAPF0x9FgZc"
     title: Ported the lexical bracket and verified use construction, release and caller observation at gated cuts
   - resource: "opencode://ses_ddecdebc9ffeNo3QZnoQ3mREzX"
@@ -28,6 +29,8 @@ Run [the one-retry example](../examples/retry.zena) with `zena run examples/retr
 This is an opt-in entry, not a default switch. `rektide:effna` and `rektide:effna/effect` still export callable `Effect<A,E,R>`; existing Scope, Layer, and scheduled retry consumers have not moved to `Program`.
 
 ## Close one handle before returning
+
+For lower-level ownership code, use `uninterruptibleMask(restore => …)` to protect registration and `restore.apply(p)` for work that should inherit the caller’s interruptibility. This is the Zena spelling of upstream `restore(p)`: inside an already protected caller it leaves `p` protected. `interruptible(p)` explicitly enables delivery, `uninterruptible(p)` postpones it, and `interruptibleMask` provides the reverse region with a restore handle. Restoration also runs on failure. A pending stop can survive successful local recovery in cleanup; see the [paired mask traces](../conformance/mask-reference.ts). The bracket below is derived from these controls.
 
 Use `acquireUseRelease` when one Program owns the handle for exactly one use. For example, give a file check lazy open, count and close operations. All three see the same path environment; the caller gets the count only after close finishes.
 

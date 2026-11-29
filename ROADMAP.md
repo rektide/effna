@@ -5,8 +5,9 @@ description: Release outcomes, architectural decisions, adoption criteria and st
 resource: /ROADMAP.md
 status: proposed
 generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
 sources:
+  - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Prioritized the runtime controls and derived the bracket from public masks against Effect 4.1.4 }
   - { resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44", title: Qualified the one-file caller without changing the batch path }
   - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Anchored the lifetime briefs in pinned Effect and distinguished late scope registration from application admission }
   - { resource: "opencode://ses_e00331a18ffe0ztjjlNnk2RsW2", title: Mapped Effna's fronts to native epics and tickets and reconciled their acceptance slices with current evidence }
@@ -32,7 +33,20 @@ sources:
 
 The dispatch application established that these pieces compose in one domain. It remains a regression fixture. The next adoption milestone is a second, independently useful application with a real host resource. Another dispatch example cannot establish that milestone.
 
-The [Effect atlas](design/port/atlas/README.md) maps the full port; this roadmap selects the next work from it. For interruption, ownership and finalization, use the [pinned Effect behavior spec](design/execution/effect-interruption-contract0.gpt62s.md) to decide what counts as parity. The callable API remains the default. [`Program`](doc/program.md) already ships opt-in; the [kernel review](design/execution/kernel-decision0.gpt62s.md) recommends building the next lifetime slice there without switching either default import.
+The [Effect atlas](design/port/atlas/README.md) maps the full port. The callable API is still the package default; the [chosen destination](README.md) is one interpreted `Effect`. The runtime foundation is the immediate milestone. Use the [pinned behavior spec](design/execution/effect-interruption-contract0.gpt62s.md) to decide what counts as parity.
+
+## Runtime foundation milestone
+
+**Build the controls a library needs to run work safely.** A public operation belongs in this milestone if it lets a caller compose, start, pause, resume, observe, interrupt or finalize a computation, or change the context in which it runs. Put an operation in the interpreter only when it needs access to the running fiber or its stack. First try deriving it from existing controls, as `acquireUseRelease` now does.
+
+| Chunk | What works now | Completion test |
+|---|---|---|
+| 1. Composition, outcomes and interruption | Stack-safe bind, cause capture/replay, finalization, interruptible regions and both restore masks. Seven direct mask cases and fifteen bracket cases match the pin. | Expose upstream-shaped typed and cause matching, including changing the error type; preserve the ordered pending interruptors across recovery, nested masks and release. Check mixed causes against the pin. |
+| 2. Context and provision | A run has one explicit `env`; `sync` and `suspend` currently receive it. | Introduce service lookup and scoped override; restore the outer service after success, failure or interrupt. Prove concurrent runs cannot see each other's override. Give ordinary `sync` and `suspend` zero-argument thunks. |
+| 3. Host suspension, scheduling and runners | Inline execution can hand the *same run* to a live fiber; native future drain, external stop and start hooks have tests. | Qualify the public callback adapter (inline, parked, late and cancelled), explicit yield, per-run scheduling/options and fork/observe. No double resume, lost release or restarted work across any runner boundary. |
+| 4. Structured ownership | A root handle can interrupt and observe one fiber. The lexical bracket releases one handle. | Fork a supervised child; distinguish observing it from joining and replaying its exit. Interrupt the parent with child release held: the parent publishes only after child cleanup. Use the same controls for sequential Scope close and late registration. |
+
+**Exit test:** an installed package exposes one interpreted `Effect`. A library built through public imports supplies a service, supervises a child doing native I/O and releases it under interruption. Compare observer timing, environment restoration and the ordered exit with Effect 4.1.4. Queue, Layer, Stream and application policies then build on these controls. A new opcode for one of those libraries needs a concrete operation that the foundation cannot express.
 
 ## Release outcomes
 
@@ -98,7 +112,7 @@ The epics identify owners; the fronts describe what changes for a consumer. Thes
 | **Make live work inspectable.** Go from end-of-run reports to a consistent live view of what committed and what is still draining. | `effna-coord`, `effna-observe`. `effna-coord-publish-state-commit` and `effna-coord-publish-state-subscription-lifetime` concern subscribers; `effna-observe-span-scoped-lifetime` concerns recording the owner's exit. | For a live status consumer, compare one snapshot-plus-updates view with two readers and verify that disconnect retires only its reader. If the need is instead a postmortem trace, pair one scoped span with its closing exit before building an exporter. |
 | **Recover across process loss.** Go from local receipt repair to resuming work using durable outcomes. | `effna-workflow`, `effna-persistence`, `effna-eventlog`. `effna-workflow-replay` is the starting contract. The lost-ack receipt regression demonstrates local reconciliation, not general workflow replay. | Preserve this as a farther option. Revisit when a consumer needs restart recovery and can demonstrate a committed operation whose result wasn't observed; require the recovery path to avoid repeating the external effect under that consumer's stated storage guarantees. |
 
-**Recommendation now:** pursue shutdown semantics and downstream fit as separate fronts. They can proceed independently and answer different questions. If the priority is an immediately reusable library rather than a stronger runtime, the NDJSON framing/validation front can move first without changing the default API.
+**Current priority:** use existing consumers to test the [runtime foundation](#runtime-foundation-milestone); choose new library and adoption work after that milestone.
 
 ### Proposed briefs for the interpreted lifetime front
 
@@ -116,7 +130,7 @@ With the scope drain and observation cuts qualified, [`effna-fiber-supervise`](d
 
 Keep managed application admission distinct from upstream Scope behavior. At the Effect pin, a finalizer registered after scope close starts runs immediately in the registering computation with the saved close exit. The first closer does not wait for that late registration. Use `IC-SCOPE-LATE` in the [fixed examples](design/execution/effect-interruption-contract0.gpt62s.md#fixed-examples-and-status) when comparing `Scope`; use the separate application contract for refusing submissions.
 
-**Qualification is not a cutover.** Keep the current callable quickstart, bounded checker, and dispatch and Zebra checks running while qualifying the candidate. Before changing a default import, require a separate review: the packaged candidate runs the public composition, retry and scope comparisons (and a deliberate mismatch fails), exported dependents build and retain their behavior, and the behavior support table names the remaining adaptations. Decide the migration from real callers rather than keeping two public runtime APIs indefinitely by default.
+**Package cut:** promote the interpreted type to `Effect` and retire callable exports. Retain useful caller tests as behavioral evidence. Experimental library coverage can return incrementally; migration of every callable example is not a prerequisite for the cut.
 
 **Adoption remains separate.** NDJSON qualifies a real descriptor, not a maintained downstream. In parallel with the interpreted work, compare a maintained consumer's smallest correct native implementation with the Effna path; show what ownership code disappears and what still needs wiring. Use the [staged package check](integration/package/README.md) at the exact revision it will adopt. Let that result, not the number of ready tickets, select the next library family.
 

@@ -5,8 +5,9 @@ description: Verified runner and bracket behavior, plus a staged single-file NDJ
 resource: /HANDOFF.md
 status: ready
 generated: { by: "model:openai/gpt-6.2-astra#xhigh", at: 2026-11-28 }
-updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
 sources:
+  - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Generalized interruption regions and reproduced and fixed a stop lost during finalizer recovery }
   - { resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44", title: Qualified the public bracket with a real NDJSON descriptor from the staged source archive }
   - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Closed the runner comparison, reviewed the completed bracket, and handed off the one-file consumer }
   - { resource: /design/execution/scope-bracket0.gpt62a.md, title: Implemented lexical bracket and pinned acquisition, use and release traces }
@@ -22,7 +23,9 @@ sources:
 
 Use the [Program guide](doc/program.md) to write a caller, the [interruption spec](design/execution/effect-interruption-contract0.gpt62s.md#fixed-examples-and-status) to decide what counts as parity, and the [architecture diagrams](doc/architecture/README.md) to locate a change. Earlier reviews and rendezvous proposals are background; starting the next ticket requires only its upstream implementation and tests.
 
-**Verified baseline: `15c9057a`.** On Zena 0.0.2-preview.1 and Effect 4.1.4 at `82904fe2`, all 51 paired scenarios met their expectations, including 15 exact bracket matches. The forced workspace tests passed. The negative control produced only the expected `retry-exhaustion` mismatch.
+**Verified baseline: `24958837`.** On Zena 0.0.2-preview.1 and Effect 4.1.4 at `82904fe2`, all 58 paired scenarios met their expectations, including 7 direct mask and 15 bracket matches. The forced workspace tests and kernel negative controls passed. The conformance negative control produced only the expected `retry-exhaustion` mismatch.
+
+**Next:** finish the outcome and interruption row of the [runtime foundation milestone](ROADMAP.md#runtime-foundation-milestone), then service lookup and scoped provision. Masking and restore now work independently of any resource abstraction. `mask-release-recovery` previously observed success after a finalizer handled a pending interruption; the pinned fiber remained interrupted. Both now recover *inside* the protected cleanup and deliver the stop on return. Tracking distinct interruptors remains open.
 
 From the root after [one-time setup](conformance/README.md#one-time-setup):
 

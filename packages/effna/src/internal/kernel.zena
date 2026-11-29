@@ -80,17 +80,10 @@ final class OnExit extends Node {
   new(this.source, this.release) : super();
 }
 
-// Lower the bracket per evaluation: neither the inherited depth nor a live
-// resource is stored on a description shared by multiple runs.
-final class Bracket extends Node {
-  masked: (inherited: i32) => Node;
-  new(this.masked) : super();
-}
-
-final class EnterUse extends Node {
-  inherited: i32;
-  body: Node;
-  new(this.inherited, this.body) : super();
+final class InterruptRegion extends Node {
+  enabled: boolean;
+  build: (changed: boolean) => Node;
+  new(this.enabled, this.build) : super();
 }
 
 final class Native extends Node {
@@ -236,16 +229,42 @@ export function onExit<A, E, R>(p: Effect<A, E, R>, release: (exit: Exit<A, E>) 
   return new Effect<A, E, R>.[create](new OnExit(p.[raw](), (outcome: Outcome): Node => release(decode<A, E>(outcome)).[raw]()));
 }
 
+function region<A, E, R>(p: Effect<A, E, R>, enabled: boolean): Effect<A, E, R> {
+  return new Effect<A, E, R>.[create](new InterruptRegion(enabled, (_: boolean): Node => p.[raw]()));
+}
+
+export function interruptible<A, E, R>(p: Effect<A, E, R>): Effect<A, E, R> { return region<A, E, R>(p, true); }
+export function uninterruptible<A, E, R>(p: Effect<A, E, R>): Effect<A, E, R> { return region<A, E, R>(p, false); }
+
+/** Zena spelling of the polymorphic restore function. It never holds a live Run. */
+export final class RestoreInterruptibility {
+  #changed: boolean;
+  #enabled: boolean;
+  new [create](changed: boolean, enabled: boolean) : #changed = changed, #enabled = enabled;
+  apply<A, E, R>(p: Effect<A, E, R>): Effect<A, E, R> {
+    if (!this.#changed) { return p; }
+    return region<A, E, R>(p, this.#enabled);
+  }
+}
+
+export function uninterruptibleMask<A, E, R>(body: (restore: RestoreInterruptibility) => Effect<A, E, R>): Effect<A, E, R> {
+  return new Effect<A, E, R>.[create](new InterruptRegion(false, (changed: boolean): Node =>
+    body(new RestoreInterruptibility.[create](changed, true)).[raw]()));
+}
+
+export function interruptibleMask<A, E, R>(body: (restore: RestoreInterruptibility) => Effect<A, E, R>): Effect<A, E, R> {
+  return new Effect<A, E, R>.[create](new InterruptRegion(true, (changed: boolean): Node =>
+    body(new RestoreInterruptibility.[create](changed, false)).[raw]()));
+}
+
 /** Own one acquired handle until release finishes. The use factory is
  * protected; the Program it returns inherits the caller's interruptibility. */
 export function acquireUseRelease<H, A, E, R>(acquire: Effect<H, E, R>, use: (h: H) => Effect<A, E, R>,
     release: (h: H, used: Exit<A, E>) => Effect<null, E, R>): Effect<A, E, R> {
-  let bracket = new Bracket((m: i32): Node => new Bind(acquire.[raw](), (value: anyref): Node => {
-    let h = unpack<H>(value);
-    return new OnExit(new Suspend((_: anyref): Node => new EnterUse(m, use(h).[raw]())),
-      (outcome: Outcome): Node => release(h, decode<A, E>(outcome)).[raw]());
-  }));
-  return new Effect<A, E, R>.[create](bracket);
+  return uninterruptibleMask<A, E, R>((restore: RestoreInterruptibility) =>
+    flatMap<H, A, E, R>(acquire, (h: H) => onExit<A, E, R>(
+      suspend<A, E, R>((_: R) => restore.apply<A, E, R>(use(h))),
+      (used: Exit<A, E>) => release(h, used))));
 }
 
 /** Offer once before successful settlement. Return NativeDone only when no
@@ -385,6 +404,14 @@ final class Run {
     else { this.node = new FailCause(causeOf<Payload>(interrupted)); }
   }
 
+  restoreMask(depth: i32): void {
+    this.mask = depth;
+    if (depth == 0 && this.#requested) {
+      this.#pending = true;
+      this.deliverInterrupt();
+    }
+  }
+
   enterPark(node: Native): Park {
     let park = new Park();
     this.parked = park;
@@ -412,20 +439,21 @@ final class Run {
     } else if (node is OnExit) {
       this.frames.push(node);
       this.node = node.source;
-    } else if (node is Bracket) {
-      let inherited = this.mask;
-      this.frames.push(new RestoreMask(inherited));
-      this.mask += 1;
-      this.node = node.masked(inherited);
-    } else if (node is EnterUse) {
-      this.frames.push(new RestoreMask(this.mask));
-      this.mask = node.inherited;
-      if (this.mask == 0 && this.#requested) {
-        // Discard an unstarted body, even an immediate FailCause. It did
-        // not execute, so it has no cause to combine with the interrupt.
-        this.#pending = false;
-        this.node = new FailCause(causeOf<Payload>(new Interrupt()));
-      } else { this.node = node.body; }
+    } else if (node is InterruptRegion) {
+      let changed = node.enabled != (this.mask == 0);
+      if (changed) {
+        this.frames.push(new RestoreMask(this.mask));
+        this.mask = if (node.enabled) 0 else 1;
+      }
+      // At the pin interruptibleMask invokes the factory even with a stop
+      // pending. Delivery replaces the returned description before it runs.
+      try {
+        this.node = node.build(changed);
+        if (changed && node.enabled && this.#requested) {
+          this.#pending = false;
+          this.node = new FailCause(causeOf<Payload>(new Interrupt()));
+        }
+      } catch (error) { this.node = defect<Error>(error); }
     } else if (node is Sync) {
       try { this.node = new Succeed(node.evaluate(this.env)); }
       catch (error) { this.node = defect<Error>(error); }
@@ -472,15 +500,11 @@ final class Run {
       try { this.node = frame.release(outcome); }
       catch (error) { this.node = defect<Error>(error); }
     } else if (frame is RestoreMask) {
-      this.mask = frame.depth;
-      if (this.mask == 0 && this.#requested) {
-        this.#pending = true;
-        this.deliverInterrupt();
-      }
+      this.restoreMask(frame.depth);
     } else {
-      this.mask = frame.mask;
       try { this.node = combineFinalizer(frame.body, outcome); }
       catch (error) { this.node = defect<Error>(error); }
+      this.restoreMask(frame.mask);
     }
   }
 }

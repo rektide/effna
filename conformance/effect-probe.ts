@@ -10,6 +10,7 @@ import { runReceiptReconcileReference } from './receipt-reconcile-reference.ts';
 import { runIncrementalLinesReference } from './incremental-lines-reference.ts';
 import { runProgramReference } from './program-reference.ts';
 import { runBracketReference } from './bracket-reference.ts';
+import { runMaskReference } from './mask-reference.ts';
 
 // Load public modules from the exact checkout verified by the runner. The
 // version on npm is not built from this commit.
@@ -86,3 +87,4 @@ await runReceiptReconcileReference(source);
 await runIncrementalLinesReference(source);
 await runProgramReference(source);
 await runBracketReference(source);
+await runMaskReference(source);

@@ -2,7 +2,7 @@ import {Completer, TaskGroup, checkCancellation, drainMicrotasks} from 'zena:asy
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {AsyncHandoff, Effect, SyncAttempt, SyncExit, failCause, flatMap, flatMapWiden, foldCause, fromFutureResult, map, mapError, onExit, runFutureExit, runSyncAttempt, succeed, sync} from 'rektide:effna/effect';
+import {AsyncHandoff, Effect, SyncAttempt, SyncExit, failCause, flatMap, flatMapWiden, fromFutureResult, map, mapError, matchCauseEffect, onExit, runFutureExit, runSyncAttempt, succeed, sync} from 'rektide:effna/effect';
 import {Cause, Die, Fail, Interrupt, causeOf, combine, failReason, mapFail} from 'rektide:effna/cause';
 import {Exit, Failure, Success} from 'rektide:effna/exit';
 
@@ -67,10 +67,11 @@ export let tests = suite('public interpreted programs', () => {
         causeOf<String>(failReason<String>('missing')))),
       (error: i32): String => `input:${error}`, (error: String): String => `lookup:${error}`);
     let changed = mapError<String, String, String, null>(p, (error: String): String => `run:${error}`);
-    let captured = foldCause<String, Cause<String>, String, String, null>(changed,
-      (_: String): Effect<Cause<String>, String, null> => { throw new Error('expected failure'); },
-      (cause: Cause<String>): Effect<Cause<String>, String, null> =>
-        succeed<Cause<String>, String, null>(mapFail<String, String>(cause, (error: String): String => `seen:${error}`)));
+    let captured = matchCauseEffect<String, Cause<String>, String, String, null>(changed, {
+      onSuccess: (_: String): Effect<Cause<String>, String, null> => { throw new Error('expected failure'); },
+      onFailure: (cause: Cause<String>): Effect<Cause<String>, String, null> =>
+        succeed<Cause<String>, String, null>(mapFail<String, String>(cause, (error: String): String => `seen:${error}`)),
+    });
 
     let answer = await runFutureExit(captured, null);
     if (!(answer is Success<Cause<String>>)) { throw new Error('expected to capture the cause'); }

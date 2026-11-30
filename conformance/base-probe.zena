@@ -1,5 +1,5 @@
 import {JsonArray, JsonObject, stringify} from 'zena:json';
-import {Effect, fail, sync} from 'rektide:effna';
+import {Effect, fail, matchEffect, sync} from 'rektide:effna';
 import {Effect as SubpathEffect, flatMap, runFutureExit, succeed} from 'rektide:effna/effect';
 import {Fail} from 'rektide:effna/cause';
 import {Exit, Failure, Success} from 'rektide:effna/exit';
@@ -24,5 +24,31 @@ export async function checkBase(bad: boolean): Future<void> {
   } else { throw new Error('unexpected exit'); }
   let record = new JsonObject(); record['id'] = if (bad) 'typed-short-circuit' else 'base-success';
   record['trace'] = trace; record['outcome'] = outcome;
+  console.log(`CONTRACT ${stringify(record)}`);
+}
+
+// This caller is also built against the staged archive. The declared types
+// prove the source String channel is gone, not merely unused at runtime.
+export async function checkMatch(): Future<void> {
+  let source: Effect<i32, String, null> = fail<i32, String, null>('missing');
+  let trace = new JsonArray();
+  let handled: Effect<i32, never, null> = matchEffect<i32, i32, String, never, null>(source, {
+    onSuccess: (n: i32): Effect<i32, never, null> => { trace.push('success'); return succeed<i32, never, null>(n); },
+    onFailure: (e: String): Effect<i32, never, null> => { trace.push(e); return succeed<i32, never, null>(0); },
+  });
+  let replacement = {
+    onSuccess: (n: i32): Effect<i32, i32, null> => { trace.push('success'); return succeed<i32, i32, null>(n); },
+    onFailure: (e: String): Effect<i32, i32, null> => { trace.push(e); return fail<i32, i32, null>(7); },
+  };
+  let replaced: Effect<i32, i32, null> = matchEffect(source, replacement);
+  let recovery = await runFutureExit(handled, null);
+  if (!(recovery is Success<i32>)) { throw new Error('expected complete recovery'); }
+  trace.push(`recovered:${recovery.value}`);
+  let failed = await runFutureExit(replaced, null);
+  if (!(failed is Failure<i32>) || failed.cause.length != 1) { throw new Error('expected one replacement reason'); }
+  let reason = failed.cause.reason(0);
+  if (!(reason is Fail<i32>)) { throw new Error('expected replacement Fail'); }
+  let outcome = new JsonObject(); outcome['kind'] = 'failure'; outcome['value'] = `${reason.error}`;
+  let record = new JsonObject(); record['id'] = 'base-match-effect'; record['trace'] = trace; record['outcome'] = outcome;
   console.log(`CONTRACT ${stringify(record)}`);
 }

@@ -5,8 +5,9 @@ description: Assemble the preview publisher's source archive without publishing 
 resource: /integration/package/README.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-21 }
-updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-30 }
 sources:
+  - { resource: "opencode://ses_dd62f7325ffe2qAA1RoXHITxbG", title: Verified the changed-channel matcher and rejection of unhandled typed errors against the staged archive }
   - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Cut the package to one interpreted Effect and checked its installed callers against the pin }
   - resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44"
     title: Compiled and traced the one-file Program consumer against the staged source archive
@@ -55,9 +56,9 @@ fixture imported. The package manifest bytes are unchanged: this is a source
 archive and public import check, not a test of release metadata, a registry
 install, or admission to the registry.
 
-- **Intact:** the [consumer](consumer/main.zena) and [base call site](../../conformance/base-probe.zena) use the root, `/effect`, `/exit`, `/cause` and `/fiber`. Compare `Success(21)`, a skipped continuation after `Fail("bad")`, and the construction/run counts with pinned Effect.
+- **Intact:** the [consumer](consumer/main.zena) and [base call site](../../conformance/base-probe.zena) use the root, `/effect`, `/exit`, `/cause` and `/fiber`. Compare `Success(21)`, a skipped continuation after `Fail("bad")`, and the construction/run counts with pinned Effect. The same caller compiles `matchEffect` with `F = never` and `F = i32` and compares `Success(0)` and `Fail(7)`.
 - **Fixture assembly:** the runner copies `consumer/main.zena` and `conformance/base-probe.zena` into the same scratch `app/`. That gives `main.zena` its relative `./base-probe.zena` import. The fixture uses `acquireUseRelease` from the unpacked package through a path dependency.
-- **Rejected:** calling the value as `p(null)`, importing `/program`, or importing `/internal/kernel` must each fail compilation for the expected reason.
+- **Rejected:** calling the value as `p(null)`, importing `/program` or `/internal/kernel`, or importing the retired `fold` or `foldCause` must fail compilation for the expected reason. A matcher that reissues the old typed error cannot declare `F = never`; neither can `catchIf` hide its predicate-miss error.
 - **Withdrawn:** a second copy omits only `src/internal/future-result.zena`. The same consumer must fail compilation because `fromFutureResult` no longer resolves through the public entry.
 
 The two apps run from separate directories outside the workspace, each with a

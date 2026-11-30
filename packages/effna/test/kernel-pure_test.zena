@@ -1,5 +1,5 @@
 import {suite, test} from 'zena:test';
-import {Effect, NativeDone, SyncExit, die, succeed, fail, failCause, fromCallback, sync, suspend, flatMap, fold, onExit, runSyncAttempt} from '../src/internal/kernel.zena';
+import {Effect, NativeDone, SyncExit, die, succeed, fail, failCause, fromCallback, sync, suspend, flatMap, matchEffect, onExit, runSyncAttempt} from '../src/internal/kernel.zena';
 import {Result} from 'zena:core';
 import {Exit, Failure, Success, Fail, Die, causeOf, combine, failReason, payload} from '../src/internal/outcome.zena';
 
@@ -63,14 +63,15 @@ async function reuseAndDecode(): Future<void> {
     return succeed<String, String, Service>('recovered:' + e);
   };
   let pass = (s: String): Effect<String, String, Service> => succeed<String, String, Service>(s);
-  let recovered = (await expectInline(fold(failed, pass, recover), service)).exit;
-  check(recovered is Success<String> && recovered.value == 'recovered:missing', 'fold did not see E');
+  let handlers = {onSuccess: pass, onFailure: recover};
+  let recovered = (await expectInline(matchEffect<String, String, String, String, Service>(failed, handlers), service)).exit;
+  check(recovered is Success<String> && recovered.value == 'recovered:missing', 'matcher did not see E');
   let broken = new Error('thunk');
   let defect = flatMap<i32, String, String, Service>(head, (_: i32): Effect<String, String, Service> => { throw broken; });
-  let died = (await expectInline(fold(defect, pass, recover), service)).exit;
+  let died = (await expectInline(matchEffect<String, String, String, String, Service>(defect, handlers), service)).exit;
   if (!(died is Failure<String>)) { throw new Error('defect became success'); }
   let diedReason = died.cause.reason(0);
-  check(diedReason is Die && diedReason.defect.same(payload<Error>(broken)) && recoveries == 1, 'fold caught a defect as E');
+  check(diedReason is Die && diedReason.defect.same(payload<Error>(broken)) && recoveries == 1, 'matcher caught a defect as E');
 }
 
 async function deepBinds(): Future<void> {

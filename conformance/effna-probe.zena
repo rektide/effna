@@ -4,10 +4,11 @@ import {runBracketProbe} from './bracket-probe.zena';
 import {runMaskProbe} from './mask-probe.zena';
 import {runSelfStopProbe} from './self-stop-probe.zena';
 
-import {checkBase} from './base-probe.zena';
+import {checkBase, checkMatch} from './base-probe.zena';
 
 export async function main(): Future<void> {
   await checkBase(false); await checkBase(true);
+  await checkMatch();
   await runIncrementalLinesProbe();
   await runEffectRuntimeProbe();
   await runBracketProbe();

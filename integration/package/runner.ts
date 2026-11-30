@@ -90,6 +90,22 @@ async function downstream(zena: string, scratch: string, staged: string) {
     ['callable', `import {succeed} from 'rektide:effna';\nexport function main(): void { let p = succeed<i32, String, null>(1); p(null); }`, /not callable|not a function|call.*non-function/i],
     ['program', `import {Program} from 'rektide:effna/program';\nexport function main(): void {}`, /Library not found: 'rektide:effna\/program'/],
     ['private', `import {Effect} from 'rektide:effna/internal/kernel';\nexport function main(): void {}`, /Library not found: 'rektide:effna\/internal\/kernel'/],
+    ['fold', `import {fold} from 'rektide:effna';\nexport function main(): void {}`, /no exported member 'fold'\./],
+    ['fold-cause', `import {foldCause} from 'rektide:effna/effect';\nexport function main(): void {}`, /no exported member 'foldCause'\./],
+    ['match-retains-error', `import {Effect, fail, matchEffect, succeed} from 'rektide:effna';
+export function main(): void {
+  let source = fail<i32, String, null>('missing');
+  matchEffect<i32, i32, String, never, null>(source, {
+    onSuccess: (n: i32): Effect<i32, never, null> => succeed<i32, never, null>(n),
+    onFailure: (e: String): Effect<i32, String, null> => fail<i32, String, null>(e),
+  });
+}`, /Effect<i32, String, null>.*is not assignable.*Effect<i32, never, null>/],
+    ['catch-if-may-miss', `import {Effect, catchIf, fail, succeed} from 'rektide:effna/effect';
+export function main(): void {
+  let source = fail<i32, String, null>('missing');
+  let noError: Effect<i32, never, null> = catchIf<i32, String, null>(source,
+    (e: String) => e == 'busy', (_: String): Effect<i32, String, null> => succeed<i32, String, null>(0));
+}`, /Effect<i32, String, null>.*is not assignable.*Effect<i32, never, null>/],
   ] as const) {
     await writeFile(join(full.app, `${name}.zena`), code);
     await assert.rejects(run(zena, ['build', '--no-cache', '-o', `${name}.wasm`, `${name}.zena`], full.app, full.env), error => {
@@ -155,9 +171,11 @@ function compare(effna: string, effect: string) {
   assert.deepEqual(base(effect), [
     { id: 'base-success', outcome: { kind: 'success', value: '21' }, trace: ['built:0:0', 'ran:1:1'] },
     { id: 'typed-short-circuit', outcome: { kind: 'failure', value: 'bad' }, trace: ['built:0:0', 'ran:0:0'] },
+    { id: 'base-match-effect', outcome: { kind: 'failure', value: '7' }, trace: ['missing', 'recovered:0', 'missing'] },
   ]);
   assert.deepEqual(base(effna), base(effect));
   console.log('MATCH installed base: lazy build, Success(21), Fail(bad) skips continuation');
+  console.log('MATCH installed matchEffect: String discharged to never (Success(0)) or replaced by i32 (Fail(7))');
   const scenarios = [
     { scenario: 'success', effna: ['Exit.Success', 'receipt:7'], effect: ['Exit.Success', 'receipt:7'] },
     { scenario: 'refusal', effna: ['Exit.Failure', 'Fail:mailbox-full'], effect: ['Exit.Failure', 'Fail:mailbox-full'] },

@@ -7,7 +7,7 @@ status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
 updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-30 }
 sources:
-  - { resource: "opencode://ses_dd62f7325ffe2qAA1RoXHITxbG", title: Verified fresh synchronous self-stop at the evaluation boundary against pinned Effect }
+  - { resource: "opencode://ses_dd62f7325ffe2qAA1RoXHITxbG", title: Verified fresh self-stop and changed-channel matchers against pinned Effect and the staged Effna package }
   - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Compared direct mask and restore operations and used them to derive the resource bracket }
   - resource: "opencode://ses_dde9ce34affeSRMhAPF0x9FgZc"
     title: Ported the lexical bracket and verified use construction, release and caller observation at gated cuts
@@ -28,6 +28,23 @@ Import `Effect<A,E,R>` from `rektide:effna`. It describes a success type `A`, ty
 Run [the one-retry example](../examples/retry.zena) with `zena run examples/retry.zena`. `catchIf` checks the first `Fail` and, on `busy`, resumes with the original description once. A predicate miss keeps the whole cause intact; a `Die` skips typed recovery and retags any `Fail` reasons as defects. `mapError` instead maps every `Fail`, and `flatMapWiden` takes explicit injections from each branch's error type into one common type.
 
 The root entry and `/effect` export the same type. Both `sync` and `suspend` take zero-argument thunks.
+
+## Handle or replace typed failures
+
+Use `matchEffect(p, {onSuccess, onFailure})` when both branches return effects. The success callback sees `A`, and the failure callback sees the first `Fail<E>`. Both return `Effect<B,F,R>`, so you can discharge `E` to `never` or replace it with an unrelated `F`. A defect bypasses the typed handler and retags any `Fail` reasons as defects; a recorded `Interrupt` does not block recovery of a `Fail`. `never` rules out typed failure, not defects or interruption. `catchIf` keeps `E` because a predicate miss can still return the original cause.
+
+```zena
+import {Effect, matchEffect, succeed} from 'rektide:effna';
+
+function defaultCount(p: Effect<i32, String, null>): Effect<i32, never, null> {
+  return matchEffect<i32, i32, String, never, null>(p, {
+    onSuccess: (n: i32): Effect<i32, never, null> => succeed<i32, never, null>(n),
+    onFailure: (_: String): Effect<i32, never, null> => succeed<i32, never, null>(0),
+  });
+}
+```
+
+`matchCauseEffect` uses the same named fields, but its `onFailure` receives the complete `Cause<E>`. Neither matcher handles an active interrupt while interruptible. These are the data-first replacements for `fold` and `foldCause`; the old exports are removed. Unlike upstream's overloads, Effna exposes only the data-first call and requires both branches to agree on `B`, `F` and `R`. On Zena preview.1, write the type arguments for an inline handler record as above. A separately bound record with annotated callbacks can infer them, as in the [staged caller](../conformance/base-probe.zena).
 
 ## Close one handle before returning
 
@@ -78,7 +95,7 @@ async function report(p: Effect<i32, String, null>): Future<void> {
 }
 ```
 
-Inside a program, use `foldCause` for the complete cause or `exit(p)` to capture the outcome as a value. `fromExit` replays that value without rerunning the original body or its release. `onExit` runs release before publication; a failed body and a dying release can both be retained, with typed failures retagged as defects. Import `Exit`, `Success`, and `Failure` from `rektide:effna/exit`; import reason types from `rektide:effna/cause`.
+Inside a program, use `matchCauseEffect` for the complete cause or `exit(p)` to capture the outcome as a value. `fromExit` replays that value without rerunning the original body or its release. `onExit` runs release before publication; a failed body and a dying release can both be retained, with typed failures retagged as defects. Import `Exit`, `Success`, and `Failure` from `rektide:effna/exit`; import reason types from `rektide:effna/cause`.
 
 `combine` is the ordered union of two nonempty causes: it keeps the first equal reason; an empty cause is an identity. It does not elect defects. `mapFail` maps all typed reasons without deduplication. Equality uses reason tags and Zena equality at the payload's construction type (primitives and strings by value, ordinary objects by identity unless they define equality), and interrupt IDs if present. It is not general deep equality. There are no cause annotations or upstream `Done` exemption yet.
 

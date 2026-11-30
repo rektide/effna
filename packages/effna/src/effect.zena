@@ -1,5 +1,5 @@
 export {Effect, succeed, fail, failCause, die, sync, suspend, map, flatMap, flatMapWiden,
-  fold, foldCause, catchIf, mapError, exit, fromExit, onExit, interruptible, uninterruptible,
+  matchEffect, matchCauseEffect, catchIf, mapError, exit, fromExit, onExit, interruptible, uninterruptible,
   interruptibleMask, uninterruptibleMask, RestoreInterruptibility, acquireUseRelease,
   runSyncAttempt, SyncAttempt, SyncExit, AsyncHandoff} from './internal/kernel.zena';
 export {fromFutureResult} from './internal/future-result.zena';

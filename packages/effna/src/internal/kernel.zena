@@ -160,14 +160,16 @@ function continueCause<A, B, E, F, R>(p: Effect<A, E, R>,
   return new Effect<B, F, R>.[create](new ContinueCause(p.[raw](), success, failed));
 }
 
-export function foldCause<A, B, E, F, R>(p: Effect<A, E, R>,
-    success: (value: A) => Effect<B, F, R>, failed: (cause: Cause<E>) => Effect<B, F, R>): Effect<B, F, R> {
+export function matchCauseEffect<A, B, E, F, R>(p: Effect<A, E, R>,
+    handlers: {onSuccess: (value: A) => Effect<B, F, R>, onFailure: (cause: Cause<E>) => Effect<B, F, R>}): Effect<B, F, R> {
   return continueCause<A, B, E, F, R>(p,
-    (value: anyref): Node => success(unpack<A>(value)).[raw](),
-    (cause: Cause<Payload>): Node => failed(readFailures<E>(cause)).[raw]());
+    (value: anyref): Node => handlers.onSuccess(unpack<A>(value)).[raw](),
+    (cause: Cause<Payload>): Node => handlers.onFailure(readFailures<E>(cause)).[raw]());
 }
 
-function recoverTyped<E>(cause: Cause<Payload>, recover: (error: E) => Node?): Node {
+// On bypass, no typed failure can reach the downstream decoder: either
+// defects retagged every Fail, or the cause never contained one.
+function recoverTyped<E>(cause: Cause<Payload>, recover: (error: E) => Node): Node {
   var first: Fail<Payload>? = null;
   for (var i = 0; i < cause.length; i += 1) {
     let reason = cause.reason(i);
@@ -175,26 +177,23 @@ function recoverTyped<E>(cause: Cause<Payload>, recover: (error: E) => Node?): N
     if (first == null && reason is Fail<Payload>) { first = reason; }
   }
   let found = first;
-  if (found != null) {
-    let resumed = recover(unpackError<E>(found.error));
-    if (resumed != null) { return resumed; }
-  }
+  if (found != null) { return recover(unpackError<E>(found.error)); }
   return new FailCause(cause);
 }
 
-export function fold<A, B, E, R>(p: Effect<A, E, R>,
-    success: (value: A) => Effect<B, E, R>, failed: (error: E) => Effect<B, E, R>): Effect<B, E, R> {
-  return continueCause<A, B, E, E, R>(p,
-    (value: anyref): Node => success(unpack<A>(value)).[raw](),
-    (cause: Cause<Payload>): Node => recoverTyped<E>(cause, (error: E): Node? => failed(error).[raw]()));
+export function matchEffect<A, B, E, F, R>(p: Effect<A, E, R>,
+    handlers: {onSuccess: (value: A) => Effect<B, F, R>, onFailure: (error: E) => Effect<B, F, R>}): Effect<B, F, R> {
+  return continueCause<A, B, E, F, R>(p,
+    (value: anyref): Node => handlers.onSuccess(unpack<A>(value)).[raw](),
+    (cause: Cause<Payload>): Node => recoverTyped<E>(cause, (error: E): Node => handlers.onFailure(error).[raw]()));
 }
 
 export function catchIf<A, E, R>(p: Effect<A, E, R>,
     predicate: (error: E) => boolean, recover: (error: E) => Effect<A, E, R>): Effect<A, E, R> {
   return continueCause<A, A, E, E, R>(p,
     (value: anyref): Node => new Succeed(value),
-    (cause: Cause<Payload>): Node => recoverTyped<E>(cause, (error: E): Node? =>
-      if (predicate(error)) recover(error).[raw]() else null));
+    (cause: Cause<Payload>): Node => recoverTyped<E>(cause, (error: E): Node =>
+      if (predicate(error)) recover(error).[raw]() else new FailCause(cause)));
 }
 
 export function mapError<A, E, F, R>(p: Effect<A, E, R>, transform: (error: E) => F): Effect<A, F, R> {
@@ -213,9 +212,10 @@ export function flatMapWiden<A, B, E, F, G, R>(p: Effect<A, E, R>, next: (value:
 }
 
 export function exit<A, E, R>(p: Effect<A, E, R>): Effect<Exit<A, E>, never, R> {
-  return foldCause<A, Exit<A, E>, E, never, R>(p,
-    (value: A): Effect<Exit<A, E>, never, R> => succeed<Exit<A, E>, never, R>(new Success<A>(value)),
-    (cause: Cause<E>): Effect<Exit<A, E>, never, R> => succeed<Exit<A, E>, never, R>(new Failure<E>(cause)));
+  return matchCauseEffect<A, Exit<A, E>, E, never, R>(p, {
+    onSuccess: (value: A): Effect<Exit<A, E>, never, R> => succeed<Exit<A, E>, never, R>(new Success<A>(value)),
+    onFailure: (cause: Cause<E>): Effect<Exit<A, E>, never, R> => succeed<Exit<A, E>, never, R>(new Failure<E>(cause)),
+  });
 }
 
 export function fromExit<A, E, R>(outcome: Exit<A, E>): Effect<A, E, R> {

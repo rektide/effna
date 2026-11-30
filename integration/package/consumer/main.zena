@@ -5,7 +5,7 @@ import {Effect, StopController, acquireUseRelease, fail, fromFutureResult, runFu
 import {Exit, Success} from 'rektide:effna/exit';
 import {Fail, Interrupt} from 'rektide:effna/cause';
 import {Fiber} from 'rektide:effna/fiber';
-import {checkBase} from './base-probe.zena';
+import {checkBase, checkMatch} from './base-probe.zena';
 
 type Send = Effect<String, String, null>;
 
@@ -47,5 +47,6 @@ async function sendNotice(mode: String): Future<void> {
 
 export async function main(): Future<void> {
   await checkBase(false); await checkBase(true);
+  await checkMatch();
   await sendNotice('success'); await sendNotice('refusal'); await sendNotice('interruption');
 }

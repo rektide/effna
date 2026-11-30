@@ -24,7 +24,7 @@ const adaptedContracts = new Map<string, { effect: Required<Observation>; effna:
   ...incrementalLinesContracts,
 ]);
 const cases = [
-  'base-success', 'typed-short-circuit',
+  'base-success', 'typed-short-circuit', 'base-match-effect',
   ...adaptedContracts.keys(),
   ...incrementalLinesMatchedCases,
   'effect-cause-replay', 'effect-catch-if', 'effect-finalizer-defect',

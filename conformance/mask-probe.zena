@@ -3,7 +3,7 @@ import {Result} from 'zena:core';
 import {JsonArray, JsonObject, stringify} from 'zena:json';
 import {Cause, Interrupt} from 'rektide:effna/cause';
 import {Exit, Failure} from 'rektide:effna/exit';
-import {Effect, RestoreInterruptibility, StopController, flatMap, foldCause, fromFutureResult, interruptible, interruptibleMask, onExit, runFutureExit, succeed, sync, uninterruptible, uninterruptibleMask} from 'rektide:effna/effect';
+import {Effect, RestoreInterruptibility, StopController, flatMap, matchCauseEffect, fromFutureResult, interruptible, interruptibleMask, onExit, runFutureExit, succeed, sync, uninterruptible, uninterruptibleMask} from 'rektide:effna/effect';
 
 type P = Effect<i32, String, null>;
 
@@ -22,9 +22,10 @@ async function check(mode: String): Future<void> {
     if (mode == 'pending-factory') { return after(interruptibleMask<i32, String, null>((_: RestoreInterruptibility): P => { trace.push('factory'); return mark; })); }
     return uninterruptible<i32, String, null>(after(mark));
   });
-  let cleanup = foldCause<i32, null, String, String, null>(interruptible<i32, String, null>(mark),
-    (_: i32) => succeed<null, String, null>(null), (_: Cause<String>) =>
-      sync<null, String, null>((): null => { trace.push('recovered'); return null; }));
+  let cleanup = matchCauseEffect<i32, null, String, String, null>(interruptible<i32, String, null>(mark), {
+    onSuccess: (_: i32) => succeed<null, String, null>(null),
+    onFailure: (_: Cause<String>) => sync<null, String, null>((): null => { trace.push('recovered'); return null; }),
+  });
   let recovered = onExit<i32, String, null>(succeed<i32, String, null>(7), (_: Exit<i32, String>) =>
     flatMap<null, null, String, null>(wait, (_: null) => cleanup));
   let running = runFutureExit(if (mode == 'release-recovery') recovered else p, null, 256, stop.signal);

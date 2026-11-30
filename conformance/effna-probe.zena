@@ -3,6 +3,7 @@ import {runEffectRuntimeProbe} from './effect-runtime-probe.zena';
 import {runBracketProbe} from './bracket-probe.zena';
 import {runMaskProbe} from './mask-probe.zena';
 import {runSelfStopProbe} from './self-stop-probe.zena';
+import {runContextProbe} from './context-probe.zena';
 
 import {checkBase, checkMatch} from './base-probe.zena';
 
@@ -14,4 +15,5 @@ export async function main(): Future<void> {
   await runBracketProbe();
   await runMaskProbe();
   await runSelfStopProbe();
+  await runContextProbe();
 }

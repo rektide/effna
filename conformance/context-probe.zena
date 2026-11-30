@@ -1,0 +1,52 @@
+import {Completer} from 'zena:async';
+import {Result} from 'zena:core';
+import {JsonArray, JsonObject, stringify} from 'zena:json';
+import {Reference, Service, add, empty, get, make, merge} from 'rektide:effna/context';
+import {Effect, catchIf, fail, flatMap, fromFutureResult, provideService, runFutureExit, serviceAs, widenServices} from 'rektide:effna/effect';
+import {Success} from 'rektide:effna/exit';
+
+final class Reader {}
+final class Other {}
+let reader = new Service<Reader, String>('Reader');
+
+function emit(id: String, trace: JsonArray, value: String): void {
+  let outcome = new JsonObject(); outcome['kind'] = 'success'; outcome['value'] = value;
+  let record = new JsonObject(); record['id'] = id; record['trace'] = trace; record['outcome'] = outcome;
+  console.log(`CONTRACT ${stringify(record)}`);
+}
+
+export async function runContextProbe(): Future<void> {
+  let base = make(reader, 'disk');
+  let alias = new Service<Reader, String>('Reader');
+  let trace = new JsonArray();
+  let other = new Service<Other, i32>('Other');
+  let merged = merge<Reader | Other, Reader>(add<Reader, Other, i32>(base, other, 42), make(alias, 'memory'));
+  trace.push(get(merged, reader)); trace.push(`${get(merged, other)}`); trace.push(get(base, alias));
+  var calls = 0;
+  let ref: Service<never, String> = new Reference<String>('ref', (): String => { calls += 1; return 'default'; });
+  trace.push(get(make(ref, 'supplied'), ref)); trace.push(`${calls}`);
+  trace.push(get(empty(), ref)); trace.push(get(base, ref));
+  emit('context-registry', trace, `${calls}`);
+
+  let events = new JsonArray();
+  let entered = new Completer<void>(); let resume = new Completer<void>();
+  let read = serviceAs<Reader, String, String>(reader);
+  let wait = fromFutureResult<null, String, Reader>(async (): Future<Result<null, String>> => {
+    entered.complete(); await resume.future; return (true, null);
+  });
+  let inner = flatMap<null, String, String, Reader>(wait, (_: null) => flatMap<String, String, String, Reader>(read, (s: String) => {
+    events.push(`inner:${s}`); return fail<String, String, Reader>('bad');
+  }));
+  let local = provideService(inner, alias, 'memory');
+  let program = catchIf(widenServices<String, String, Reader, never>(local), (e: String): boolean => e == 'bad',
+    (e: String): Effect<String, String, Reader> => { events.push(`recover:${e}`); return read; });
+  let running = runFutureExit(program, base);
+  await entered.future;
+  let concurrent = await runFutureExit(read, base);
+  if (!(concurrent is Success<String>)) { throw new Error('independent read failed'); }
+  events.push(`concurrent:${concurrent.value}`);
+  resume.complete();
+  let recovered = await running;
+  if (!(recovered is Success<String>)) { throw new Error('outer recovery failed'); }
+  emit('context-local-recovery', events, recovered.value);
+}

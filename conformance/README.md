@@ -7,8 +7,9 @@ status: exploratory
 generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-20
-updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-30 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-30 }
 sources:
+  - { resource: "opencode://ses_dd5fbadfeffe4wdIC6RZwr3hd6", title: Compared Context registry and parked local provision with pinned Effect }
   - { resource: "opencode://ses_dd62f7325ffe2qAA1RoXHITxbG", title: Compared fresh self-stop at finalization and publication, and ran the changed-channel matcher caller with pinned Effect }
   - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Verified public interruption regions including redelivery after protected finalizer recovery }
   - resource: "opencode://ses_dde9ce34affeSRMhAPF0x9FgZc"
@@ -89,7 +90,7 @@ node conformance/run.ts
 
 ## What is compared
 
-The active suite covers 49 scenarios: the [base call sites](base-probe.zena) for success, typed short-circuit and `matchEffect`; cause replay, recovery and defective finalizers; seven runner/stop cases; fifteen resource-bracket cuts; seven mask cases; eight self-stop cases; and six incremental line-reader cases. `MATCH` means both traces and outcomes agree; `ADAPTED` checks the two explicit line-decoding differences against separate expectations. The [runner](runner.ts) rejects missing, duplicate and unexpected records. Previous callable library comparisons survive as [fixtures](../fixtures/callable/README.md).
+The active suite covers 51 scenarios: the [base call sites](base-probe.zena) for success, typed short-circuit and `matchEffect`; cause replay, recovery and defective finalizers; seven runner/stop cases; fifteen resource-bracket cuts; seven mask cases; eight self-stop cases; six incremental line-reader cases; and two [Context cases](context-probe.zena) for aliases/defaults and local recovery across a park. `MATCH` means both traces and outcomes agree; `ADAPTED` checks the two explicit line-decoding differences against separate expectations. The [runner](runner.ts) rejects missing, duplicate and unexpected records. Previous callable library comparisons survive as [fixtures](../fixtures/callable/README.md).
 
 The [Effect base reference](base-reference.ts) and the installed-package test use the same success and typed-error examples. That includes matching a `String` failure, either discharging its typed channel or replacing it with `i32`. [Bracket traces](bracket-reference.ts) include a stop arriving during acquisition and a fault during release. [Mask traces](mask-reference.ts) check whether a pending stop survives protected cleanup. Use the [staged package check](../integration/package/README.md) for real host file reads and closes.
 

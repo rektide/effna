@@ -5,6 +5,7 @@ import { runEffectRuntimeReference } from './effect-runtime-reference.ts';
 import { runBracketReference } from './bracket-reference.ts';
 import { runMaskReference } from './mask-reference.ts';
 import { runSelfStopReference } from './self-stop-reference.ts';
+import { runContextReference } from './context-reference.ts';
 
 import { runBaseReference } from './base-reference.ts';
 
@@ -17,3 +18,4 @@ await runEffectRuntimeReference(source);
 await runBracketReference(source);
 await runMaskReference(source);
 await runSelfStopReference(source);
+await runContextReference(source);

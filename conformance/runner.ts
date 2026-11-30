@@ -33,6 +33,7 @@ const cases = [
   ...bracketCases,
   ...maskCases,
   ...selfStopCases,
+  'context-registry', 'context-local-recovery',
 ];
 
 async function run(file: string, args: string[], cwd = here) {

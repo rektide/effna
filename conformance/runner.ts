@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { bracketCases } from './bracket-reference.ts';
 import { maskCases } from './mask-reference.ts';
+import { selfStopCases } from './self-stop-reference.ts';
 import { incrementalLinesMatchedCases, incrementalLinesContracts } from './incremental-lines-contract.ts';
 
 const here = import.meta.dirname;
@@ -31,6 +32,7 @@ const cases = [
   'IC-START-HOOK', 'IC-START-HOOK-THROW', 'IC-SAME-TURN',
   ...bracketCases,
   ...maskCases,
+  ...selfStopCases,
 ];
 
 async function run(file: string, args: string[], cwd = here) {

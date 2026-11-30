@@ -7,8 +7,9 @@ status: exploratory
 generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-20
-updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-30 }
 sources:
+  - { resource: "opencode://ses_dd62f7325ffe2qAA1RoXHITxbG", title: Reproduced and fixed a fresh stop from inside an interruptible step; compared the finalizer input and published exit against Effect }
   - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Verified public interruption regions including redelivery after protected finalizer recovery }
   - resource: "opencode://ses_dde9ce34affeSRMhAPF0x9FgZc"
     title: Compared fifteen lexical acquireUseRelease cases including pending stops during acquisition
@@ -88,9 +89,11 @@ node conformance/run.ts
 
 ## What is compared
 
-The active suite covers 40 scenarios: the [base call sites](base-probe.zena) for success and typed short-circuit; cause replay, recovery and defective finalizers; seven runner/stop cases; fifteen resource-bracket cuts; seven mask cases; and six incremental line-reader cases. `MATCH` means both traces and outcomes agree; `ADAPTED` checks the two explicit line-decoding differences against separate expectations. The [runner](runner.ts) rejects missing, duplicate and unexpected records. Previous callable library comparisons survive as [fixtures](../fixtures/callable/README.md).
+The active suite covers 48 scenarios: the [base call sites](base-probe.zena) for success and typed short-circuit; cause replay, recovery and defective finalizers; seven runner/stop cases; fifteen resource-bracket cuts; seven mask cases; eight self-stop cases; and six incremental line-reader cases. `MATCH` means both traces and outcomes agree; `ADAPTED` checks the two explicit line-decoding differences against separate expectations. The [runner](runner.ts) rejects missing, duplicate and unexpected records. Previous callable library comparisons survive as [fixtures](../fixtures/callable/README.md).
 
 The [Effect base reference](base-reference.ts) and the installed-package test use the same success and typed-error examples. [Bracket traces](bracket-reference.ts) include a stop arriving during acquisition and a fault during release. [Mask traces](mask-reference.ts) check whether a pending stop survives protected cleanup. Use the [staged package check](../integration/package/README.md) for real host file reads and closes.
+
+The [self-stop reference](self-stop-reference.ts) and [Effna caller](self-stop-probe.zena) park first to attach the signal, then synchronously stop from inside the resumed computation. They compare ordered causes at `onExit` and at publication. An interruptible callback's returned failure or throw is replaced; masked and pending-factory throws survive, and a separate cleanup fault is still retained after interruption.
 
 ## Check that a mismatch fails
 

@@ -368,6 +368,8 @@ async function nativeMember(node: Native, env: anyref, park: Park): Future<void>
   }
 }
 
+enum InterruptDelivery { None, Merge, Replace }
+
 // The only evaluation stack. The instruction pointer doubles as the unwind
 // register when it points to a Succeed or FailCause.
 final class Run {
@@ -378,7 +380,8 @@ final class Run {
   var nativeWaits: i32 = 0;
   var parked: Park? = null;
   var #requested: boolean = false;
-  var #pending: boolean = false;
+  var #pending: InterruptDelivery = InterruptDelivery.None;
+  var #stepping: boolean = false;
   var #stopRegistration: StopRegistration? = null;
   frames = new GrowableArray<Frame>();
   new(this.node, this.env);
@@ -390,24 +393,30 @@ final class Run {
   requestInterrupt(): void {
     if (this.done != null || this.#requested) { return; }
     this.#requested = true;
-    this.#pending = true;
+    // A fresh interrupt during an interruptible step overrides that step's
+    // returned instruction, even if it looks like a terminal failure. A park
+    // owns its own outcome, and a masked step may have a real failure to keep.
+    this.#pending = if (this.mask == 0 && this.#stepping) InterruptDelivery.Replace else InterruptDelivery.Merge;
     let parked = this.parked;
     if (parked != null && this.mask == 0) { parked.stop(); }
   }
 
   deliverInterrupt(): void {
-    if (!this.#pending || this.mask != 0) { return; }
-    this.#pending = false;
+    let pending = this.#pending;
+    if (pending == InterruptDelivery.None || this.mask != 0) { return; }
+    this.#pending = InterruptDelivery.None;
     let interrupted = new Interrupt();
     let node = this.node;
-    if (node is FailCause) { this.node = new FailCause(appendInterrupt<Payload>(node.cause, interrupted)); }
+    if (pending == InterruptDelivery.Merge && node is FailCause) {
+      this.node = new FailCause(appendInterrupt<Payload>(node.cause, interrupted));
+    }
     else { this.node = new FailCause(causeOf<Payload>(interrupted)); }
   }
 
   restoreMask(depth: i32): void {
     this.mask = depth;
     if (depth == 0 && this.#requested) {
-      this.#pending = true;
+      this.#pending = InterruptDelivery.Merge;
       this.deliverInterrupt();
     }
   }
@@ -421,12 +430,18 @@ final class Run {
   }
 
   leavePark(park: Park): void {
-    if (park.stopped) { this.#pending = false; }
+    if (park.stopped) { this.#pending = InterruptDelivery.None; }
     this.node = park.outcome();
     this.parked = null;
   }
 
   step(): void {
+    this.#stepping = true;
+    try { this.stepInstruction(); }
+    finally { this.#stepping = false; }
+  }
+
+  stepInstruction(): void {
     let node = this.node;
     if (node is Succeed || node is FailCause) {
       this.unwind(node);
@@ -450,7 +465,7 @@ final class Run {
       try {
         this.node = node.build(changed);
         if (changed && node.enabled && this.#requested) {
-          this.#pending = false;
+          this.#pending = InterruptDelivery.None;
           this.node = new FailCause(causeOf<Payload>(new Interrupt()));
         }
       } catch (error) { this.node = defect<Error>(error); }

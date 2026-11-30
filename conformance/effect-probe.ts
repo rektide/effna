@@ -4,6 +4,7 @@ import { runIncrementalLinesReference } from './incremental-lines-reference.ts';
 import { runEffectRuntimeReference } from './effect-runtime-reference.ts';
 import { runBracketReference } from './bracket-reference.ts';
 import { runMaskReference } from './mask-reference.ts';
+import { runSelfStopReference } from './self-stop-reference.ts';
 
 import { runBaseReference } from './base-reference.ts';
 
@@ -15,3 +16,4 @@ await runIncrementalLinesReference(source);
 await runEffectRuntimeReference(source);
 await runBracketReference(source);
 await runMaskReference(source);
+await runSelfStopReference(source);

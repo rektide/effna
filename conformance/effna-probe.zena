@@ -2,6 +2,7 @@ import {runIncrementalLinesProbe} from './incremental-lines-probe.zena';
 import {runEffectRuntimeProbe} from './effect-runtime-probe.zena';
 import {runBracketProbe} from './bracket-probe.zena';
 import {runMaskProbe} from './mask-probe.zena';
+import {runSelfStopProbe} from './self-stop-probe.zena';
 
 import {checkBase} from './base-probe.zena';
 
@@ -11,4 +12,5 @@ export async function main(): Future<void> {
   await runEffectRuntimeProbe();
   await runBracketProbe();
   await runMaskProbe();
+  await runSelfStopProbe();
 }

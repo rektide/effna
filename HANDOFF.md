@@ -5,8 +5,9 @@ description: Verified runner and bracket behavior, plus a staged single-file NDJ
 resource: /HANDOFF.md
 status: ready
 generated: { by: "model:openai/gpt-6.2-astra#xhigh", at: 2026-11-28 }
-updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-30 }
 sources:
+  - { resource: "opencode://ses_dd62f7325ffe2qAA1RoXHITxbG", title: Reproduced the core parity review's mismatches and qualified the corrections against the pinned source and staged package }
   - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Generalized interruption regions and reproduced and fixed a stop lost during finalizer recovery }
   - { resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44", title: Qualified the public bracket with a real NDJSON descriptor from the staged source archive }
   - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Closed the runner comparison, reviewed the completed bracket, and handed off the one-file consumer }
@@ -21,7 +22,9 @@ sources:
 
 **At `c0973afc` the cut is complete.** Both package entries export the kernel’s `Effect<A,E,R>`. The [installed caller](conformance/base-probe.zena) builds with the root entry and composes with `/effect`: no work during construction, `Success(21)` with one continuation on success, `Fail("bad")` with none on failure. `/program`, `p(null)`, and a private kernel import all fail compilation from the archive. See the [package check](integration/package/README.md).
 
-**Baseline:** Zena 0.0.2-preview.1 and Effect 4.1.4 (`82904fe2`). The forced workspace tests and kernel negative controls passed. All 40 active paired scenarios met expectations; the deliberate upstream change produced only `MISMATCH base-success`. The installed one-file consumer passed its descriptor and shutdown checks. The reduced count excludes comparisons for [retired callable modules](fixtures/callable/README.md).
+**Baseline:** Zena 0.0.2-preview.1 and Effect 4.1.4 (`82904fe2`). The forced workspace tests and kernel negative controls passed. All 48 active paired scenarios met expectations; the deliberate upstream change produced only `MISMATCH base-success`. The installed one-file consumer passed its descriptor and shutdown checks. The count excludes comparisons for [retired callable modules](fixtures/callable/README.md).
+
+**Corrected self-stop:** In the [core parity review at `a348f5af`](design/execution/reviews/implemented-effect-parity0.gpt62s.md), a live interruptible callback could report the `Fail` it returned or the `Die` it threw after requesting stop. The [paired self-stop gate](conformance/README.md#what-is-compared) reproduced both at the finalizer and published exit. Both now see only `Interrupt`; masked throws, park draining, and actual cleanup faults retain their separate rules.
 
 **Next base comparison:** typed recovery. Upstream `matchEffect` can handle a typed failure and return an effect with a different error type. The current `fold` still requires both handlers to return the original error type. Use one public caller to test recovery, changed error type and defect bypass at the pin before widening the implementation.
 

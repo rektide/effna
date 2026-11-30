@@ -5,8 +5,9 @@ description: Compose lazy typed programs, own their runs, and observe complete f
 resource: /doc/effect.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-30 }
 sources:
+  - { resource: "opencode://ses_dd62f7325ffe2qAA1RoXHITxbG", title: Verified fresh synchronous self-stop at the evaluation boundary against pinned Effect }
   - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Compared direct mask and restore operations and used them to derive the resource bracket }
   - resource: "opencode://ses_dde9ce34affeSRMhAPF0x9FgZc"
     title: Ported the lexical bracket and verified use construction, release and caller observation at gated cuts
@@ -110,6 +111,8 @@ function stopAfterStart(p: Effect<i32, String, null>): Future<Exit<i32, String>>
 Like [Effect's external abort signal](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L5778-L5802), the signal is consulted **after the first budgeted slice**. A run that finishes within that slice keeps its exit, even if `stop()` was called before the run started. If work is still live, a stopped signal interrupts it. A small budget can yield before any user callback runs. The stop is sticky; use a new controller for a fresh group. A live caller receives the terminal `Exit`, including any release defect, only after teardown. A late stop cannot change a completed exit.
 
 **Live means the driver has not committed its terminal outcome.** An accepted native result may still be waiting for the operation to settle and the driver to consume it. Stopping in that window can interrupt the run. For the upstream comparison, [the same-turn witness](../design/execution/witness/host-interrupt-reference.ts) distinguishes an immediate `Effect.callback` resume from resolving a native Promise wrapped by `Effect.promise`. One run takes one signal. A pre-stopped signal does not refuse admission before work starts.
+
+If a running interruptible callback makes the first stop request synchronously, the driver discards its return or throw before continuing. The callback itself still runs to completion or throws; interruption does not roll back its side effects. This is distinct from a stop pending through a masked callback, or a fault while draining native work or release. Those faults can survive in the ordered cause. See the [paired self-stop cases](../conformance/README.md#what-is-compared).
 
 An already-cancelled native owner starts no work. If native cancellation arrives during external-stop cleanup, the actual runner future still drains and exits by native cancellation. The [paired runner checks](../conformance/README.md#what-is-compared) exercise external stop with a live owner.
 

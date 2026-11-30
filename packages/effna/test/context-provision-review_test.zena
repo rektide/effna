@@ -1,0 +1,47 @@
+import {equal} from 'zena:assert';
+import {suite, test} from 'zena:test';
+import {Interrupt} from 'rektide:effna/cause';
+import {Reference, Service, empty, get, make, merge} from 'rektide:effna/context';
+import {Effect, flatMap, map, onExit, provideContext, provideService, runFutureExit, service, sync, widenServices} from 'rektide:effna/effect';
+import {Exit, Failure, Success} from 'rektide:effna/exit';
+import {Fiber} from 'rektide:effna/fiber';
+
+final class Reader {}
+let reader = new Service<Reader, String>('review/reader');
+
+export let tests = suite('Context provision edge cases', () => {
+  test('provideContext preserves ambient bindings, even ones of type Context<never>', async (): Future<void> => {
+    var defaults = 0;
+    let ref: Service<never, String> = new Reference<String>('review/ref', (): String => { defaults += 1; return 'default'; });
+    let bound = make(ref, 'ambient');
+    equal(bound.size, 1);
+    equal(merge<never, never>(empty(), bound) === bound, true);
+    equal(merge<never, never>(bound, empty()) === bound, true);
+    let root = merge<Reader, never>(make(reader, 'root'), bound);
+    let read = service(reader);
+    let readRef = widenServices<String, never, Reader, never>(service(ref));
+    let body = flatMap<String, String, never, Reader>(read,
+      (s: String) => map<String, String, never, Reader>(readRef, (r: String): String => `${s}:${r}`));
+    let local = widenServices<String, never, Reader, never>(provideContext(body, make(reader, 'local')));
+    let program = flatMap<String, String, never, Reader>(local,
+      (inside: String) => map<String, String, never, Reader>(read, (s: String): String => `${inside}:${s}`));
+    let result = await runFutureExit(program, root);
+    equal(result is Success<String> && result.value == 'local:ambient:root', true);
+    equal(get(root, reader), 'root');
+    equal(defaults, 0);
+  });
+
+  test('interruption after installing a local binding but before evaluating its body restores it', async (): Future<void> => {
+    var bodyCalls = 0;
+    var cleanup = '';
+    let body = sync<null, never, Reader>(() => { bodyCalls += 1; return null; });
+    let local = widenServices<null, never, Reader, never>(provideService(body, reader, 'inner'));
+    let program = onExit(local, (_: Exit<null, never>): Effect<null, never, Reader> =>
+      map<String, null, never, Reader>(service(reader), (s: String): null => { cleanup = s; return null; }));
+    // OnExit and LocalContext are the first two instructions; no native park or timing race.
+    let result = await runFutureExit(program, make(reader, 'outer'), 2, null, (fiber: Fiber<null, never>): void => { fiber.interrupt(); });
+    equal(result is Failure<never> && result.cause.reason(0) is Interrupt, true);
+    equal(bodyCalls, 0);
+    equal(cleanup, 'outer');
+  });
+});

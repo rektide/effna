@@ -1,0 +1,55 @@
+import {Service, add, empty, get, make, merge} from 'rektide:effna/context';
+import {provideContext, provideServiceRemaining, runFutureExit, service} from 'rektide:effna';
+import {Die} from 'rektide:effna/cause';
+import {Exit, Failure, Success} from 'rektide:effna/exit';
+import {equal} from 'zena:assert';
+
+class Base {}
+final class Child extends Base {}
+final class Other {}
+let base = new Service<Base, String>('base');
+let child = new Service<Child, String>('child');
+let other = new Service<Other, i32>('other');
+
+function expectDie(exit: Exit<String, never>, message: String): void {
+  if (exit is Failure<never>) {
+    let reason = exit.cause.reason(0);
+    if (reason is Die) {
+      if (let (true, error) = reason.defect.read<Error>()) { equal(error.message, message); return; }
+    }
+  }
+  throw new Error('expected the current typed-availability counterexample');
+}
+
+export async function main(): Future<void> {
+  let ctx = make(base, 'base value');
+  let read = service(child);
+  // Known gaps: there is no cast, getUnsafe, or duplicate string ID in any of these calls.
+  equal(try { get(ctx, child) } catch (e) { e.message }, 'Service not found: child');
+  expectDie(await runFutureExit(read, ctx), 'Service not found: child');
+  expectDie(await runFutureExit(provideContext(read, ctx), empty()), 'Service not found: child');
+  expectDie(await runFutureExit(provideServiceRemaining<String, never, Base, String, never, Child>(read, base, 'local'), empty()),
+    'Service not found: child');
+  console.log('KNOWN: a Base binding discharges a distinct Child key at compile time, then lookup dies');
+
+  let broad = new Service<Child | Other, String>('broad');
+  equal(try { get(make(broad, 'one binding'), other); 'found' } catch (e) { e.message }, 'Service not found: other');
+  let bottom = new Service<never, String>('bottom');
+  expectDie(await runFutureExit(service<never, String>(bottom), empty()), 'Service not found: bottom');
+  console.log('KNOWN: a single bound union key counts as two services; plain Service<never,S> bypasses the Reference default');
+
+  let added = add<Base, Other, i32, Child>(ctx, other, 42);
+  let merged = merge<Base, never, Child>(ctx, empty());
+  equal(try { get(added, child) } catch (e) { e.message }, 'Service not found: child');
+  equal(try { get(merged, child) } catch (e) { e.message }, 'Service not found: child');
+  console.log('KNOWN: explicit Out can synthesize a more specific marker for add and merge');
+
+  let control = await runFutureExit(read, make(new Service<Child, String>('child'), 'supplied'));
+  equal(control is Success<String> && control.value == 'supplied', true);
+
+  // Intentional adaptation: equal strings alias, but the boxed shape must match exactly.
+  let narrow = new Service<Other, Child>('shared');
+  let widened = new Service<Other, Base>('shared');
+  equal(try { get(make(narrow, new Child()), widened); 'found' } catch (e) { e.message }, 'Incompatible service shape: shared');
+  console.log('ADAPTED: a same-string alias must have the same declared shape');
+}

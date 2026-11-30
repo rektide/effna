@@ -13,7 +13,9 @@ sources:
 
 # Context and service requirements
 
-`Effect<A,E,R>` needs the services named by `R`. `Context<R>` supplies them. Use a distinct nominal identifier for each service, even when two services return the same type. The identifier is for the compiler; the key string is for lookup. Export the key from the module that owns the service so callers agree on both.
+`R` is the list of services a program still needs. For example, a file checker might need a reader and a logger. A test can supply an in-memory reader now and leave the choice of logger to the caller. The checker hasn't run yet; the test has just made one of those two choices. The `Context` holds the actual services that the checker will use when it runs.
+
+Export one canonical key per service. Give each required key its own unrelated `final` identifier type; use a union only to describe a program needing multiple services. The compiler checks identifier **types**, while the registry looks up **strings**. If one identifier inherits from another, the compiler can accept the parent key when the program needs the child; at runtime the child's string is missing. The [independent review](../design/execution/reviews/context-provision0.gpt62s.md) reproduces this in both Effna and upstream Effect. Reserve `never` as a key identifier for references with defaults.
 
 ```zena
 import {Service, empty, make} from 'rektide:effna/context';

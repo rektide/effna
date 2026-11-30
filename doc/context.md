@@ -49,6 +49,8 @@ The [paired caller](../conformance/context-probe.zena) and [upstream reference](
 
 ## What partial provision means for a caller
 
+The language request and its acceptance example are recorded in [Zena wants](zena-wants.md#infer-which-services-a-program-still-needs).
+
 A program with `R = Reader | Count` needs **both** services. Supplying `Reader` locally should leave the caller responsible only for `Count`. Upstream's [`provideService`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L6802-L6820) returns `Exclude<R,I>`: TypeScript computes `Count` from the program and the key. Effna's `provideServiceRemaining` instead requires `R extends I | Rest`. You choose `Rest`; the compiler checks that what you supply plus what you leave covers the original requirements.
 
 | `Rest` after providing `Reader` | Consequence |

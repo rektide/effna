@@ -1,0 +1,34 @@
+import {Effect, SyncExit, fail, flatMapWiden, runSyncAttempt, succeed} from 'rektide:effna';
+import {empty} from 'rektide:effna/context';
+import {Failure} from 'rektide:effna/exit';
+import {Fail} from 'rektide:effna/cause';
+
+final class First<T> { value: T; new(this.value); }
+final class Second<T> { value: T; new(this.value); }
+type Either<L, R> = First<L> | Second<R>;
+
+// The library, not the two independently written steps, wraps the errors.
+function bindEither<A, B, E, F, R>(first: Effect<A, E, R>, next: (a: A) => Effect<B, F, R>): Effect<B, Either<E, F>, R> {
+  return flatMapWiden<A, B, E, F, Either<E, F>, R>(first, next,
+    (e: E): Either<E, F> => new First<E>(e), (f: F): Either<E, F> => new Second<F>(f));
+}
+
+function parse(text: String): Effect<String, String, never> { return fail<String, String, never>(text); }
+function check(badRead: boolean): void {
+  let read = if (badRead) fail<String, i32, never>(42) else succeed<String, i32, never>('syntax');
+  let combined = bindEither(read, parse);
+  let attempt = runSyncAttempt(combined, empty());
+  if (attempt is SyncExit<String, Either<i32, String>>) {
+    let x = attempt.exit;
+    if (x is Failure<Either<i32, String>>) {
+      let reason = x.cause.reason(0);
+      if (reason is Fail<Either<i32, String>>) {
+        let error = reason.error;
+        if (badRead && error is First<i32> && error.value == 42) { console.log(error.value); return; }
+        if (!badRead && error is Second<String> && error.value == 'syntax') { console.log(error.value); return; }
+      }
+    }
+  }
+  throw new Error('lost original failure');
+}
+export function main(): void { check(true); check(false); }

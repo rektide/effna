@@ -6,7 +6,7 @@ resource: /doc/context.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-30 }
 sources:
-  - { resource: "opencode://ses_dd5fbadfeffe4wdIC6RZwr3hd6", title: Ported Context and compared service aliasing, reference caching and local recovery with the pin }
+  - { resource: "opencode://ses_dd5fbadfeffe4wdIC6RZwr3hd6", title: Ported Context, compared with the pin, and checked exact, conservative and rejected partial-provision callers }
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Context.ts", title: Key evaluation, lookup, reference defaults and merge }
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Context.test.ts", title: Pinned observable behavior and implementation-specific tests }
 ---
@@ -45,7 +45,21 @@ The same `read` description ran twice. `runFutureExit(read, empty())` is a compi
 
 The [paired caller](../conformance/context-probe.zena) and [upstream reference](../conformance/context-reference.ts) exercise a parked override: the concurrent reader gets `disk`, the resumed inner reader gets `memory`, and its outer handler recovers `bad` by reading `disk`. [Service tests](../packages/effna/test/service_test.zena) also cover nested success, interruption between releases and two different requirements.
 
-For a `Reader | Count` program, `provideServiceRemaining` can supply `Reader` and return `Effect<A,E,Count>`. Its bound requires the old `R` to fit within `I | Rest`. Zena checks that claim; it does not compute the minimal remainder as TypeScript's `Exclude<R,I>` does. `widenServices` lets two invariant operands declare a common requirement before composition; it cannot remove one. See the [positive two-service program](../packages/effna/test/service_test.zena) and [compiler rejections](../packages/effna/typetest/kernel-negative.ts). Use reference-type identifiers for unions; implementation values may be primitives.
+## What partial provision means for a caller
+
+A program with `R = Reader | Count` needs **both** services. Supplying `Reader` locally should leave the caller responsible only for `Count`. Upstream's [`provideService`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L6802-L6820) returns `Exclude<R,I>`: TypeScript computes `Count` from the program and the key. Effna's `provideServiceRemaining` instead requires `R extends I | Rest`. You choose `Rest`; the compiler checks that what you supply plus what you leave covers the original requirements.
+
+| `Rest` after providing `Reader` | Consequence |
+|---|---|
+| `Count` | Accepted. Run with `make(count, 42)`. |
+| `never` | Rejected: nothing supplied `Count`. |
+| `Reader \| Count` | Accepted but imprecise. The runner still demands both keys; the local reader wins over the redundant outer binding. |
+
+This distinction matters for reusable providers. A concrete application can write the [six type arguments](../packages/effna/test/service_test.zena) once inside a helper like `withDiskReader`. If the program later needs `Clock`, its old `Rest = Count` is rejected until the signature accounts for `Clock`. A generic library cannot promise “remove `Reader` from any `R` and infer the rest” with the current API. Also, `provideContext(p, ctx)` currently requires `ctx` to cover **all** of `p`'s requirements, whereas [upstream](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Effect.ts#L6450-L6458) can partially provide a whole context. These are limits on the public types; both runtimes can merge the local bindings and restore them on exit.
+
+`widenServices` lets invariant inputs to `flatMap` declare a common requirement before composition. Use distinct final reference-type identifiers for unions; service values may still be primitives. The [negative controls](../packages/effna/typetest/kernel-negative.ts) exercise distinct identifiers.
+
+Two [preview.1](https://github.com/elematic/zena/releases/tag/v0.0.2-preview.1) experiments distinguish API friction from a compiler dependency. A [prototype helper](../design/execution/witness/context-remainder/token.zena) takes a `Remaining<Count>` token: the caller names just `Count`, and the compiler infers the other five type arguments and still checks the bound. This is a potential library improvement, not automatic subtraction. A shortcut using `Effect<A,E,Reader | Rest>` directly failed when `Rest = never`; the [standalone compiler witness](../design/execution/witness/context-remainder/collapsed-union.zena) reproduces the cast trap with an ordinary box and no Effna code. Run either file with `zena run --no-cache <path>`.
 
 ## Deferred upstream tests and dependencies
 

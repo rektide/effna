@@ -1,0 +1,36 @@
+// Review prototype, not a package API. A value argument can carry Rest into
+// type inference; it contains no binding and does not enter the interpreter.
+import {Effect, flatMap, map, provideServiceRemaining, runFutureExit, service, widenServices} from 'rektide:effna';
+import {Service, empty, make} from 'rektide:effna/context';
+import {Success} from 'rektide:effna/exit';
+
+final class Remaining<R> {}
+function supply<A, E, I extends anyref, S, Rest extends anyref, R extends I | Rest>(
+    p: Effect<A, E, R>, key: Service<I, S>, value: S, _: Remaining<Rest>): Effect<A, E, Rest> {
+  return provideServiceRemaining<A, E, I, S, Rest, R>(p, key, value);
+}
+
+final class Reader {}
+final class Count {}
+type Both = Reader | Count;
+let reader = new Service<Reader, String>('Reader');
+let count = new Service<Count, i32>('Count');
+
+export async function main(): Future<void> {
+  let a = widenServices<String, never, Both, Reader>(service(reader));
+  let b = widenServices<i32, never, Both, Count>(service(count));
+  let pair = flatMap<String, String, never, Both>(a, (s: String) =>
+    map<i32, String, never, Both>(b, (n: i32): String => `${s}:${n}`));
+
+  // Replacing Remaining<Count> with Remaining<never> must be rejected:
+  // Reader | Count does not satisfy Reader. There is no cast in supply.
+  let one = supply(pair, reader, 'disk', new Remaining<Count>());
+  let result = await runFutureExit(one, make(count, 42));
+  if (!(result is Success<String>) || result.value != 'disk:42') { throw new Error('partial provision failed'); }
+  console.log(result.value);
+
+  let closed = supply(service(reader), reader, 'disk', new Remaining<never>());
+  let first = await runFutureExit(closed, empty());
+  if (!(first is Success<String>) || first.value != 'disk') { throw new Error('complete provision failed'); }
+  console.log(first.value);
+}

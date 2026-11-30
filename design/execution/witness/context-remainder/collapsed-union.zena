@@ -1,0 +1,12 @@
+// Standalone Zena 0.0.2-preview.1 regression witness (no Effna imports).
+// Expected: prints disk. Actual: type-checks, then traps with `wasm trap: cast failure`.
+// This is why a wrapper taking Effect<A,E,Reader | Rest> cannot simply infer
+// or accept Rest=never as a replacement for the bounded-input signature.
+final class Reader {}
+final class Box<R> { text: String; new(this.text); }
+
+function read<Rest extends anyref>(p: Box<Reader | Rest>): String { return p.text; }
+
+export function main(): void {
+  console.log(read<never>(new Box<Reader>('disk')));
+}

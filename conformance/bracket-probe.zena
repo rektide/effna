@@ -1,3 +1,4 @@
+import {empty} from 'rektide:effna/context';
 import {Completer} from 'zena:async';
 import {Result} from 'zena:core';
 import {JsonArray, JsonObject, stringify} from 'zena:json';
@@ -6,14 +7,14 @@ import {Exit, Failure, Success} from 'rektide:effna/exit';
 import {Effect, StopController, acquireUseRelease, fromExit, fromFutureResult, flatMap, onExit, runFutureExit} from 'rektide:effna/effect';
 
 type Answer = Exit<String, String>;
-type P = Effect<String, String, null>;
-type Close = Effect<null, String, null>;
+type P = Effect<String, String, never>;
+type Close = Effect<null, String, never>;
 
 function inFinalizer(p: P): P {
-  let outer = fromExit<String, String, null>(new Success<String>('outer'));
-  let closed = fromExit<null, String, null>(new Success<null>(null));
-  let cleanup = flatMap<String, null, String, null>(p, (_: String): Close => closed);
-  return onExit<String, String, null>(outer, (_: Answer): Close => cleanup);
+  let outer = fromExit<String, String, never>(new Success<String>('outer'));
+  let closed = fromExit<null, String, never>(new Success<null>(null));
+  let cleanup = flatMap<String, null, String, never>(p, (_: String): Close => closed);
+  return onExit<String, String, never>(outer, (_: Answer): Close => cleanup);
 }
 
 function show(x: Answer): String {
@@ -38,31 +39,31 @@ async function check(cut: String, mode: String, nested: boolean = false): Future
   let acquiring = new Completer<void>(); let a = new Completer<void>();
   let bodyEntered = new Completer<void>(); let u = new Completer<void>();
   let releasing = new Completer<void>(); let r = new Completer<void>();
-  let acquire = fromFutureResult<i32, String, null>(async (_: null): Future<Result<i32, String>> => {
+  let acquire = fromFutureResult<i32, String, never>(async (): Future<Result<i32, String>> => {
     acquiring.complete(); await a.future; trace.push('acquire');
     if (mode == 'open-fail') { return (false, 'open'); } return (true, 7);
   });
-  let failed = fromExit<String, String, null>(new Failure<String>(causeOf<String>(failReason<String>('unrun'))));
-  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+  let failed = fromExit<String, String, never>(new Failure<String>(causeOf<String>(failReason<String>('unrun'))));
+  let body = fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
     trace.push('body'); bodyEntered.complete(); await u.future;
     if (mode == 'use-fail' || mode == 'both-fail' || mode == 'both-mixed') { return (false, 'read'); }
     return (true, '42');
   });
-  let p = acquireUseRelease<i32, String, String, null>(acquire, (h: i32): P => {
+  let p = acquireUseRelease<i32, String, String, never>(acquire, (h: i32): P => {
     if (h != 7) { throw new Error('wrong handle for use'); } trace.push('factory');
     if (mode == 'build-throw') { throw new Error('build'); }
     return if (mode == 'immediate-fail') failed else body;
   }, (h: i32, used: Answer): Close => {
     if (h != 7) { throw new Error('wrong handle for close'); } trace.push(`release:${show(used)}`);
     if (mode == 'close-throw') { throw new Error('close'); }
-    return fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+    return fromFutureResult<null, String, never>(async (): Future<Result<null, String>> => {
       releasing.complete(); await r.future; trace.push('closed');
       if (mode == 'both-mixed') { throw new Error('close'); }
       if (mode == 'close-fail' || mode == 'both-fail') { return (false, 'close'); } return (true, null);
     });
   });
   let guarded = if (nested) inFinalizer(p) else p;
-  let running = runFutureExit(guarded, null, 256, stop.signal);
+  let running = runFutureExit(guarded, empty(), 256, stop.signal);
   let interrupt = (): void => { trace.push(`stop:${cut}`); stop.stop(); };
   await acquiring.future;
   if (cut == 'acquire') { interrupt(); }

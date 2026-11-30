@@ -1,6 +1,10 @@
 import {Result} from 'zena:core';
-import {Effect, catchIf, fromFutureResult, runFutureExit} from 'rektide:effna/effect';
+import {Effect, catchIf, flatMap, fromFutureResult, runFutureExit, serviceAs} from 'rektide:effna/effect';
+import {Service, make} from 'rektide:effna/context';
 import {Success} from 'rektide:effna/exit';
+
+final class Input { value: i32; new(this.value); }
+let inputKey = new Service<Input, Input>('retry-input');
 
 export async function checkRetry(): Future<void> {
   var calls = 0;
@@ -9,14 +13,14 @@ export async function checkRetry(): Future<void> {
     if (calls == 1) { return (false, 'busy'); }
     return (true, value);
   };
-  let attempt: Effect<i32, String, i32> = fromFutureResult<i32, String, i32>(lookup);
+  let attempt: Effect<i32, String, Input> = flatMap<Input, i32, String, Input>(serviceAs<Input, Input, String>(inputKey), (input: Input) => fromFutureResult<i32, String, Input>(() => lookup(input.value)));
   // Resuming with the original description gives one fresh attempt, with no
   // retry handler around that second attempt.
-  let program = catchIf<i32, String, i32>(attempt, (error: String): boolean => error == 'busy',
-    (_: String): Effect<i32, String, i32> => attempt);
+  let program = catchIf<i32, String, Input>(attempt, (error: String): boolean => error == 'busy',
+    (_: String): Effect<i32, String, Input> => attempt);
   console.log(`built: ${calls} attempts`);
   if (calls != 0) { throw new Error('lookup ran before the runner started'); }
-  let answer = await runFutureExit(program, 42);
+  let answer = await runFutureExit(program, make(inputKey, new Input(42)));
   if (answer is Success<i32>) {
     let value = answer.value;
     if (value != 42 || calls != 2) { throw new Error('wrong lookup or attempt count'); }

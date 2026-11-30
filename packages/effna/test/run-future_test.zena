@@ -1,14 +1,17 @@
+import {Service, empty, make} from '../src/context.zena';
 import {Completer, TaskGroup, checkCancellation, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
-import {Effect, Fiber, fail, fromNative, onExit, sync} from '../src/internal/kernel.zena';
+import {Effect, Fiber, fail, flatMap, fromNative, onExit, serviceAs, sync} from '../src/internal/kernel.zena';
 import {Exit, Fail, Failure, Interrupt, Success} from '../src/internal/outcome.zena';
 import {runFutureExit} from '../src/internal/run-future.zena';
 import {fromFutureResult} from '../src/internal/future-result.zena';
 
 type Answer = Exit<String, String>;
 type Resume<A> = (answer: Result<A, String>) => boolean;
+final class Input { value: String; new(this.value); }
+let inputKey = new Service<Input, Input>('future-input');
 
 function isInterrupt(exit: Answer): boolean {
   return exit is Failure<String> && exit.cause.length == 1 && exit.cause.reason(0) is Interrupt;
@@ -16,18 +19,19 @@ function isInterrupt(exit: Answer): boolean {
 
 export let tests = suite('private owning future runner', () => {
   test('invalid budget still fails the returned future', async (): Future<void> => {
-    let p = sync<String, String, null>((): String => 'ok');
-    let result = runFutureExit(p, null, 0);
+    let p = sync<String, String, never>((): String => 'ok');
+    let result = runFutureExit(p, empty(), 0);
     var message = '';
     try { await result; } catch (error) { message = error.message; }
     equal(message, 'kernel: budget must be positive');
   });
 
   test('returns success and typed failure as Exit values', async (): Future<void> => {
-    let good = await runFutureExit(fromFutureResult<String, String, String>(async (env: String): Future<Result<String, String>> => (true, 'read:' + env)), 'input');
+    let program = flatMap<Input, String, String, Input>(serviceAs<Input, Input, String>(inputKey), (env: Input) => fromFutureResult<String, String, Input>(async (): Future<Result<String, String>> => (true, 'read:' + env.value)));
+    let good = await runFutureExit(program, make(inputKey, new Input('input')));
     equal(good is Success<String> && good.value == 'read:input', true);
 
-    let bad = await runFutureExit(fail<String, String, null>('missing'), null);
+    let bad = await runFutureExit(fail<String, String, never>('missing'), empty());
     if (!(bad is Failure<String>)) { throw new Error('expected Failure'); }
     equal(bad.cause.length, 1);
     let reason = bad.cause.reason(0);
@@ -35,21 +39,21 @@ export let tests = suite('private owning future runner', () => {
   });
 
   test('returns recorded kernel interruption as an Exit without cancelling the owner', async (): Future<void> => {
-    let p = fromNative<String, String, null>((_: null, _resume: Resume<String>): Future<void> => {
+    let p = fromNative<String, String, never>((_resume: Resume<String>): Future<void> => {
       let stopped = new TaskGroup();
       stopped.cancel();
       return stopped.spawn(async (): Future<void> => { checkCancellation(); });
     });
-    equal(isInterrupt(await runFutureExit(p, null)), true);
+    equal(isInterrupt(await runFutureExit(p, empty())), true);
   });
 
   test('a pre-cancelled owner never evaluates the first instruction', async (): Future<void> => {
     let owner = new TaskGroup();
     var starts = 0;
-    let p = sync<String, String, null>((): String => { starts += 1; return 'started'; });
+    let p = sync<String, String, never>((): String => { starts += 1; return 'started'; });
     owner.cancel();
     var hooks = 0;
-    let result = owner.spawn(() => runFutureExit(p, null, 1, null, (_: Fiber<String, String>): void => { hooks += 1; }));
+    let result = owner.spawn(() => runFutureExit(p, empty(), 1, null, (_: Fiber<String, String>): void => { hooks += 1; }));
 
     let observer = new TaskGroup();
     var cancelled = false;
@@ -70,7 +74,7 @@ export let tests = suite('private owning future runner', () => {
     let finishRelease = new Completer<void>();
     var trace = '';
     var bodyInterrupted = false;
-    let body = fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+    let body = fromNative<String, String, never>(async (_resume: Resume<String>): Future<void> => {
       trace += 'parked;';
       try { await parked.future; } cancel {
         trace += 'interrupted;';
@@ -78,9 +82,9 @@ export let tests = suite('private owning future runner', () => {
         trace += 'drained;';
       }
     });
-    let p = onExit(body, (exit: Answer): Effect<null, String, null> => {
+    let p = onExit(body, (exit: Answer): Effect<null, String, never> => {
       bodyInterrupted = isInterrupt(exit);
-      return fromNative<null, String, null>(async (_: null, resume: Resume<null>): Future<void> => {
+      return fromNative<null, String, never>(async (resume: Resume<null>): Future<void> => {
         trace += 'releasing;';
         await finishRelease.future;
         equal(resume((true, null)), true);
@@ -89,7 +93,7 @@ export let tests = suite('private owning future runner', () => {
     });
 
     let owner = new TaskGroup();
-    let result = owner.spawn(() => runFutureExit(p, null, 16));
+    let result = owner.spawn(() => runFutureExit(p, empty(), 16));
     let observer = new TaskGroup();
     observer.spawn(async (): Future<void> => {
       try { await result; trace += 'returned;'; } cancel { trace += 'cancelled;'; }

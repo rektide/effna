@@ -1,6 +1,6 @@
 import {succeed} from 'rektide:effna/effect';
 
 export let run = (): i32 => {
-  let program = succeed<i32, String, null>(42);
+  let program = succeed<i32, String, never>(42);
   return 42;
 };

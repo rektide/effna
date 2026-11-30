@@ -1,3 +1,4 @@
+import {empty} from 'rektide:effna/context';
 import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
@@ -27,11 +28,11 @@ async function cancelAdapter(drain: boolean): Future<void> {
   var releaseFinished = false;
   var usedAfterTeardown = false;
   var tornDown = false;
-  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+  let body = fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
     await new Completer<void>().future; return (true, 'unexpected');
   });
-  let p = onExit(body, (_: Answer): Effect<null, String, null> =>
-    fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+  let p = onExit(body, (_: Answer): Effect<null, String, never> =>
+    fromFutureResult<null, String, never>(async (): Future<Result<null, String>> => {
       releaseStarted = true;
       await gate.future;
       usedAfterTeardown = tornDown;
@@ -40,7 +41,7 @@ async function cancelAdapter(drain: boolean): Future<void> {
     }));
   var actual: Future<Answer>? = null;
   let wrapper = owner.spawn(async (): Future<Answer> => {
-    let running = runFutureExit(p, null);
+    let running = runFutureExit(p, empty());
     actual = running;
     try { return await running; } cancel {
       if (drain) { for (var once = true; once; once = false) shielded { await running; } }
@@ -74,18 +75,18 @@ async function releaseFault(order: StopOrder): Future<void> {
   var bodyCancels = 0;
   var releases = 0;
   var releaseFaults = 0;
-  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+  let body = fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
     try { await new Completer<void>().future; return (true, 'unexpected'); }
     cancel { bodyCancels += 1; }
   });
-  let p = onExit(body, (_: Answer): Effect<null, String, null> =>
-    fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+  let p = onExit(body, (_: Answer): Effect<null, String, never> =>
+    fromFutureResult<null, String, never>(async (): Future<Result<null, String>> => {
       releases += 1;
       await gate.future;
       releaseFaults += 1;
       throw broken;
     }));
-  let running = owner.spawn(() => runFutureExit(p, null, 256, stop.signal));
+  let running = owner.spawn(() => runFutureExit(p, empty(), 256, stop.signal));
   let joined = owner.join();
   if (order == StopOrder.OwnerThenExternal) { owner.cancel(); } else { stop.stop(); }
   drainMicrotasks();

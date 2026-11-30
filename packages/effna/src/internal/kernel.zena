@@ -1,6 +1,7 @@
 // Private executable architecture; nothing here is a package export.
 import {Completer, TaskGroup, checkCancellation, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
+import {Bindings, Context, Service, bindings} from './context.zena';
 import {Cause, Die, Exit, Fail, Failure, Interrupt, Payload, Success, appendInterrupt, causeOf, combine,
   dieReason, dropFails, electDefects, eraseFailures, failReason, mapFail, readFailures} from './outcome.zena';
 import {StopRegistration, StopSignal, subscribeStop} from './stop.zena';
@@ -87,8 +88,24 @@ final class InterruptRegion extends Node {
 }
 
 final class Native extends Node {
-  register: (env: anyref, park: Park) => NativeRegistration;
+  register: (park: Park) => NativeRegistration;
   new(this.register) : super();
+}
+
+final class ReadService extends Node {
+  read: (services: Bindings) => anyref;
+  new(this.read) : super();
+}
+
+final class LocalContext extends Node {
+  source: Node;
+  update: (current: Bindings) => Bindings;
+  new(this.source, this.update) : super();
+}
+
+final class RestoreContext {
+  previous: Bindings;
+  new(this.previous);
 }
 
 // Preview.1 permits synchronous observation of a future's isCompleted bit,
@@ -112,7 +129,7 @@ final class RestoreMask {
   new(this.depth);
 }
 
-type Frame = Bind | ContinueCause | OnExit | RestoreExit | RestoreMask;
+type Frame = Bind | ContinueCause | OnExit | RestoreExit | RestoreMask | RestoreContext;
 
 /** Constructible only by this module; A, E and R are the types at its boundary. */
 export final class Effect<A, E, R> {
@@ -123,6 +140,35 @@ export final class Effect<A, E, R> {
 
 export function succeed<A, E, R>(value: A): Effect<A, E, R> {
   return new Effect<A, E, R>.[create](new Succeed(pack<A>(value)));
+}
+
+export function service<I, S>(key: Service<I, S>): Effect<S, never, I> {
+  return serviceAs<I, S, never>(key);
+}
+
+// The same infallible read in an explicitly shared error channel (invariant E).
+export function serviceAs<I, S, E>(key: Service<I, S>): Effect<S, E, I> {
+  return new Effect<S, E, I>.[create](new ReadService((current: Bindings): anyref => pack<S>(current.read<I, S>(key))));
+}
+
+/** Name the common requirement for combinators which take invariant inputs. */
+export function widenServices<A, E, To, From extends To>(p: Effect<A, E, From>): Effect<A, E, To> {
+  return new Effect<A, E, To>.[create](p.[raw]());
+}
+
+export function provideService<A, E, I, S>(p: Effect<A, E, I>, key: Service<I, S>, value: S): Effect<A, E, never> {
+  return new Effect<A, E, never>.[create](new LocalContext(p.[raw](), (current: Bindings): Bindings => current.add<I, S>(key, value)));
+}
+
+/** Every requirement in R must be supplied by I or left in Rest. Preview.1
+ * has no Exclude; name Rest explicitly for partial provision. */
+export function provideServiceRemaining<A, E, I extends anyref, S, Rest extends anyref, R extends I | Rest>(
+    p: Effect<A, E, R>, key: Service<I, S>, value: S): Effect<A, E, Rest> {
+  return new Effect<A, E, Rest>.[create](new LocalContext(p.[raw](), (current: Bindings): Bindings => current.add<I, S>(key, value)));
+}
+
+export function provideContext<A, E, I, R extends I>(p: Effect<A, E, R>, context: Context<I>): Effect<A, E, never> {
+  return new Effect<A, E, never>.[create](new LocalContext(p.[raw](), (current: Bindings): Bindings => current.merge(context.[bindings]())));
 }
 
 export function fail<A, E, R>(error: E): Effect<A, E, R> {
@@ -269,9 +315,9 @@ export function acquireUseRelease<H, A, E, R>(acquire: Effect<H, E, R>, use: (h:
 
 /** Offer once before successful settlement. Return NativeDone only when no
  * work or teardown remains; otherwise NativeWait must cover all of it. */
-export function fromCallback<A, E, R>(register: (env: R, resume: (answer: Result<A, E>) => boolean) => NativeRegistration): Effect<A, E, R> {
-  return new Effect<A, E, R>.[create](new Native((env: anyref, park: Park): NativeRegistration =>
-    register(unpack<R>(env), (answer: Result<A, E>): boolean => {
+export function fromCallback<A, E, R>(register: (resume: (answer: Result<A, E>) => boolean) => NativeRegistration): Effect<A, E, R> {
+  return new Effect<A, E, R>.[create](new Native((park: Park): NativeRegistration =>
+    register((answer: Result<A, E>): boolean => {
       if (let (true, value) = answer) { return park.offer(new Succeed(pack<A>(value))); }
       if (let (false, error) = answer) { return park.offer(typedFailure<E>(error)); }
       throw new Error('kernel: invalid native result');
@@ -279,9 +325,9 @@ export function fromCallback<A, E, R>(register: (env: R, resume: (answer: Result
 }
 
 /** Adapt a lazy future factory without assuming its settlement channel. */
-export function fromNative<A, E, R>(register: (env: R, resume: (answer: Result<A, E>) => boolean) => Future<void>): Effect<A, E, R> {
-  return fromCallback<A, E, R>((env: R, resume: (answer: Result<A, E>) => boolean): NativeRegistration =>
-    new NativeWait(register(env, resume)));
+export function fromNative<A, E, R>(register: (resume: (answer: Result<A, E>) => boolean) => Future<void>): Effect<A, E, R> {
+  return fromCallback<A, E, R>((resume: (answer: Result<A, E>) => boolean): NativeRegistration =>
+    new NativeWait(register(resume)));
 }
 
 // Finalizer policy, not raw Cause combination: two failing outcomes elect
@@ -303,8 +349,8 @@ final class Park {
   var #fault: Die? = null;
   var #cancelled: boolean = false;
 
-  start(node: Native, env: anyref): void {
-    this.#member = this.#group.spawn(() => nativeMember(node, env, this));
+  start(node: Native): void {
+    this.#member = this.#group.spawn(() => nativeMember(node, this));
   }
 
   // A group reports settlement via a queued watcher, even for a member
@@ -348,12 +394,12 @@ final class Park {
   }
 }
 
-async function nativeMember(node: Native, env: anyref, park: Park): Future<void> {
+async function nativeMember(node: Native, park: Park): Future<void> {
   try {
     checkCancellation();
     // Call inside the owned group. Only the join of the already-started
     // member's work is shielded: cancelling an await alone would not drain it.
-    let registration = node.register(env, park);
+    let registration = node.register(park);
     if (registration is NativeWait) {
       let running = registration.work;
       // The one-pass loop is the preview parser workaround inside try.
@@ -373,7 +419,7 @@ enum InterruptDelivery { None, Merge, Replace }
 // The only evaluation stack. The instruction pointer doubles as the unwind
 // register when it points to a Succeed or FailCause.
 final class Run {
-  env: anyref;
+  var context: Bindings;
   var node: Node;
   var done: Outcome? = null;
   var mask: i32 = 0;
@@ -384,7 +430,7 @@ final class Run {
   var #stepping: boolean = false;
   var #stopRegistration: StopRegistration? = null;
   frames = new GrowableArray<Frame>();
-  new(this.node, this.env);
+  new(this.node, this.context);
 
   attachStop(signal: StopSignal): void {
     this.#stopRegistration = signal.[subscribeStop](() => { this.requestInterrupt(); });
@@ -424,7 +470,7 @@ final class Run {
   enterPark(node: Native): Park {
     let park = new Park();
     this.parked = park;
-    park.start(node, this.env);
+    park.start(node);
     if (!park.settled) { this.nativeWaits += 1; }
     return park;
   }
@@ -469,6 +515,16 @@ final class Run {
           this.node = new FailCause(causeOf<Payload>(new Interrupt()));
         }
       } catch (error) { this.node = defect<Error>(error); }
+    } else if (node is ReadService) {
+      try { this.node = new Succeed(node.read(this.context)); }
+      catch (error) { this.node = defect<Error>(error); }
+    } else if (node is LocalContext) {
+      let next = node.update(this.context);
+      if (next !== this.context) {
+        this.frames.push(new RestoreContext(this.context));
+        this.context = next;
+      }
+      this.node = node.source;
     } else if (node is Sync) {
       try { this.node = new Succeed(node.evaluate()); }
       catch (error) { this.node = defect<Error>(error); }
@@ -514,6 +570,8 @@ final class Run {
       this.mask += 1;
       try { this.node = frame.release(outcome); }
       catch (error) { this.node = defect<Error>(error); }
+    } else if (frame is RestoreContext) {
+      this.context = frame.previous;
     } else if (frame is RestoreMask) {
       this.restoreMask(frame.depth);
     } else {
@@ -623,18 +681,18 @@ function startDriver(run: Run, budget: i32, attemptSync: boolean): Future<void> 
 
 /** Try to complete inline. On real suspension the caller owns the returned
  * fiber: observe it, or explicitly interrupt and await it to drain. */
-export function runSyncAttempt<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32 = 256): SyncAttempt<A, E> {
+export function runSyncAttempt<A, E, I, R extends I = I>(p: Effect<A, E, R>, context: Context<I>, budget: i32 = 256): SyncAttempt<A, E> {
   if (budget < 1) { throw new Error('kernel: budget must be positive'); }
-  let run = new Run(p.[raw](), pack<R>(env));
+  let run = new Run(p.[raw](), context.[bindings]());
   let completion = startDriver(run, budget, true);
   let done = run.done;
   if (done != null) { return new SyncExit<A, E>(decode<A, E>(done), run.nativeWaits); }
   return new AsyncHandoff<A, E>(new Fiber<A, E>.[create](run, completion));
 }
 
-export function fork<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32): Fiber<A, E> {
+export function fork<A, E, I, R extends I = I>(p: Effect<A, E, R>, context: Context<I>, budget: i32): Fiber<A, E> {
   if (budget < 1) { throw new Error('kernel: budget must be positive'); }
-  let run = new Run(p.[raw](), pack<R>(env));
+  let run = new Run(p.[raw](), context.[bindings]());
   let completion = startDriver(run, budget, false);
   return new Fiber<A, E>.[create](run, completion);
 }

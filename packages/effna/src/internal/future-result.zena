@@ -3,9 +3,9 @@ import {Effect, fromNative} from './kernel.zena';
 
 /** Start the native operation once per evaluation, in its owned scope. The
  * returned future must cover the operation, including any asynchronous cleanup. */
-export function fromFutureResult<A, E, R>(op: (env: R) => Future<Result<A, E>>): Effect<A, E, R> {
-  return fromNative<A, E, R>((env: R, resume: (answer: Result<A, E>) => boolean): Future<void> =>
-    forwardResult<A, E>(op(env), resume));
+export function fromFutureResult<A, E, R>(op: () => Future<Result<A, E>>): Effect<A, E, R> {
+  return fromNative<A, E, R>((resume: (answer: Result<A, E>) => boolean): Future<void> =>
+    forwardResult<A, E>(op(), resume));
 }
 
 async function forwardResult<A, E>(running: Future<Result<A, E>>, resume: (answer: Result<A, E>) => boolean): Future<void> {

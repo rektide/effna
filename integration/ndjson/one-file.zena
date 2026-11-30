@@ -2,7 +2,8 @@ import {exit, getArguments} from 'zena:cli';
 import {Die, Fail} from 'rektide:effna/cause';
 import {Failure, Success} from 'rektide:effna/exit';
 import {runFutureExit} from 'rektide:effna/effect';
-import {Problem, checkOneFile, formatProblem} from './check.zena';
+import {make} from 'rektide:effna/context';
+import {FilePath, Problem, checkOneFile, filePath, formatProblem} from './check.zena';
 
 export async function main(): Future<void> {
   let args = getArguments();
@@ -12,7 +13,7 @@ export async function main(): Future<void> {
     return;
   }
   let path = args[1];
-  let outcome = await runFutureExit<i32, Problem, String>(checkOneFile(), path);
+  let outcome = await runFutureExit<i32, Problem, FilePath>(checkOneFile(), make(filePath, new FilePath(path)));
   if (outcome is Success<i32>) {
     console.log(`${path}: OK (${outcome.value} records)`);
     return;

@@ -1,3 +1,4 @@
+import {empty} from 'rektide:effna/context';
 import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
@@ -14,12 +15,12 @@ async function checkPolicy(global: HookErrorPolicy, explicit: boolean, expected:
   let bodyGate = new Completer<String>();
   let releaseGate = new Completer<void>();
   var releases = 0;
-  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+  let body = fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
     let value = await bodyGate.future;
     return (true, value);
   });
-  let p = onExit(body, (_: Answer): Effect<null, String, null> =>
-    fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+  let p = onExit(body, (_: Answer): Effect<null, String, never> =>
+    fromFutureResult<null, String, never>(async (): Future<Result<null, String>> => {
       releases += 1; await releaseGate.future; return (true, null);
     }));
   var handle: Fiber<String, String>? = null;
@@ -34,8 +35,8 @@ async function checkPolicy(global: HookErrorPolicy, explicit: boolean, expected:
   var result: Future<Answer>? = null;
   var caught: Error? = null;
   try {
-    result = if (explicit) runFutureExit(p, null, 256, null, hook, expected)
-      else runFutureExit(p, null, 256, null, hook);
+    result = if (explicit) runFutureExit(p, empty(), 256, null, hook, expected)
+      else runFutureExit(p, empty(), 256, null, hook);
   } catch (error) { caught = error; }
   finally { setDefaultHookErrorPolicy(old); }
 
@@ -75,14 +76,14 @@ export let tests = suite('start hook error policy', () => {
     let owner = new TaskGroup();
     let release = new Completer<void>();
     var closing = false;
-    let p = onExit(fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+    let p = onExit(fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
       await new Completer<void>().future; return (true, 'unexpected');
-    }), (_: Answer): Effect<null, String, null> =>
-      fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+    }), (_: Answer): Effect<null, String, never> =>
+      fromFutureResult<null, String, never>(async (): Future<Result<null, String>> => {
         closing = true; await release.future; return (true, null);
       }));
     let hook = (_: Fiber<String, String>): void => { throw new Error('hook failed'); };
-    let running = owner.spawn(() => runFutureExit(p, null, 256, null, hook, HookErrorPolicy.InterruptAndDrain));
+    let running = owner.spawn(() => runFutureExit(p, empty(), 256, null, hook, HookErrorPolicy.InterruptAndDrain));
     drainMicrotasks(); equal(closing, true);
     owner.cancel(); drainMicrotasks(); equal(running.isCompleted, false);
     let observers = new TaskGroup();

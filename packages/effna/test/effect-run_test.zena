@@ -1,3 +1,4 @@
+import {empty} from '../src/context.zena';
 import {Completer, currentScope, scheduleMicrotask} from 'zena:async';
 import {Result, Unmanaged, adopt, disown} from 'zena:core';
 import {Descriptor, DescriptorFlags, resolvePreopen} from 'zena:fs';
@@ -55,8 +56,8 @@ final class Fixture {
     this.releases += 1;
   }
 
-  program(mode: Mode): Effect<String, String, null> {
-    let acquire = sync<null, String, null>((): null => {
+  program(mode: Mode): Effect<String, String, never> {
+    let acquire = sync<null, String, never>((): null => {
       let file = this.#available;
       if (file == null) { throw new Error('descriptor already acquired'); }
       this.#available = null;
@@ -64,7 +65,7 @@ final class Fixture {
       this.file = file;
       return null;
     });
-    let body = fromCallback<String, String, null>((_: null, resume: Resume): NativeRegistration => {
+    let body = fromCallback<String, String, never>((resume: Resume): NativeRegistration => {
       this.registrations += 1;
       this.resume = resume;
       let file = this.file;
@@ -78,11 +79,11 @@ final class Fixture {
         return new NativeWait(this.useUntilCancelled());
       }
     });
-    return onExit(flatMap<null, String, String, null>(acquire, (_: null) => body), (_) => {
+    return onExit(flatMap<null, String, String, never>(acquire, (_: null) => body), (_) => {
       if (mode != Mode.Interrupted) {
-        return sync<null, String, null>((): null => { this.close(); return null; });
+        return sync<null, String, never>((): null => { this.close(); return null; });
       }
-      return fromNative<null, String, null>(async (_: null, _resume: (answer: Result<null, String>) => boolean): Future<void> => {
+      return fromNative<null, String, never>(async (_resume: (answer: Result<null, String>) => boolean): Future<void> => {
         this.releaseEntered.complete();
         await this.releaseGate.future;
         check(!currentScope().isCancelled, 'interruption reached masked release');
@@ -111,7 +112,7 @@ final class Fixture {
 async function inlineExit(): Future<void> {
   let f = new Fixture();
   await f.prepare();
-  let attempt = runSyncAttempt(f.program(Mode.Inline), null);
+  let attempt = runSyncAttempt(f.program(Mode.Inline), empty());
   if (attempt is AsyncHandoff<String, String>) {
     await attempt.fiber.awaitExit();
     check(false, 'inline native settlement was misclassified as suspension');
@@ -126,7 +127,7 @@ async function inlineExit(): Future<void> {
 async function handedOff(interrupt: boolean): Future<void> {
   let f = new Fixture();
   await f.prepare();
-  let attempt = runSyncAttempt(f.program(if (interrupt) Mode.Interrupted else Mode.Delayed), null, 1);
+  let attempt = runSyncAttempt(f.program(if (interrupt) Mode.Interrupted else Mode.Delayed), empty(), 1);
   if (!(attempt is AsyncHandoff<String, String>)) { throw new Error('suspension did not return an owner'); }
   let fiber = attempt.fiber;
   let observer = fiber.awaitExit();

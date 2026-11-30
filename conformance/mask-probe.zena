@@ -1,3 +1,4 @@
+import {empty} from 'rektide:effna/context';
 import {Completer} from 'zena:async';
 import {Result} from 'zena:core';
 import {JsonArray, JsonObject, stringify} from 'zena:json';
@@ -5,30 +6,30 @@ import {Cause, Interrupt} from 'rektide:effna/cause';
 import {Exit, Failure} from 'rektide:effna/exit';
 import {Effect, RestoreInterruptibility, StopController, flatMap, matchCauseEffect, fromFutureResult, interruptible, interruptibleMask, onExit, runFutureExit, succeed, sync, uninterruptible, uninterruptibleMask} from 'rektide:effna/effect';
 
-type P = Effect<i32, String, null>;
+type P = Effect<i32, String, never>;
 
 async function check(mode: String): Future<void> {
   let trace = new JsonArray(); let gate = new Completer<void>(); let stop = new StopController();
-  let wait = fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+  let wait = fromFutureResult<null, String, never>(async (): Future<Result<null, String>> => {
     trace.push('waiting'); await gate.future; return (true, null);
   });
-  let mark = sync<i32, String, null>((): i32 => { trace.push('work'); return 7; });
-  let after = (next: P): P => flatMap<null, i32, String, null>(wait, (_: null): P => next);
-  let p = uninterruptibleMask<i32, String, null>((restore: RestoreInterruptibility): P => {
-    if (mode == 'restore') { return after(restore.apply<i32, String, null>(mark)); }
-    if (mode == 'inherited') { return after(uninterruptibleMask<i32, String, null>((inner: RestoreInterruptibility): P => inner.apply<i32, String, null>(mark))); }
-    if (mode == 'force') { return after(interruptible<i32, String, null>(mark)); }
-    if (mode == 'reverse') { return interruptibleMask<i32, String, null>((back: RestoreInterruptibility): P => back.apply<i32, String, null>(after(mark))); }
-    if (mode == 'pending-factory') { return after(interruptibleMask<i32, String, null>((_: RestoreInterruptibility): P => { trace.push('factory'); return mark; })); }
-    return uninterruptible<i32, String, null>(after(mark));
+  let mark = sync<i32, String, never>((): i32 => { trace.push('work'); return 7; });
+  let after = (next: P): P => flatMap<null, i32, String, never>(wait, (_: null): P => next);
+  let p = uninterruptibleMask<i32, String, never>((restore: RestoreInterruptibility): P => {
+    if (mode == 'restore') { return after(restore.apply<i32, String, never>(mark)); }
+    if (mode == 'inherited') { return after(uninterruptibleMask<i32, String, never>((inner: RestoreInterruptibility): P => inner.apply<i32, String, never>(mark))); }
+    if (mode == 'force') { return after(interruptible<i32, String, never>(mark)); }
+    if (mode == 'reverse') { return interruptibleMask<i32, String, never>((back: RestoreInterruptibility): P => back.apply<i32, String, never>(after(mark))); }
+    if (mode == 'pending-factory') { return after(interruptibleMask<i32, String, never>((_: RestoreInterruptibility): P => { trace.push('factory'); return mark; })); }
+    return uninterruptible<i32, String, never>(after(mark));
   });
-  let cleanup = matchCauseEffect<i32, null, String, String, null>(interruptible<i32, String, null>(mark), {
-    onSuccess: (_: i32) => succeed<null, String, null>(null),
-    onFailure: (_: Cause<String>) => sync<null, String, null>((): null => { trace.push('recovered'); return null; }),
+  let cleanup = matchCauseEffect<i32, null, String, String, never>(interruptible<i32, String, never>(mark), {
+    onSuccess: (_: i32) => succeed<null, String, never>(null),
+    onFailure: (_: Cause<String>) => sync<null, String, never>((): null => { trace.push('recovered'); return null; }),
   });
-  let recovered = onExit<i32, String, null>(succeed<i32, String, null>(7), (_: Exit<i32, String>) =>
-    flatMap<null, null, String, null>(wait, (_: null) => cleanup));
-  let running = runFutureExit(if (mode == 'release-recovery') recovered else p, null, 256, stop.signal);
+  let recovered = onExit<i32, String, never>(succeed<i32, String, never>(7), (_: Exit<i32, String>) =>
+    flatMap<null, null, String, never>(wait, (_: null) => cleanup));
+  let running = runFutureExit(if (mode == 'release-recovery') recovered else p, empty(), 256, stop.signal);
   trace.push('stop'); stop.stop(); gate.complete();
   let x = await running;
   let stopped = x is Failure<String> && x.cause.length == 1 && x.cause.reason(0) is Interrupt;

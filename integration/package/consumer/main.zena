@@ -1,3 +1,4 @@
+import {empty} from 'rektide:effna/context';
 import {Completer} from 'zena:async';
 import {Result} from 'zena:core';
 import {JsonArray, JsonObject, stringify} from 'zena:json';
@@ -7,27 +8,27 @@ import {Fail, Interrupt} from 'rektide:effna/cause';
 import {Fiber} from 'rektide:effna/fiber';
 import {checkBase, checkMatch} from './base-probe.zena';
 
-type Send = Effect<String, String, null>;
+type Send = Effect<String, String, never>;
 
 async function sendNotice(mode: String): Future<void> {
   let trace = new JsonArray(); let native = new JsonArray();
   let parked = new Completer<void>(); let wait = new Completer<void>();
   let closing = new Completer<void>(); let release = new Completer<void>();
-  let send = acquireUseRelease<String, String, String, null>(
-    sync<String, String, null>((): String => { trace.push('open:mailer'); return 'mailer'; }),
+  let send = acquireUseRelease<String, String, String, never>(
+    sync<String, String, never>((): String => { trace.push('open:mailer'); return 'mailer'; }),
     (mailer: String): Send => {
       trace.push(`send:${mailer}:ada`);
-      if (mode == 'refusal') { return fail<String, String, null>('mailbox-full'); }
-      if (mode == 'interruption') { return fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+      if (mode == 'refusal') { return fail<String, String, never>('mailbox-full'); }
+      if (mode == 'interruption') { return fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
         trace.push('parked'); parked.complete(); await wait.future; return (true, 'unexpected resume');
       }); }
-      return succeed<String, String, null>('receipt:7');
-    }, (mailer: String, _: Exit<String, String>) => fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+      return succeed<String, String, never>('receipt:7');
+    }, (mailer: String, _: Exit<String, String>) => fromFutureResult<null, String, never>(async (): Future<Result<null, String>> => {
       trace.push(`close:${mailer}`); closing.complete(); await release.future; trace.push(`closed:${mailer}`); return (true, null);
     }));
   let stop = new StopController();
   var handle: Fiber<String, String>? = null;
-  let running = runFutureExit(send, null, 256, stop.signal, (f: Fiber<String, String>): void => { handle = f; });
+  let running = runFutureExit(send, empty(), 256, stop.signal, (f: Fiber<String, String>): void => { handle = f; });
   let worker = handle; if (worker == null) { throw new Error('expected suspended check'); }
   let observed = worker.awaitExit();
   if (mode == 'interruption') { await parked.future; trace.push('interrupt:request'); stop.stop(); }

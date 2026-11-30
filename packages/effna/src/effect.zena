@@ -1,4 +1,4 @@
-export {Effect, succeed, fail, failCause, die, sync, suspend, map, flatMap, flatMapWiden,
+export {Effect, service, serviceAs, provideService, provideServiceRemaining, provideContext, widenServices, succeed, fail, failCause, die, sync, suspend, map, flatMap, flatMapWiden,
   matchEffect, matchCauseEffect, catchIf, mapError, exit, fromExit, onExit, interruptible, uninterruptible,
   interruptibleMask, uninterruptibleMask, RestoreInterruptibility, acquireUseRelease,
   runSyncAttempt, SyncAttempt, SyncExit, AsyncHandoff} from './internal/kernel.zena';

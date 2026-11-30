@@ -1,0 +1,79 @@
+import {Completer} from 'zena:async';
+import {equal} from 'zena:assert';
+import {Result} from 'zena:core';
+import {suite, test} from 'zena:test';
+import {Die, Interrupt} from 'rektide:effna/cause';
+import {Service, Reference, add, empty, make} from 'rektide:effna/context';
+import {Effect, StopController, service, serviceAs, widenServices, provideContext, provideService, provideServiceRemaining, flatMap, map,
+  fromFutureResult, onExit, runFutureExit} from 'rektide:effna/effect';
+import {Exit, Failure, Success} from 'rektide:effna/exit';
+
+final class Reader {}
+final class Count {}
+type Both = Reader | Count;
+let reader = new Service<Reader, String>('Reader');
+let count = new Service<Count, i32>('Count');
+
+export let tests = suite('fiber context', () => {
+  test('successful nested provisions restore in stack order', async (): Future<void> => {
+    let read = service(reader);
+    let inner = provideService(read, reader, 'inner');
+    let pair = flatMap<String, String, never, Reader>(widenServices<String, never, Reader, never>(inner),
+      (first: String) => map<String, String, never, Reader>(read, (s: String): String => `${first}:${s}`));
+    let outer = provideService(pair, reader, 'outer');
+    let all = flatMap<String, String, never, Reader>(widenServices<String, never, Reader, never>(outer),
+      (first: String) => map<String, String, never, Reader>(read, (s: String): String => `${first}:${s}`));
+    let base = add<Reader, Count, i32>(make(reader, 'root'), count, 10);
+    let result = await runFutureExit(all, base);
+    equal(result is Success<String> && result.value == 'inner:outer:root', true);
+  });
+
+  test('providing one service leaves the other requirement live', async (): Future<void> => {
+    let left = widenServices<String, never, Both, Reader>(service<Reader, String>(reader));
+    let right = widenServices<i32, never, Both, Count>(service<Count, i32>(count));
+    let program = flatMap<String, String, never, Both>(left, (s: String) => map<i32, String, never, Both>(right, (n: i32): String => `${s}:${n}`));
+    let one: Effect<String, never, Count> = provideServiceRemaining<String, never, Reader, String, Count, Both>(program, reader, 'disk');
+    let closed: Effect<String, never, never> = provideContext(one, make(count, 42));
+    let result = await runFutureExit(closed, empty());
+    equal(result is Success<String> && result.value == 'disk:42', true);
+  });
+
+  test('lookup faults are defects, including a throwing default; failed initialization retries', async (): Future<void> => {
+    // Same nominal marker with inconsistent ids: a typed witness cannot
+    // establish string equality at runtime. Missing service is not a Fail.
+    let missing = await runFutureExit(service<Reader, String>(reader), make(new Service<Reader, String>('elsewhere'), 'value'));
+    if (!(missing is Failure<never>)) { throw new Error('expected missing service'); }
+    let reason = missing.cause.reason(0);
+    if (!(reason is Die)) { throw new Error('missing service should die'); }
+    if (let (true, e) = reason.defect.read<Error>()) { equal(e.message, 'Service not found: Reader'); }
+    else { throw new Error('lost missing service error'); }
+
+    var calls = 0;
+    let ref = new Reference<i32>('fallback', (): i32 => { calls += 1; if (calls == 1) { throw new Error('cold'); } return 42; });
+    let read: Effect<i32, never, never> = service<never, i32>(ref);
+    equal(calls, 0);
+    let failed = await runFutureExit(read, empty());
+    equal(failed is Failure<never> && failed.cause.reason(0) is Die, true);
+    let ok = await runFutureExit(read, empty());
+    equal(ok is Success<i32> && ok.value == 42, true);
+    equal(calls, 2);
+  });
+
+  test('interrupt unwinds provision between the inner and outer releases', async (): Future<void> => {
+    let stop = new StopController();
+    let entered = new Completer<void>();
+    let neverReady = new Completer<void>();
+    var trace = '';
+    let wait = fromFutureResult<String, String, Reader>(async (): Future<Result<String, String>> => {
+      entered.complete(); await neverReady.future; return (true, 'unexpected');
+    });
+    let release = (_: Exit<String, String>): Effect<null, String, Reader> => map<String, null, String, Reader>(
+      serviceAs<Reader, String, String>(reader), (s: String): null => { trace += ` ${s}`; return null; });
+    let inner = widenServices<String, String, Reader, never>(provideService(onExit(wait, release), reader, 'memory'));
+    let running = runFutureExit(onExit(inner, release), make(reader, 'disk'), 256, stop.signal);
+    await entered.future; stop.stop();
+    let result = await running;
+    equal(result is Failure<String> && result.cause.reason(0) is Interrupt, true);
+    equal(trace, ' memory disk');
+  });
+});

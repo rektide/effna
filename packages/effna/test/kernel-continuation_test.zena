@@ -1,3 +1,4 @@
+import {empty} from 'rektide:effna/context';
 import {scheduleMicrotask} from 'zena:async';
 import {suite, test} from 'zena:test';
 import {Effect, Fiber, SyncExit, catchIf, exit, fail, failCause, flatMap, flatMapWiden, fork,
@@ -10,8 +11,8 @@ function check(ok: boolean, message: String): void {
   if (!ok) { console.log('FAIL ' + message); throw new Error(message); }
 }
 
-async function runInline<A, E>(p: Effect<A, E, null>): Future<Exit<A, E>> {
-  let attempt = runSyncAttempt(p, null);
+async function runInline<A, E>(p: Effect<A, E, never>): Future<Exit<A, E>> {
+  let attempt = runSyncAttempt(p, empty());
   if (attempt is SyncExit<A, E>) { return attempt.exit; }
   attempt.fiber.interrupt();
   await attempt.fiber.awaitExit();
@@ -29,16 +30,16 @@ function fixture<E>(a: Reason<E>, b: Reason<E>, c: Reason<E>): Cause<E> {
 async function typedRecovery(): Future<void> {
   let interruption = new Interrupt.identified(8);
   let cause = fixture<String>(interruption, failReason<String>('first'), failReason<String>('second'));
-  let source = failCause<i32, String, null>(cause);
+  let source = failCause<i32, String, never>(cause);
   var predicates = 0;
   var recoveries = 0;
   let rejected = catchIf(source, (e: String): boolean => {
     check(e == 'first', 'predicate did not see the first typed failure');
     predicates += 1;
     return false;
-  }, (_: String): Effect<i32, String, null> => {
+  }, (_: String): Effect<i32, String, never> => {
     recoveries += 1;
-    return succeed<i32, String, null>(0);
+    return succeed<i32, String, never>(0);
   });
   let result = await runInline(rejected);
   if (!(result is Failure<String>) || result.cause.length != 3) { throw new Error('predicate miss lost reasons'); }
@@ -47,23 +48,23 @@ async function typedRecovery(): Future<void> {
   check(result.cause.reason(0) === interruption && first is Fail<String> && first.error == 'first' &&
     second is Fail<String> && second.error == 'second' && predicates == 1 && recoveries == 0, 'predicate miss altered cause');
 
-  let selected = catchIf(source, (e: String): boolean => e == 'first', (e: String): Effect<i32, String, null> => {
+  let selected = catchIf(source, (e: String): boolean => e == 'first', (e: String): Effect<i32, String, never> => {
     recoveries += 1;
-    return succeed<i32, String, null>(if (e == 'first') 42 else 0);
+    return succeed<i32, String, never>(if (e == 'first') 42 else 0);
   });
   let caught = await runInline(selected);
   check(caught is Success<i32> && caught.value == 42 && recoveries == 1, 'recorded interrupt blocked typed recovery');
   let handlers = {
-    onSuccess: (_: i32): Effect<String, never, null> => succeed<String, never, null>('success branch'),
-    onFailure: (e: String): Effect<String, never, null> => succeed<String, never, null>(e),
+    onSuccess: (_: i32): Effect<String, never, never> => succeed<String, never, never>('success branch'),
+    onFailure: (e: String): Effect<String, never, never> => succeed<String, never, never>(e),
   };
-  let matched = await runInline(matchEffect<i32, String, String, never, null>(source, handlers));
+  let matched = await runInline(matchEffect<i32, String, String, never, never>(source, handlers));
   check(matched is Success<String> && matched.value == 'first', 'typed matcher missed first failure');
-  let recordedOnly = failCause<i32, String, null>(causeOf<String>(interruption));
-  let bypass = await runInline(matchEffect<i32, String, String, never, null>(recordedOnly, handlers));
+  let recordedOnly = failCause<i32, String, never>(causeOf<String>(interruption));
+  let bypass = await runInline(matchEffect<i32, String, String, never, never>(recordedOnly, handlers));
   check(bypass is Failure<never> && bypass.cause.length == 1 && bypass.cause.reason(0) === interruption,
     'recorded interruption without a Fail did not bypass both handlers');
-  let passed = await runInline(matchEffect<i32, String, String, never, null>(succeed<i32, String, null>(0), handlers));
+  let passed = await runInline(matchEffect<i32, String, String, never, never>(succeed<i32, String, never>(0), handlers));
   check(passed is Success<String> && passed.value == 'success branch', 'typed matcher missed success');
 }
 
@@ -71,16 +72,16 @@ async function mixedCause(): Future<void> {
   let broken = new Error('original');
   let die = dieReason<Error>(broken);
   let interrupt = new Interrupt();
-  let source = failCause<i32, String, null>(fixture<String>(failReason<String>('typed'), die, interrupt));
+  let source = failCause<i32, String, never>(fixture<String>(failReason<String>('typed'), die, interrupt));
   var checked = 0;
-  let original = matchCauseEffect<i32, i32, String, i32, null>(source, {
-    onSuccess: (n: i32): Effect<i32, i32, null> => succeed<i32, i32, null>(n),
-    onFailure: (cause: Cause<String>): Effect<i32, i32, null> => {
+  let original = matchCauseEffect<i32, i32, String, i32, never>(source, {
+    onSuccess: (n: i32): Effect<i32, i32, never> => succeed<i32, i32, never>(n),
+    onFailure: (cause: Cause<String>): Effect<i32, i32, never> => {
       let error = cause.reason(0);
       check(cause.length == 3 && error is Fail<String> && error.error == 'typed' && cause.reason(1) === die &&
         cause.reason(2) === interrupt, 'raw cause handler did not receive original tags');
       checked += 1;
-      return fail<i32, i32, null>(31);
+      return fail<i32, i32, never>(31);
     },
   });
   let handled = await runInline(original);
@@ -91,24 +92,24 @@ async function mixedCause(): Future<void> {
   let typed = catchIf(source, (_: String): boolean => {
     checked += 1;
     return true;
-  }, (_: String): Effect<i32, String, null> => succeed<i32, String, null>(0));
+  }, (_: String): Effect<i32, String, never> => succeed<i32, String, never>(0));
   let elected = await runInline(typed);
   if (!(elected is Failure<String>)) { throw new Error('defect was recovered'); }
   let promoted = elected.cause.reason(0);
   check(elected.cause.length == 3 && promoted is Die && promoted.defect.same(payload<String>('typed')) &&
     elected.cause.reason(1) === die && elected.cause.reason(2) === interrupt && checked == 1, 'typed recovery elected incorrectly');
 
-  let matched = await runInline(matchEffect<i32, i32, String, never, null>(source, {
-    onSuccess: (n: i32): Effect<i32, never, null> => succeed<i32, never, null>(n),
-    onFailure: (_: String): Effect<i32, never, null> => { checked += 1; return succeed<i32, never, null>(0); },
+  let matched = await runInline(matchEffect<i32, i32, String, never, never>(source, {
+    onSuccess: (n: i32): Effect<i32, never, never> => succeed<i32, never, never>(n),
+    onFailure: (_: String): Effect<i32, never, never> => { checked += 1; return succeed<i32, never, never>(0); },
   }));
   if (!(matched is Failure<never>) || matched.cause.length != 3) { throw new Error('matcher did not retain the elected mixed cause'); }
   let bypassed = matched.cause.reason(0);
   check(bypassed is Die && bypassed.defect.same(payload<String>('typed')) && matched.cause.reason(1) === die &&
     matched.cause.reason(2) === interrupt && checked == 1, 'matcher allowed typed recovery on a defect or misdecoded E');
 
-  let another = failCause<i32, String, null>(fixture<String>(failReason<String>('one'), die, failReason<String>('two')));
-  let mapped = await runInline(mapError<i32, String, i32, null>(another, (e: String): i32 => if (e == 'one') 1 else 2));
+  let another = failCause<i32, String, never>(fixture<String>(failReason<String>('one'), die, failReason<String>('two')));
+  let mapped = await runInline(mapError<i32, String, i32, never>(another, (e: String): i32 => if (e == 'one') 1 else 2));
   if (!(mapped is Failure<i32>) || mapped.cause.length != 3) { throw new Error('mapError lost reasons'); }
   let one = mapped.cause.reason(0);
   let two = mapped.cause.reason(2);
@@ -116,11 +117,11 @@ async function mixedCause(): Future<void> {
     mapped.cause.reason(1) === die, 'mapError did not repack every Fail or ran defect election');
 }
 
-async function expectThrown<E>(p: Effect<i32, E, null>, broken: Error): Future<void> {
+async function expectThrown<E>(p: Effect<i32, E, never>, broken: Error): Future<void> {
   var released = 0;
-  let guarded = onExit(p, (_: Exit<i32, E>): Effect<null, E, null> => {
+  let guarded = onExit(p, (_: Exit<i32, E>): Effect<null, E, never> => {
     released += 1;
-    return succeed<null, E, null>(null);
+    return succeed<null, E, never>(null);
   });
   let result = await runInline(guarded);
   if (!(result is Failure<E>) || result.cause.length != 1) { throw new Error('throw did not become a single defect'); }
@@ -130,19 +131,19 @@ async function expectThrown<E>(p: Effect<i32, E, null>, broken: Error): Future<v
 
 async function callbackThrows(): Future<void> {
   let broken = new Error('callback');
-  let bad = fail<i32, String, null>('bad');
+  let bad = fail<i32, String, never>('bad');
   await expectThrown(catchIf(bad, (_: String): boolean => { throw broken; },
-    (_: String): Effect<i32, String, null> => succeed<i32, String, null>(0)), broken);
-  await expectThrown(matchCauseEffect<i32, i32, String, i32, null>(bad, {
-    onSuccess: (n: i32): Effect<i32, i32, null> => succeed<i32, i32, null>(n),
-    onFailure: (_: Cause<String>): Effect<i32, i32, null> => { throw broken; },
+    (_: String): Effect<i32, String, never> => succeed<i32, String, never>(0)), broken);
+  await expectThrown(matchCauseEffect<i32, i32, String, i32, never>(bad, {
+    onSuccess: (n: i32): Effect<i32, i32, never> => succeed<i32, i32, never>(n),
+    onFailure: (_: Cause<String>): Effect<i32, i32, never> => { throw broken; },
   }), broken);
-  await expectThrown(matchEffect<i32, i32, String, never, null>(bad, {
-    onSuccess: (n: i32): Effect<i32, never, null> => succeed<i32, never, null>(n),
-    onFailure: (_: String): Effect<i32, never, null> => { throw broken; },
+  await expectThrown(matchEffect<i32, i32, String, never, never>(bad, {
+    onSuccess: (n: i32): Effect<i32, never, never> => succeed<i32, never, never>(n),
+    onFailure: (_: String): Effect<i32, never, never> => { throw broken; },
   }), broken);
-  await expectThrown(map<i32, i32, String, null>(succeed<i32, String, null>(1), (_: i32): i32 => { throw broken; }), broken);
-  await expectThrown(mapError<i32, String, never, null>(bad, (_: String): never => { throw broken; }), broken);
+  await expectThrown(map<i32, i32, String, never>(succeed<i32, String, never>(1), (_: i32): i32 => { throw broken; }), broken);
+  await expectThrown(mapError<i32, String, never, never>(bad, (_: String): never => { throw broken; }), broken);
 }
 
 final class Missing { key: String; new(this.key); }
@@ -150,20 +151,20 @@ final class ScalarError { code: i32; new(this.code); }
 
 async function widening(): Future<void> {
   let notFound = new Missing('needle');
-  let bad = fail<i32, Missing, null>(notFound);
-  let good = succeed<i32, Missing, null>(7);
+  let bad = fail<i32, Missing, never>(notFound);
+  let good = succeed<i32, Missing, never>(7);
   var nextCalls = 0;
-  let next = (n: i32): Effect<String, i32, null> => {
+  let next = (n: i32): Effect<String, i32, never> => {
     nextCalls += 1;
-    return fail<String, i32, null>(n * 2);
+    return fail<String, i32, never>(n * 2);
   };
   let left = (e: Missing): Missing | ScalarError => e;
   let right = (n: i32): Missing | ScalarError => new ScalarError(n);
-  let early = await runInline(flatMapWiden<i32, String, Missing, i32, Missing | ScalarError, null>(bad, next, left, right));
+  let early = await runInline(flatMapWiden<i32, String, Missing, i32, Missing | ScalarError, never>(bad, next, left, right));
   if (!(early is Failure<Missing | ScalarError>)) { throw new Error('source should fail'); }
   let first = early.cause.reason(0);
   check(first is Fail<Missing | ScalarError> && first.error === notFound && nextCalls == 0, 'source branch was not injected');
-  let late = await runInline(flatMapWiden<i32, String, Missing, i32, Missing | ScalarError, null>(good, next, left, right));
+  let late = await runInline(flatMapWiden<i32, String, Missing, i32, Missing | ScalarError, never>(good, next, left, right));
   if (!(late is Failure<Missing | ScalarError>)) { throw new Error('continuation should fail'); }
   let item = late.cause.reason(0);
   if (!(item is Fail<Missing | ScalarError>)) { throw new Error('continuation error was not typed'); }
@@ -176,13 +177,13 @@ async function captureReplay(): Future<void> {
   let broken = new Error('close');
   var acquisitions = 0;
   var releases = 0;
-  let open = sync<i32, Missing, null>((): i32 => { acquisitions += 1; return 42; });
-  let body = flatMap<i32, String, Missing, null>(open, (_: i32): Effect<String, Missing, null> => fail<String, Missing, null>(domain));
-  let guarded = onExit(body, (_: Exit<String, Missing>): Effect<null, Missing, null> => { releases += 1; throw broken; });
-  let captured: Exit<Exit<String, Missing>, never> = await runFutureExit(exit(guarded), null);
+  let open = sync<i32, Missing, never>((): i32 => { acquisitions += 1; return 42; });
+  let body = flatMap<i32, String, Missing, never>(open, (_: i32): Effect<String, Missing, never> => fail<String, Missing, never>(domain));
+  let guarded = onExit(body, (_: Exit<String, Missing>): Effect<null, Missing, never> => { releases += 1; throw broken; });
+  let captured: Exit<Exit<String, Missing>, never> = await runFutureExit(exit(guarded), empty());
   if (!(captured is Success<Exit<String, Missing>>)) { throw new Error('program failed instead of returning Exit'); }
   let stored = captured.value;
-  let replayed = await runFutureExit(fromExit<String, Missing, null>(stored), null);
+  let replayed = await runFutureExit(fromExit<String, Missing, never>(stored), empty());
   if (!(stored is Failure<Missing>) || !(replayed is Failure<Missing>)) { throw new Error('capture or replay lost failure'); }
   let first = stored.cause.reason(0);
   let second = stored.cause.reason(1);
@@ -192,7 +193,7 @@ async function captureReplay(): Future<void> {
 
   let success = await runInline(exit(open));
   if (!(success is Success<Exit<i32, Missing>>)) { throw new Error('missing captured success'); }
-  let replayedSuccess = await runInline(fromExit<i32, Missing, null>(success.value));
+  let replayedSuccess = await runInline(fromExit<i32, Missing, never>(success.value));
   check(replayedSuccess is Success<i32> && replayedSuccess.value == 42 && acquisitions == 2, 'success replay changed value or reran');
 }
 
@@ -203,37 +204,37 @@ async function externalInterrupt(typed: boolean): Future<void> {
   var handlers = 0;
   var cleanups = 0;
   var maskedHandlers = 0;
-  let source = suspend<i32, String, null>((): Effect<i32, String, null> => {
+  let source = suspend<i32, String, never>((): Effect<i32, String, never> => {
     // Budget one queues an interrupt *after* the source sets its pending
     // failure but *before* the driver reaches the installed cause frame.
     scheduleMicrotask(() => {
       let fiber = owner;
       if (fiber != null) { fiber.interrupt(); }
     });
-    return failCause<i32, String, null>(fixture<String>(failReason<String>('abandoned'), die, new Interrupt.identified(17)));
+    return failCause<i32, String, never>(fixture<String>(failReason<String>('abandoned'), die, new Interrupt.identified(17)));
   });
-  let success = (n: i32): Effect<i32, i32, null> => { handlers += 1; return succeed<i32, i32, null>(n); };
-  let changed = if (typed) matchEffect<i32, i32, String, i32, null>(source, {
+  let success = (n: i32): Effect<i32, i32, never> => { handlers += 1; return succeed<i32, i32, never>(n); };
+  let changed = if (typed) matchEffect<i32, i32, String, i32, never>(source, {
     onSuccess: success,
-    onFailure: (_: String): Effect<i32, i32, null> => { handlers += 1; return fail<i32, i32, null>(9); },
-  }) else matchCauseEffect<i32, i32, String, i32, null>(source, {
+    onFailure: (_: String): Effect<i32, i32, never> => { handlers += 1; return fail<i32, i32, never>(9); },
+  }) else matchCauseEffect<i32, i32, String, i32, never>(source, {
     onSuccess: success,
-    onFailure: (_: Cause<String>): Effect<i32, i32, null> => { handlers += 1; return fail<i32, i32, null>(9); },
+    onFailure: (_: Cause<String>): Effect<i32, i32, never> => { handlers += 1; return fail<i32, i32, never>(9); },
   });
-  let guarded = onExit(exit(changed), (closing: Exit<Exit<i32, i32>, never>): Effect<null, never, null> => {
+  let guarded = onExit(exit(changed), (closing: Exit<Exit<i32, i32>, never>): Effect<null, never, never> => {
     cleanups += 1;
     check(interrupted(closing, die), 'cleanup did not receive the external interrupt and original defect');
-    return matchCauseEffect<null, null, i32, never, null>(fail<null, i32, null>(17), {
-      onSuccess: (_: null): Effect<null, never, null> => succeed<null, never, null>(null),
-      onFailure: (cause: Cause<i32>): Effect<null, never, null> => {
+    return matchCauseEffect<null, null, i32, never, never>(fail<null, i32, never>(17), {
+      onSuccess: (_: null): Effect<null, never, never> => succeed<null, never, never>(null),
+      onFailure: (cause: Cause<i32>): Effect<null, never, never> => {
         let item = cause.reason(0);
         check(item is Fail<i32> && item.error == 17, 'masked handler lost its error');
         maskedHandlers += 1;
-        return succeed<null, never, null>(null);
+        return succeed<null, never, never>(null);
       },
     });
   });
-  let fiber = fork(guarded, null, 1);
+  let fiber = fork(guarded, empty(), 1);
   owner = fiber;
   let result = await fiber.awaitExit();
   check(interrupted(result, die) && handlers == 0 && cleanups == 1 && maskedHandlers == 1,

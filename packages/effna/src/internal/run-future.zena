@@ -2,6 +2,7 @@ import {checkCancellation, currentScope} from 'zena:async';
 import {Effect, Fiber, finishStart, fork} from './kernel.zena';
 import {Exit} from './outcome.zena';
 import {StopSignal} from './stop.zena';
+import {Context} from './context.zena';
 
 /** What the host runner does if its onFiberStart callback throws. */
 export enum HookErrorPolicy { Propagate, InterruptAndDrain }
@@ -17,11 +18,11 @@ export function setDefaultHookErrorPolicy(policy: HookErrorPolicy): HookErrorPol
 
 /** Own one run. Kernel exits are values; cancellation of the owner interrupts
  * the fiber and remains native after that same fiber has drained. */
-export function runFutureExit<A, E, R>(p: Effect<A, E, R>, env: R, budget: i32 = 256,
+export function runFutureExit<A, E, I, R extends I = I>(p: Effect<A, E, R>, context: Context<I>, budget: i32 = 256,
     signal: StopSignal? = null, onFiberStart: ((fiber: Fiber<A, E>) => void)? = null,
     hookErrorPolicy: HookErrorPolicy = defaultHookErrorPolicy): Future<Exit<A, E>> {
   if (currentScope().isCancelled) { return rejectedStart<A, E>(null); }
-  let fiber = try { fork<A, E, R>(p, env, budget) }
+  let fiber = try { fork<A, E, I, R>(p, context, budget) }
     catch (error) { return rejectedStart<A, E>(error); };
   try { fiber.[finishStart](signal, onFiberStart); }
   catch (error) {

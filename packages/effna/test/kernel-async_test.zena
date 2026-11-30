@@ -1,3 +1,4 @@
+import {empty} from '../src/context.zena';
 import {Completer, TaskGroup, currentScope, scheduleMicrotask} from 'zena:async';
 import {Result} from 'zena:core';
 import {suite, test} from 'zena:test';
@@ -5,7 +6,7 @@ import {AsyncHandoff, Effect, Fiber, NativeDone, die, succeed, sync,
   suspend, flatMap, onExit, fromCallback, fromNative, fork, runSyncAttempt} from '../src/internal/kernel.zena';
 import {Exit, Success, Failure, Interrupt, Die, payload} from '../src/internal/outcome.zena';
 
-type P<A> = Effect<A, String, null>;
+type P<A> = Effect<A, String, never>;
 type X<A> = Exit<A, String>;
 type Resume = (answer: Result<String, String>) => boolean;
 
@@ -59,7 +60,7 @@ async function interruptWhileParked(throwsAtConstruction: boolean): Future<void>
   let entered = new Completer<void>();
   let leaving = new Completer<void>();
   let drainBody = new Completer<void>();
-  let never = new Completer<void>();
+  let parkedForever = new Completer<void>();
   let closing = new Completer<void>();
   let release = new Completer<void>();
   let observerStopped = new Completer<void>();
@@ -69,10 +70,10 @@ async function interruptWhileParked(throwsAtConstruction: boolean): Future<void>
   var releases = 0;
   var skipped = 0;
 
-  let parked = fromNative<String, String, null>(async (_: null, resume: Resume): Future<void> => {
+  let parked = fromNative<String, String, never>(async (resume: Resume): Future<void> => {
     late.resume = resume;
     entered.complete();
-    try { await never.future; } finally {
+    try { await parkedForever.future; } finally {
       for (var once = true; once; once = false) shielded {
         leaving.complete();
         await drainBody.future;
@@ -80,9 +81,9 @@ async function interruptWhileParked(throwsAtConstruction: boolean): Future<void>
       }
     }
   });
-  let body = flatMap<String, String, String, null>(parked, (value: String): P<String> => {
+  let body = flatMap<String, String, String, never>(parked, (value: String): P<String> => {
     skipped += 1;
-    return succeed<String, String, null>(value);
+    return succeed<String, String, never>(value);
   });
   let inner = onExit(body, (exit: X<String>): P<null> => {
     check(isInterrupt(exit), 'inner did not see just the body interrupt');
@@ -91,21 +92,21 @@ async function interruptWhileParked(throwsAtConstruction: boolean): Future<void>
       trace.push('release:throw');
       throw broken;
     }
-    let gate = fromNative<null, String, null>(async (_: null, resume: (answer: Result<null, String>) => boolean): Future<void> => {
+    let gate = fromNative<null, String, never>(async (resume: (answer: Result<null, String>) => boolean): Future<void> => {
       closing.complete();
       await release.future;
       check(!currentScope().isCancelled, 'release was cancelled while masked');
       check(resume((true, null)), 'release could not resume');
       trace.push('release:defect');
     });
-    return flatMap<null, null, String, null>(gate, (_: null): P<null> => die<null, String, null>(broken));
+    return flatMap<null, null, String, never>(gate, (_: null): P<null> => die<null, String, never>(broken));
   });
-  let outer = onExit(inner, (exit: X<String>): P<null> => sync<null, String, null>((): null => {
+  let outer = onExit(inner, (exit: X<String>): P<null> => sync<null, String, never>((): null => {
     check(isInterruptDie(exit, broken), 'outer lost ordered Interrupt,Die(close)');
     trace.push('outer:Interrupt,Die(close)');
     return null;
   }));
-  let fiber = fork(outer, null, 16);
+  let fiber = fork(outer, empty(), 16);
   let observer = observe(fiber, broken, trace);
   let cancellable = new TaskGroup();
   cancellable.spawn(() => cancelledObserver(fiber, observerStopped));
@@ -143,14 +144,14 @@ async function maskedBeforeFirstInterrupt(): Future<void> {
   let closing = new Completer<void>();
   let release = new Completer<void>();
   let done = new Completer<void>();
-  let p = onExit(succeed<String, String, null>('body'), (_: X<String>): P<null> =>
-    fromNative<null, String, null>(async (_: null, resume: (answer: Result<null, String>) => boolean): Future<void> => {
+  let p = onExit(succeed<String, String, never>('body'), (_: X<String>): P<null> =>
+    fromNative<null, String, never>(async (resume: (answer: Result<null, String>) => boolean): Future<void> => {
       closing.complete();
       await release.future;
       check(resume((true, null)), 'masked leaf rejected its only resume');
       done.complete();
     }));
-  let attempt = runSyncAttempt(p, null, 16);
+  let attempt = runSyncAttempt(p, empty(), 16);
   if (!(attempt is AsyncHandoff<String, String>)) { throw new Error('masked release did not hand off'); }
   let fiber = attempt.fiber;
   check(closing.future.isCompleted, 'masked release did not register before handoff');
@@ -165,13 +166,13 @@ async function maskedBeforeFirstInterrupt(): Future<void> {
 async function nativeReuse(): Future<void> {
   let gate = new Completer<void>();
   var starts = 0;
-  let p = fromNative<String, String, null>(async (_: null, resume: Resume): Future<void> => {
+  let p = fromNative<String, String, never>(async (resume: Resume): Future<void> => {
     starts += 1;
     if (starts == 1) { await gate.future; }
     check(resume((true, 'ok')) && !resume((false, 'duplicate')), 'resume was not one-shot');
   });
-  let a = fork(p, null, 16);
-  let b = fork(p, null, 16);
+  let a = fork(p, empty(), 16);
+  let b = fork(p, empty(), 16);
   let bExit = await b.awaitExit();
   check(starts == 2 && !a.isDone && bExit is Success<String> && bExit.value == 'ok', 'inline resume or per-run ticket');
   gate.complete();
@@ -181,7 +182,7 @@ async function nativeReuse(): Future<void> {
 }
 
 async function settlementChannels(): Future<void> {
-  let missing = runSyncAttempt(fromCallback<String, String, null>((_: null, _resume: Resume) => new NativeDone()), null);
+  let missing = runSyncAttempt(fromCallback<String, String, never>((_resume: Resume) => new NativeDone()), empty());
   if (missing is AsyncHandoff<String, String>) {
     await missing.fiber.awaitExit();
     throw new Error('inline completion took a queue turn');
@@ -191,13 +192,13 @@ async function settlementChannels(): Future<void> {
     'successful registration without an offer must be a defect');
 
   let broken = new Error('native failed after offer');
-  let p = fromNative<String, String, null>((_: null, resume: Resume): Future<void> => {
+  let p = fromNative<String, String, never>((resume: Resume): Future<void> => {
     check(resume((true, 'offered')), 'expected the first offer to win');
     let failed = new Completer<void>();
     failed.fail(broken);
     return failed.future;
   });
-  let attempt = runSyncAttempt(p, null);
+  let attempt = runSyncAttempt(p, empty());
   if (!(attempt is AsyncHandoff<String, String>)) { throw new Error('opaque future bypassed observation'); }
   let exit = await attempt.fiber.awaitExit();
   if (!(exit is Failure<String>)) { throw new Error('published the offer instead of the future defect'); }
@@ -208,10 +209,10 @@ async function settlementChannels(): Future<void> {
 async function budgetPeer(): Future<void> {
   var steps = 0;
   var seen = -1;
-  let leaf = suspend<i32, String, null>((): P<i32> => { steps += 1; return succeed<i32, String, null>(1); });
-  var p = succeed<i32, String, null>(0);
-  for (var i = 0; i < 1024; i += 1) { p = flatMap<i32, i32, String, null>(p, (_: i32): P<i32> => leaf); }
-  let fiber = fork(p, null, 8);
+  let leaf = suspend<i32, String, never>((): P<i32> => { steps += 1; return succeed<i32, String, never>(1); });
+  var p = succeed<i32, String, never>(0);
+  for (var i = 0; i < 1024; i += 1) { p = flatMap<i32, i32, String, never>(p, (_: i32): P<i32> => leaf); }
+  let fiber = fork(p, empty(), 8);
   scheduleMicrotask(() => { seen = steps; });
   let exit = await fiber.awaitExit();
   check(seen >= 0 && seen < 1024 && steps == 1024 && exit is Success<i32> && exit.value == 1, 'driver starved its peer');

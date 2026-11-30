@@ -2,11 +2,14 @@ import {Result} from 'zena:core';
 import {checkCancellation} from 'zena:async';
 import {isValidUtf8} from 'zena:encoding';
 import {Exit} from 'rektide:effna/exit';
-import {Effect, acquireUseRelease, fromFutureResult, mapError} from 'rektide:effna/effect';
+import {Effect, acquireUseRelease, flatMap, fromFutureResult, mapError, serviceAs} from 'rektide:effna/effect';
+import {Service} from 'rektide:effna/context';
 import {ChunkSize, Input, InputProblem, ReadInput, closeInput, openInput, readInput} from './input.zena';
 import {RecordProblem, validateLine} from './validate.zena';
 
 export type Problem = InputProblem | RecordProblem;
+export final class FilePath { value: String; new(this.value); }
+export let filePath = new Service<FilePath, FilePath>('ndjson-file-path');
 
 export function formatProblem(path: String, problem: Problem): String {
   if (problem is RecordProblem) { return `${path}:${problem.line}: ${problem.detail}`; }
@@ -74,14 +77,16 @@ function checkInput(input: Input, read: ReadInput): Future<Result<i32, Problem>>
 
 export function checkOneFile(
     release: (input: Input, path: String) => Future<void> = closeInput,
-    read: ReadInput = readInput): Effect<i32, Problem, String> {
-  let acquire = mapError<Input, InputProblem, Problem, String>(
-    fromFutureResult<Input, InputProblem, String>(openInput), (problem: InputProblem): Problem => problem);
-  return acquireUseRelease<Input, i32, Problem, String>(acquire,
-    (input: Input) => fromFutureResult<i32, Problem, String>((_: String) => checkInput(input, read)),
-    (input: Input, _used: Exit<i32, Problem>) => fromFutureResult<null, Problem, String>(
-      async (path: String): Future<Result<null, Problem>> => {
-        await release(input, path);
+    read: ReadInput = readInput): Effect<i32, Problem, FilePath> {
+  let acquire = mapError<Input, InputProblem, Problem, FilePath>(
+    flatMap<FilePath, Input, InputProblem, FilePath>(serviceAs<FilePath, FilePath, InputProblem>(filePath),
+      (path: FilePath) => fromFutureResult<Input, InputProblem, FilePath>(() => openInput(path.value))),
+    (problem: InputProblem): Problem => problem);
+  return acquireUseRelease<Input, i32, Problem, FilePath>(acquire,
+    (input: Input) => fromFutureResult<i32, Problem, FilePath>(() => checkInput(input, read)),
+    (input: Input, _used: Exit<i32, Problem>) => flatMap<FilePath, null, Problem, FilePath>(
+      serviceAs<FilePath, FilePath, Problem>(filePath), (path: FilePath) => fromFutureResult<null, Problem, FilePath>(async (): Future<Result<null, Problem>> => {
+        await release(input, path.value);
         return (true, null);
-      }));
+      })));
 }

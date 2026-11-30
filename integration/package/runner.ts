@@ -87,25 +87,25 @@ async function downstream(zena: string, scratch: string, staged: string) {
   const { stdout } = await run(zena, ['run', '--no-cache', 'main.zena'], full.app, full.env);
   await writeFile(join(scratch, 'full.log'), stdout);
   for (const [name, code, why] of [
-    ['callable', `import {succeed} from 'rektide:effna';\nexport function main(): void { let p = succeed<i32, String, null>(1); p(null); }`, /not callable|not a function|call.*non-function/i],
+    ['callable', `import {succeed} from 'rektide:effna';\nexport function main(): void { let p = succeed<i32, String, never>(1); p(null); }`, /not callable|not a function|call.*non-function/i],
     ['program', `import {Program} from 'rektide:effna/program';\nexport function main(): void {}`, /Library not found: 'rektide:effna\/program'/],
     ['private', `import {Effect} from 'rektide:effna/internal/kernel';\nexport function main(): void {}`, /Library not found: 'rektide:effna\/internal\/kernel'/],
     ['fold', `import {fold} from 'rektide:effna';\nexport function main(): void {}`, /no exported member 'fold'\./],
     ['fold-cause', `import {foldCause} from 'rektide:effna/effect';\nexport function main(): void {}`, /no exported member 'foldCause'\./],
     ['match-retains-error', `import {Effect, fail, matchEffect, succeed} from 'rektide:effna';
 export function main(): void {
-  let source = fail<i32, String, null>('missing');
-  matchEffect<i32, i32, String, never, null>(source, {
-    onSuccess: (n: i32): Effect<i32, never, null> => succeed<i32, never, null>(n),
-    onFailure: (e: String): Effect<i32, String, null> => fail<i32, String, null>(e),
+  let source = fail<i32, String, never>('missing');
+  matchEffect<i32, i32, String, never, never>(source, {
+    onSuccess: (n: i32): Effect<i32, never, never> => succeed<i32, never, never>(n),
+    onFailure: (e: String): Effect<i32, String, never> => fail<i32, String, never>(e),
   });
-}`, /Effect<i32, String, null>.*is not assignable.*Effect<i32, never, null>/],
+}`, /Effect<i32, String, never>.*is not assignable.*Effect<i32, never, never>/],
     ['catch-if-may-miss', `import {Effect, catchIf, fail, succeed} from 'rektide:effna/effect';
 export function main(): void {
-  let source = fail<i32, String, null>('missing');
-  let noError: Effect<i32, never, null> = catchIf<i32, String, null>(source,
-    (e: String) => e == 'busy', (_: String): Effect<i32, String, null> => succeed<i32, String, null>(0));
-}`, /Effect<i32, String, null>.*is not assignable.*Effect<i32, never, null>/],
+  let source = fail<i32, String, never>('missing');
+  let noError: Effect<i32, never, never> = catchIf<i32, String, never>(source,
+    (e: String) => e == 'busy', (_: String): Effect<i32, String, never> => succeed<i32, String, never>(0));
+}`, /Effect<i32, String, never>.*is not assignable.*Effect<i32, never, never>/],
   ] as const) {
     await writeFile(join(full.app, `${name}.zena`), code);
     await assert.rejects(run(zena, ['build', '--no-cache', '-o', `${name}.wasm`, `${name}.zena`], full.app, full.env), error => {

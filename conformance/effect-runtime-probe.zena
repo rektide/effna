@@ -1,3 +1,4 @@
+import {empty} from 'rektide:effna/context';
 import {JsonArray, JsonObject, stringify} from 'zena:json';
 import {CancelScope, Completer, currentScope, drainMicrotasks} from 'zena:async';
 import {Result} from 'zena:core';
@@ -6,7 +7,7 @@ import {Exit, Success} from 'rektide:effna/exit';
 import {Fiber} from 'rektide:effna/fiber';
 import {Effect, StopController, catchIf, exit, failCause, fromExit, fromFutureResult, onExit, runFutureExit, suspend} from 'rektide:effna/effect';
 
-type TextEffect = Effect<String, String, null>;
+type TextEffect = Effect<String, String, never>;
 type Answer = Exit<String, String>;
 
 function traceExit(trace: JsonArray, label: String, answer: Answer): void {
@@ -48,51 +49,51 @@ function report(id: String, answer: Answer, trace: JsonArray): void {
 }
 
 async function capture(program: TextEffect): Future<Answer> {
-  let outer = await runFutureExit(exit<String, String, null>(program), null);
+  let outer = await runFutureExit(exit<String, String, never>(program), empty());
   if (outer is Success<Answer>) { return outer.value; }
   throw new Error('exit did not capture the program as a value');
 }
 
 async function causeReplay(): Future<void> {
   let trace = new JsonArray();
-  let producer = suspend<String, String, null>((): TextEffect => {
+  let producer = suspend<String, String, never>((): TextEffect => {
     trace.push('produce');
     let mixed = combine<String>(causeOf<String>(failReason<String>('typed')),
       causeOf<String>(dieReason<Error>(new Error('raw-defect'))));
-    return failCause<String, String, null>(combine<String>(mixed, causeOf<String>(failReason<String>('typed'))));
+    return failCause<String, String, never>(combine<String>(mixed, causeOf<String>(failReason<String>('typed'))));
   });
   let captured = await capture(producer);
   traceExit(trace, 'captured', captured);
-  let replayed = await runFutureExit(fromExit<String, String, null>(captured), null);
+  let replayed = await runFutureExit(fromExit<String, String, never>(captured), empty());
   traceExit(trace, 'replayed', replayed);
   report('effect-cause-replay', replayed, trace);
 }
 
 async function multiFailCatchIf(): Future<void> {
   let trace = new JsonArray();
-  let producer = failCause<String, String, null>(combine<String>(
+  let producer = failCause<String, String, never>(combine<String>(
     causeOf<String>(failReason<String>('first')), causeOf<String>(failReason<String>('second'))));
-  let recover = (branch: String, expected: String): TextEffect => catchIf<String, String, null>(producer, (error: String): boolean => {
+  let recover = (branch: String, expected: String): TextEffect => catchIf<String, String, never>(producer, (error: String): boolean => {
     trace.push(`${branch}:predicate:${error}`);
     return error == expected;
   }, (error: String): TextEffect => {
     trace.push(`${branch}:handler:${error}`);
-    return fromExit<String, String, null>(new Success<String>(`recovered:${error}`));
+    return fromExit<String, String, never>(new Success<String>(`recovered:${error}`));
   });
-  let accepted = await runFutureExit(recover('accept', 'first'), null);
+  let accepted = await runFutureExit(recover('accept', 'first'), empty());
   traceExit(trace, 'accept', accepted);
-  let declined = await runFutureExit(recover('decline', 'second'), null);
+  let declined = await runFutureExit(recover('decline', 'second'), empty());
   traceExit(trace, 'decline', declined);
   report('effect-catch-if', declined, trace);
 }
 
 async function finalizerDefect(): Future<void> {
   let trace = new JsonArray();
-  let body = suspend<String, String, null>((): TextEffect => {
+  let body = suspend<String, String, never>((): TextEffect => {
     trace.push('body');
-    return failCause<String, String, null>(causeOf<String>(failReason<String>('body-failed')));
+    return failCause<String, String, never>(causeOf<String>(failReason<String>('body-failed')));
   });
-  let finalized = onExit<String, String, null>(body, (answer: Answer): Effect<null, String, null> => {
+  let finalized = onExit<String, String, never>(body, (answer: Answer): Effect<null, String, never> => {
     trace.push('finalizer:construct');
     traceExit(trace, 'body-exit', answer);
     throw new Error('finalizer-threw');
@@ -100,14 +101,14 @@ async function finalizerDefect(): Future<void> {
   // Observe the retagging before catchIf can apply its own defect policy.
   let captured = await capture(finalized);
   traceExit(trace, 'finalized', captured);
-  let program = catchIf<String, String, null>(fromExit<String, String, null>(captured), (error: String): boolean => {
+  let program = catchIf<String, String, never>(fromExit<String, String, never>(captured), (error: String): boolean => {
     trace.push(`predicate:${error}`);
     return true;
   }, (error: String): TextEffect => {
     trace.push(`handler:${error}`);
-    return fromExit<String, String, null>(new Success<String>(`recovered:${error}`));
+    return fromExit<String, String, never>(new Success<String>(`recovered:${error}`));
   });
-  let observed = await runFutureExit(program, null);
+  let observed = await runFutureExit(program, empty());
   traceExit(trace, 'observed', observed);
   report('effect-finalizer-defect', observed, trace);
 }
@@ -115,16 +116,16 @@ async function finalizerDefect(): Future<void> {
 async function stopWhileParked(pre: boolean): Future<void> {
   let trace = new JsonArray();
   let stop = new StopController();
-  let never = new Completer<String>();
+  let parkedForever = new Completer<String>();
   let closing = new Completer<void>();
   let release = new Completer<void>();
-  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+  let body = fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
     trace.push('start');
-    try { let value = await never.future; return (true, value); }
+    try { let value = await parkedForever.future; return (true, value); }
     cancel { trace.push('body:interrupted'); }
   });
-  let p = onExit(body, (answer: Answer): Effect<null, String, null> =>
-    fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+  let p = onExit(body, (answer: Answer): Effect<null, String, never> =>
+    fromFutureResult<null, String, never>(async (): Future<Result<null, String>> => {
       traceExit(trace, 'release', answer);
       closing.complete();
       await release.future;
@@ -132,7 +133,7 @@ async function stopWhileParked(pre: boolean): Future<void> {
       return (true, null);
     }));
   if (pre) { stop.stop(); }
-  let running = runFutureExit<String, String, null>(p, null, 256, stop.signal);
+  let running = runFutureExit<String, String, never>(p, empty(), 256, stop.signal);
   if (!pre) { trace.push('stop'); stop.stop(); }
   await closing.future;
   trace.push(`held:published=${running.isCompleted}`);
@@ -146,10 +147,10 @@ async function preStoppedInline(): Future<void> {
   let trace = new JsonArray();
   let stop = new StopController();
   stop.stop();
-  let program = suspend<String, String, null>((): TextEffect => {
-    trace.push('start'); return fromExit<String, String, null>(new Success<String>('inline'));
+  let program = suspend<String, String, never>((): TextEffect => {
+    trace.push('start'); return fromExit<String, String, never>(new Success<String>('inline'));
   });
-  let result = await runFutureExit<String, String, null>(program, null, 256, stop.signal);
+  let result = await runFutureExit<String, String, never>(program, empty(), 256, stop.signal);
   traceExit(trace, 'exit', result);
   report('stop-pre-inline', result, trace);
 }
@@ -158,16 +159,16 @@ async function completionFirst(): Future<void> {
   let trace = new JsonArray();
   let stop = new StopController();
   let gate = new Completer<String>();
-  let program = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+  let program = fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
     trace.push('start'); let value = await gate.future; return (true, value);
   });
-  let running = runFutureExit<String, String, null>(program, null, 256, stop.signal);
+  let running = runFutureExit<String, String, never>(program, empty(), 256, stop.signal);
   let held = new Completer<String>();
-  let parked = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+  let parked = fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
     trace.push('peer:start'); let value = await held.future; return (true, value);
   });
-  let firstPeer = runFutureExit<String, String, null>(parked, null, 256, stop.signal);
-  let secondPeer = runFutureExit<String, String, null>(parked, null, 256, stop.signal);
+  let firstPeer = runFutureExit<String, String, never>(parked, empty(), 256, stop.signal);
+  let secondPeer = runFutureExit<String, String, never>(parked, empty(), 256, stop.signal);
   gate.complete('completed');
   let result = await running;
   traceExit(trace, 'exit', result);
@@ -183,10 +184,10 @@ async function sameTurn(): Future<void> {
   let trace = new JsonArray();
   let stop = new StopController();
   let source = new Completer<Result<String, String>>();
-  let p = fromFutureResult<String, String, null>((_: null): Future<Result<String, String>> => {
+  let p = fromFutureResult<String, String, never>((): Future<Result<String, String>> => {
     trace.push('registered'); return source.future;
   });
-  let running = runFutureExit<String, String, null>(p, null, 256, stop.signal);
+  let running = runFutureExit<String, String, never>(p, empty(), 256, stop.signal);
   source.complete((true, 'ready'));
   stop.stop(); // No await or queue drain between producer success and stop.
   let result = await running;
@@ -201,19 +202,19 @@ async function parkedStartHook(trace: JsonArray, cut: String): Future<void> {
   let closing = new Completer<Answer>();
   let release = new Completer<void>();
   var operation: CancelScope? = null;
-  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+  let body = fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
     trace.push(`${cut}:start`);
     operation = currentScope();
     let value = await gate.future;
     return (true, value);
   });
-  let p = onExit(body, (answer: Answer): Effect<null, String, null> =>
-    fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+  let p = onExit(body, (answer: Answer): Effect<null, String, never> =>
+    fromFutureResult<null, String, never>(async (): Future<Result<null, String>> => {
       closing.complete(answer);
       await release.future; return (true, null);
     }));
   var saved: Fiber<String, String>? = null;
-  let running = runFutureExit<String, String, null>(p, null, 256, stop.signal, (fiber: Fiber<String, String>): void => {
+  let running = runFutureExit<String, String, never>(p, empty(), 256, stop.signal, (fiber: Fiber<String, String>): void => {
     saved = fiber;
     let scope = operation;
     if (scope == null) { throw new Error('hook before operation start'); }
@@ -239,11 +240,11 @@ async function parkedStartHook(trace: JsonArray, cut: String): Future<void> {
 async function startHook(): Future<void> {
   let trace = new JsonArray();
   let stop = new StopController(); stop.stop();
-  let p = suspend<String, String, null>((): TextEffect => {
-    trace.push('inline:start'); return fromExit<String, String, null>(new Success<String>('inline'));
+  let p = suspend<String, String, never>((): TextEffect => {
+    trace.push('inline:start'); return fromExit<String, String, never>(new Success<String>('inline'));
   });
   let onStart = (_: Fiber<String, String>): void => { trace.push('unexpected inline hook'); };
-  let inlineExit = await runFutureExit<String, String, null>(p, null, 256, stop.signal, onStart);
+  let inlineExit = await runFutureExit<String, String, never>(p, empty(), 256, stop.signal, onStart);
   traceExit(trace, 'inline', inlineExit);
   await parkedStartHook(trace, 'complete');
   await parkedStartHook(trace, 'stop');
@@ -271,16 +272,16 @@ async function throwingStartHook(trace: JsonArray, stopFirst: boolean): Future<A
   let marker = new Error('host hook');
   let stop = new StopController();
   let gate = new Completer<String>();
-  let body = fromFutureResult<String, String, null>(async (_: null): Future<Result<String, String>> => {
+  let body = fromFutureResult<String, String, never>(async (): Future<Result<String, String>> => {
     trace.push('body'); let value = await gate.future; return (true, value);
   });
-  let program = onExit(body, (answer: Answer): Effect<null, String, null> => {
-    traceExit(trace, 'release', answer); return fromExit<null, String, null>(new Success<null>(null));
+  let program = onExit(body, (answer: Answer): Effect<null, String, never> => {
+    traceExit(trace, 'release', answer); return fromExit<null, String, never>(new Success<null>(null));
   });
   var saved: Fiber<String, String>? = null;
   var returned: Future<Answer>? = null;
   try {
-    returned = runFutureExit<String, String, null>(program, null, 256, stop.signal, (fiber: Fiber<String, String>): void => {
+    returned = runFutureExit<String, String, never>(program, empty(), 256, stop.signal, (fiber: Fiber<String, String>): void => {
       saved = fiber; trace.push('hook'); throw marker;
     });
   } catch (error) { trace.push(`caught:same=${error == marker}`); }

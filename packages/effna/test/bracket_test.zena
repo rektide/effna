@@ -1,3 +1,4 @@
+import {Service, empty, make} from 'rektide:effna/context';
 import {Completer, TaskGroup, scheduleMicrotask} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
@@ -5,11 +6,11 @@ import {suite, test} from 'zena:test';
 import {Exit, Failure, Success} from 'rektide:effna/exit';
 import {Fiber} from 'rektide:effna/fiber';
 import {Interrupt} from 'rektide:effna/cause';
-import {Effect, StopController, acquireUseRelease, fail, fromFutureResult, mapError, runFutureExit, succeed, sync} from 'rektide:effna/effect';
+import {Effect, StopController, acquireUseRelease, fail, flatMap, fromFutureResult, mapError, runFutureExit, serviceAs, succeed, sync} from 'rektide:effna/effect';
 
 type Answer = Exit<i32, String>;
-type P = Effect<i32, String, null>;
-type Close = Effect<null, String, null>;
+type P = Effect<i32, String, never>;
+type Close = Effect<null, String, never>;
 
 function onlyInterrupt(x: Answer): boolean {
   return x is Failure<String> && x.cause.length == 1 && x.cause.reason(0) is Interrupt;
@@ -21,16 +22,16 @@ async function budgetStop(fromAcquire: boolean): Future<void> {
   let stop = new StopController();
   var events = '';
   let request = (): void => { events += ' stop'; stop.stop(); };
-  let acquire = sync<i32, String, null>((): i32 => {
+  let acquire = sync<i32, String, never>((): i32 => {
     events += ' open'; if (fromAcquire) { scheduleMicrotask(request); } return 7;
   });
-  let p = acquireUseRelease<i32, i32, String, null>(acquire, (h: i32): P => {
+  let p = acquireUseRelease<i32, i32, String, never>(acquire, (h: i32): P => {
     events += ` factory:${h}`; if (!fromAcquire) { scheduleMicrotask(request); }
-    return fail<i32, String, null>('unexecuted');
+    return fail<i32, String, never>('unexecuted');
   }, (h: i32, x: Answer): Close => {
-    events += ` close:${h}:${onlyInterrupt(x)}`; return succeed<null, String, null>(null);
+    events += ` close:${h}:${onlyInterrupt(x)}`; return succeed<null, String, never>(null);
   });
-  equal(onlyInterrupt(await runFutureExit(p, null, 1, stop.signal)), true);
+  equal(onlyInterrupt(await runFutureExit(p, empty(), 1, stop.signal)), true);
   equal(events, if (fromAcquire) ' open stop factory:7 close:7:true' else ' open factory:7 stop close:7:true');
 }
 
@@ -42,17 +43,17 @@ async function nativeOwner(cancelInUse: boolean): Future<void> {
   let closeGate = new Completer<void>();
   var events = '';
   var saved: Fiber<i32, String>? = null;
-  let p = acquireUseRelease<i32, i32, String, null>(succeed<i32, String, null>(7), (h: i32): P =>
-    fromFutureResult<i32, String, null>(async (_: null): Future<Result<i32, String>> => {
+  let p = acquireUseRelease<i32, i32, String, never>(succeed<i32, String, never>(7), (h: i32): P =>
+    fromFutureResult<i32, String, never>(async (): Future<Result<i32, String>> => {
       entered.complete(); try { let n = await useGate.future; return (true, n); }
       cancel { events += ' drained'; }
     }), (h: i32, x: Answer): Close => {
       events += ` close:${h}:${if (onlyInterrupt(x)) 'interrupt' else if (x is Success<i32>) `${x.value}` else 'wrong'}`;
-      return fromFutureResult<null, String, null>(async (_: null): Future<Result<null, String>> => {
+      return fromFutureResult<null, String, never>(async (): Future<Result<null, String>> => {
         closing.complete(); await closeGate.future; events += ' closed'; return (true, null);
       });
     });
-  let running = owner.spawn(() => runFutureExit(p, null, 1, null, (f: Fiber<i32, String>): void => { saved = f; }));
+  let running = owner.spawn(() => runFutureExit(p, empty(), 1, null, (f: Fiber<i32, String>): void => { saved = f; }));
   let joined = owner.join();
   await entered.future;
   if (cancelInUse) { owner.cancel(); } else { useGate.complete(42); }
@@ -72,18 +73,19 @@ async function nativeOwner(cancelInUse: boolean): Future<void> {
 }
 
 final class Inputs { base: i32; name: String; new(this.base, this.name); }
+let inputs = new Service<Inputs, Inputs>('bracket-inputs');
 async function nestedReuse(): Future<void> {
   var events = '';
   var opened = 0;
-  let number = fromFutureResult<i32, i32, Inputs>(async (env: Inputs): Future<Result<i32, i32>> => { opened += 1; return (true, env.base + opened); });
+  let number = flatMap<Inputs, i32, i32, Inputs>(serviceAs<Inputs, Inputs, i32>(inputs), (env: Inputs) => fromFutureResult<i32, i32, Inputs>(async (): Future<Result<i32, i32>> => { opened += 1; return (true, env.base + opened); }));
   let acquire = mapError<i32, i32, String, Inputs>(number, (n: i32): String => `open:${n}`);
-  let release = (h: i32, _: Answer) => fromFutureResult<null, String, Inputs>(async (env: Inputs): Future<Result<null, String>> => {
+  let release = (h: i32, _: Answer) => flatMap<Inputs, null, String, Inputs>(serviceAs<Inputs, Inputs, String>(inputs), (env: Inputs) => fromFutureResult<null, String, Inputs>(async (): Future<Result<null, String>> => {
     events += ` ${env.name}:${h}`; return (true, null);
-  });
+  }));
   let inner = acquireUseRelease<i32, i32, String, Inputs>(acquire, (h: i32) => succeed<i32, String, Inputs>(h), release);
   let outer = acquireUseRelease<i32, i32, String, Inputs>(acquire, (_: i32) => inner, release);
-  let first = await runFutureExit(outer, new Inputs(10, 'a'));
-  let second = await runFutureExit(outer, new Inputs(20, 'b'));
+  let first = await runFutureExit(outer, make(inputs, new Inputs(10, 'a')));
+  let second = await runFutureExit(outer, make(inputs, new Inputs(20, 'b')));
   equal(first is Success<i32> && first.value == 12, true);
   equal(second is Success<i32> && second.value == 24, true);
   equal(events, ' a:12 a:11 b:24 b:23');

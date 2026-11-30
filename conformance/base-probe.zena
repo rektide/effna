@@ -1,3 +1,4 @@
+import {empty} from 'rektide:effna/context';
 import {JsonArray, JsonObject, stringify} from 'zena:json';
 import {Effect, fail, matchEffect, sync} from 'rektide:effna';
 import {Effect as SubpathEffect, flatMap, runFutureExit, succeed} from 'rektide:effna/effect';
@@ -7,13 +8,13 @@ import {Exit, Failure, Success} from 'rektide:effna/exit';
 export async function checkBase(bad: boolean): Future<void> {
   var evaluated = 0; var continued = 0;
   let trace = new JsonArray();
-  let seed: Effect<i32, String, null> = if (bad) fail<i32, String, null>('bad') else
-    sync<i32, String, null>((): i32 => { evaluated += 1; return 20; });
-  let p: SubpathEffect<i32, String, null> = flatMap<i32, i32, String, null>(seed, (n: i32) => {
-    continued += 1; return succeed<i32, String, null>(n + 1);
+  let seed: Effect<i32, String, never> = if (bad) fail<i32, String, never>('bad') else
+    sync<i32, String, never>((): i32 => { evaluated += 1; return 20; });
+  let p: SubpathEffect<i32, String, never> = flatMap<i32, i32, String, never>(seed, (n: i32) => {
+    continued += 1; return succeed<i32, String, never>(n + 1);
   });
   trace.push(`built:${evaluated}:${continued}`);
-  let x: Exit<i32, String> = await runFutureExit(p, null);
+  let x: Exit<i32, String> = await runFutureExit(p, empty());
   trace.push(`ran:${evaluated}:${continued}`);
   let outcome = new JsonObject();
   if (x is Success<i32>) { outcome['kind'] = 'success'; outcome['value'] = `${x.value}`; }
@@ -30,21 +31,21 @@ export async function checkBase(bad: boolean): Future<void> {
 // This caller is also built against the staged archive. The declared types
 // prove the source String channel is gone, not merely unused at runtime.
 export async function checkMatch(): Future<void> {
-  let source: Effect<i32, String, null> = fail<i32, String, null>('missing');
+  let source: Effect<i32, String, never> = fail<i32, String, never>('missing');
   let trace = new JsonArray();
-  let handled: Effect<i32, never, null> = matchEffect<i32, i32, String, never, null>(source, {
-    onSuccess: (n: i32): Effect<i32, never, null> => { trace.push('success'); return succeed<i32, never, null>(n); },
-    onFailure: (e: String): Effect<i32, never, null> => { trace.push(e); return succeed<i32, never, null>(0); },
+  let handled: Effect<i32, never, never> = matchEffect<i32, i32, String, never, never>(source, {
+    onSuccess: (n: i32): Effect<i32, never, never> => { trace.push('success'); return succeed<i32, never, never>(n); },
+    onFailure: (e: String): Effect<i32, never, never> => { trace.push(e); return succeed<i32, never, never>(0); },
   });
   let replacement = {
-    onSuccess: (n: i32): Effect<i32, i32, null> => { trace.push('success'); return succeed<i32, i32, null>(n); },
-    onFailure: (e: String): Effect<i32, i32, null> => { trace.push(e); return fail<i32, i32, null>(7); },
+    onSuccess: (n: i32): Effect<i32, i32, never> => { trace.push('success'); return succeed<i32, i32, never>(n); },
+    onFailure: (e: String): Effect<i32, i32, never> => { trace.push(e); return fail<i32, i32, never>(7); },
   };
-  let replaced: Effect<i32, i32, null> = matchEffect(source, replacement);
-  let recovery = await runFutureExit(handled, null);
+  let replaced: Effect<i32, i32, never> = matchEffect(source, replacement);
+  let recovery = await runFutureExit(handled, empty());
   if (!(recovery is Success<i32>)) { throw new Error('expected complete recovery'); }
   trace.push(`recovered:${recovery.value}`);
-  let failed = await runFutureExit(replaced, null);
+  let failed = await runFutureExit(replaced, empty());
   if (!(failed is Failure<i32>) || failed.cause.length != 1) { throw new Error('expected one replacement reason'); }
   let reason = failed.cause.reason(0);
   if (!(reason is Fail<i32>)) { throw new Error('expected replacement Fail'); }

@@ -4,7 +4,8 @@ import {Result} from 'zena:core';
 import {Die, Interrupt} from 'rektide:effna/cause';
 import {Failure} from 'rektide:effna/exit';
 import {StopController, runFutureExit} from 'rektide:effna/effect';
-import {Problem, checkOneFile} from './check.zena';
+import {make} from 'rektide:effna/context';
+import {FilePath, Problem, checkOneFile, filePath} from './check.zena';
 import {Input, InputProblem, closeInput, readInput} from './input.zena';
 
 export async function main(): Future<void> {
@@ -52,8 +53,8 @@ export async function main(): Future<void> {
 
   let stop = new StopController();
   // Keep the owner live so runFutureExit publishes the Effect Exit as a value.
-  let running = runFutureExit<i32, Problem, String>(checkOneFile(release, read),
-    'fixtures/passes.ndjson', 256, stop.signal);
+  let running = runFutureExit<i32, Problem, FilePath>(checkOneFile(release, read),
+    make(filePath, new FilePath('fixtures/passes.ndjson')), 256, stop.signal);
   await entered.future;
   console.log('NDJSON_ONE_STOP');
   stop.stop();

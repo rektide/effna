@@ -19,14 +19,16 @@ await mkdir(join(dir, 'test'));
 await copyFile(join(pkg, 'test/kernel-async_test.zena'), join(dir, 'test/kernel-async_test.zena'));
 await copyFile(join(pkg, 'test/effect-run_test.zena'), join(dir, 'test/effect-run_test.zena'));
 await copyFile(join(pkg, 'src/internal/outcome.zena'), join(dir, 'src/internal/outcome.zena'));
+await copyFile(join(pkg, 'src/internal/context.zena'), join(dir, 'src/internal/context.zena'));
+await copyFile(join(pkg, 'src/context.zena'), join(dir, 'src/context.zena'));
 await copyFile(join(pkg, 'src/internal/stop.zena'), join(dir, 'src/internal/stop.zena'));
 const kernel = await readFile(join(pkg, 'src/internal/kernel.zena'), 'utf8');
 await writeFile(join(dir, 'src/internal/kernel.zena'), kernel);
 await writeFile(join(dir, 'wrong.zena'), `import {Effect, succeed} from './src/internal/kernel.zena';
 export function main(): void {
-  let p = succeed<i32, String, null>(42);
-  let wrongA: Effect<String, String, null> = p;
-  let wrongE: Effect<i32, i32, null> = p;
+  let p = succeed<i32, String, never>(42);
+  let wrongA: Effect<String, String, never> = p;
+  let wrongE: Effect<i32, i32, never> = p;
   let wrongR: Effect<i32, String, String> = p;
 }
 `);
@@ -43,10 +45,36 @@ async function rejected(args: string[]): Promise<string> {
 }
 
 const types = await rejected(['run', 'wrong.zena']);
-for (const wrong of ['String, String, null', 'i32, i32, null', 'i32, String, String']) {
-  assert.ok(types.includes(`'Effect<i32, String, null>' is not assignable to 'Effect<${wrong}>'`), types);
+for (const wrong of ['String, String, never', 'i32, i32, never', 'i32, String, String']) {
+  assert.ok(types.includes(`'Effect<i32, String, never>' is not assignable to 'Effect<${wrong}>'`), types);
 }
 console.log('negative: preview rejects mismatched Effect A, E and R');
+
+await writeFile(join(dir, 'wrong-services.zena'), `import {Service, empty, get, make} from './src/context.zena';
+import {provideContext, provideService, provideServiceRemaining, runSyncAttempt, service, widenServices} from './src/internal/kernel.zena';
+final class Reader {}
+final class Other {}
+export function main(): void {
+  let r = new Service<Reader, String>('reader'); let other = new Service<Other, String>('other'); let read = service(r);
+  runSyncAttempt(read, empty());
+  provideService(read, other, 'wrong');
+  provideContext(read, make(other, 'wrong'));
+  get(empty(), r);
+  widenServices<String, never, Other, Reader>(read);
+  provideServiceRemaining<String, never, Other, String, never, Reader>(read, other, 'wrong');
+}`);
+const serviceTypes = await rejected(['run', 'wrong-services.zena']);
+for (const [line, expected] of [
+  [7, "'Reader' does not satisfy constraint 'never'"],
+  [8, "'Service<Other, String>' is not assignable to parameter 'Service<Reader, String>'"],
+  [9, "'Reader' does not satisfy constraint 'Other'"],
+  [10, "'Reader' does not satisfy constraint 'never'"],
+  [11, "'Reader' does not satisfy constraint 'Other'"],
+  [12, "'Reader' does not satisfy constraint 'Other'"],
+] as const) {
+  assert.ok(serviceTypes.split('\n').some(s => s.includes(`wrong-services.zena:${line}:`) && s.includes(expected)), serviceTypes);
+}
+console.log('negative: neither a runner, wrong provider, nor explicit remainder can forget an unmet service');
 
 await writeFile(join(dir, 'wrong-outcome.zena'), `import {Cause, Fail, Payload, causeOf, failReason} from './src/internal/outcome.zena';
 export function main(): void {

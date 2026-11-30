@@ -1,3 +1,4 @@
+import {empty} from 'rektide:effna/context';
 import {Completer, TaskGroup, drainMicrotasks} from 'zena:async';
 import {equal} from 'zena:assert';
 import {Result} from 'zena:core';
@@ -20,15 +21,15 @@ async function throwingHook(stopAfterThrow: boolean): Future<void> {
   let finish = new Completer<String>();
   let stop = new StopController();
   var trace = '';
-  let body = fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+  let body = fromNative<String, String, never>(async (resume: Resume<String>): Future<void> => {
     trace += 'body;'; let value = await finish.future; resume((true, value));
   });
-  let p = onExit(body, (_: Answer): Effect<null, String, null> =>
-    sync<null, String, null>((): null => { trace += 'release;'; return null; }));
+  let p = onExit(body, (_: Answer): Effect<null, String, never> =>
+    sync<null, String, never>((): null => { trace += 'release;'; return null; }));
   var saved: Fiber<String, String>? = null;
   var returned: Future<Answer>? = null;
   try {
-    returned = runFutureExit(p, null, 256, stop.signal, (fiber: Fiber<String, String>): void => {
+    returned = runFutureExit(p, empty(), 256, stop.signal, (fiber: Fiber<String, String>): void => {
       saved = fiber; trace += 'hook;'; throw marker;
     });
   } catch (error) { equal(error == marker, true); trace += 'caught;'; }
@@ -60,16 +61,16 @@ export let tests = suite('external stop input', () => {
   test('inline exit skips live registration; a budget yield exposes a stoppable handle even without a signal', async (): Future<void> => {
     let controller = new StopController();
     var starts = 0;
-    let p = sync<String, String, null>((): String => { starts += 1; return 'ok'; });
+    let p = sync<String, String, never>((): String => { starts += 1; return 'ok'; });
     var saved: Fiber<String, String>? = null;
     let save = (fiber: Fiber<String, String>): void => { saved = fiber; };
-    let first = await runFutureExit(p, null, 256, controller.signal, save);
+    let first = await runFutureExit(p, empty(), 256, controller.signal, save);
     equal(first is Success<String>, true);
     equal(controller.signal.[stopCount](), 0);
     equal(saved == null, true);
     // A small budget yields before terminal unwind. This time, address the
     // owning runner only through the handle retained by the public callback.
-    let running = runFutureExit(p, null, 1, null, save);
+    let running = runFutureExit(p, empty(), 1, null, save);
     let handle = saved;
     if (handle == null) { throw new Error('no handle on budget yield'); }
     equal(handle.isDone, false);
@@ -84,16 +85,16 @@ export let tests = suite('external stop input', () => {
     controller.stop(); controller.stop();
     equal(signal.stopped, true);
     var starts = 0;
-    let immediate = sync<String, String, null>((): String => { starts += 1; return 'ok'; });
-    let result = await runFutureExit(immediate, null, 256, signal);
+    let immediate = sync<String, String, never>((): String => { starts += 1; return 'ok'; });
+    let result = await runFutureExit(immediate, empty(), 256, signal);
     equal(result is Success<String> && result.value == 'ok', true);
     equal(starts, 1);
     equal(signal.[stopCount](), 0);
 
     starts = 0;
-    let longer = flatMap<String, String, String, null>(immediate,
-      (value: String): Effect<String, String, null> => sync<String, String, null>((): String => value));
-    equal(interrupted(await runFutureExit(longer, null, 1, signal)), true);
+    let longer = flatMap<String, String, String, never>(immediate,
+      (value: String): Effect<String, String, never> => sync<String, String, never>((): String => value));
+    equal(interrupted(await runFutureExit(longer, empty(), 1, signal)), true);
     equal(starts, 0);
   });
 
@@ -101,17 +102,17 @@ export let tests = suite('external stop input', () => {
     let controller = new StopController(); controller.stop();
     let gate = new Completer<void>();
     var trace = '';
-    let body = fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+    let body = fromNative<String, String, never>(async (_resume: Resume<String>): Future<void> => {
       trace += 'start;';
       try { await new Completer<void>().future; } cancel { trace += 'interrupt;'; }
     });
-    let p = onExit(body, (exit: Answer): Effect<null, String, null> => {
+    let p = onExit(body, (exit: Answer): Effect<null, String, never> => {
       equal(interrupted(exit), true);
-      return fromNative<null, String, null>(async (_: null, resume: Resume<null>): Future<void> => {
+      return fromNative<null, String, never>(async (resume: Resume<null>): Future<void> => {
         trace += 'release;'; await gate.future; resume((true, null)); trace += 'released;';
       });
     });
-    let result = runFutureExit(p, null, 256, controller.signal);
+    let result = runFutureExit(p, empty(), 256, controller.signal);
     drainMicrotasks();
     equal(trace, 'start;interrupt;release;');
     equal(result.isCompleted, false);
@@ -128,19 +129,19 @@ export let tests = suite('external stop input', () => {
     var starts = 0;
     var interrupts = 0;
     var releases = 0;
-    let body = fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+    let body = fromNative<String, String, never>(async (_resume: Resume<String>): Future<void> => {
       starts += 1;
       try { await new Completer<void>().future; } cancel { interrupts += 1; }
     });
-    let p = onExit(body, (_: Answer): Effect<null, String, null> =>
-      fromNative<null, String, null>(async (_: null, resume: Resume<null>): Future<void> => {
+    let p = onExit(body, (_: Answer): Effect<null, String, never> =>
+      fromNative<null, String, never>(async (resume: Resume<null>): Future<void> => {
         await release.future; releases += 1; resume((true, null));
       }));
-    let first = runFutureExit(p, null, 256, shared.signal);
-    let second = runFutureExit(p, null, 256, shared.signal);
-    let independent = runFutureExit(fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+    let first = runFutureExit(p, empty(), 256, shared.signal);
+    let second = runFutureExit(p, empty(), 256, shared.signal);
+    let independent = runFutureExit(fromNative<String, String, never>(async (resume: Resume<String>): Future<void> => {
       await otherFinish.future; resume((true, 'other'));
-    }), null, 256, other.signal);
+    }), empty(), 256, other.signal);
     equal(starts, 2);
     equal(shared.signal.[stopCount](), 2);
     equal(other.signal.[stopCount](), 1);
@@ -162,9 +163,9 @@ export let tests = suite('external stop input', () => {
   test('terminal Run unlinks before any wrapper exists or resumes', async (): Future<void> => {
     let controller = new StopController();
     let finish = new Completer<void>();
-    let fiber = fork(fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+    let fiber = fork(fromNative<String, String, never>(async (resume: Resume<String>): Future<void> => {
       await finish.future; resume((true, 'done'));
-    }), null, 256);
+    }), empty(), 256);
     var hooks = 0;
     fiber.[finishStart](controller.signal, (seen: Fiber<String, String>): void => {
       hooks += 1;
@@ -186,12 +187,12 @@ export let tests = suite('external stop input', () => {
   test('completion removes only its own registration on a shared signal', async (): Future<void> => {
     let controller = new StopController();
     let finish = new Completer<void>();
-    let done = runFutureExit(fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+    let done = runFutureExit(fromNative<String, String, never>(async (resume: Resume<String>): Future<void> => {
       await finish.future; resume((true, 'done'));
-    }), null, 256, controller.signal);
-    let stillRunning = runFutureExit(fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+    }), empty(), 256, controller.signal);
+    let stillRunning = runFutureExit(fromNative<String, String, never>(async (_resume: Resume<String>): Future<void> => {
       await new Completer<void>().future;
-    }), null, 256, controller.signal);
+    }), empty(), 256, controller.signal);
     equal(controller.signal.[stopCount](), 2);
     finish.complete();
     let exit = await done;
@@ -206,10 +207,10 @@ export let tests = suite('external stop input', () => {
   test('a live stop wins after a budget yield without evaluating later work', async (): Future<void> => {
     let controller = new StopController();
     var starts = 0;
-    let p = flatMap<String, String, String, null>(
-      sync<String, String, null>((): String => { starts += 1; return 'ok'; }),
-      (value: String): Effect<String, String, null> => sync<String, String, null>((): String => value));
-    let result = runFutureExit(p, null, 1, controller.signal);
+    let p = flatMap<String, String, String, never>(
+      sync<String, String, never>((): String => { starts += 1; return 'ok'; }),
+      (value: String): Effect<String, String, never> => sync<String, String, never>((): String => value));
+    let result = runFutureExit(p, empty(), 1, controller.signal);
     equal(starts, 0);
     equal(controller.signal.[stopCount](), 1);
     controller.stop();
@@ -222,15 +223,15 @@ export let tests = suite('external stop input', () => {
     let controller = new StopController();
     let gate = new Completer<void>();
     var trace = '';
-    let body = fromNative<String, String, null>(async (_: null, _resume: Resume<String>): Future<void> => {
+    let body = fromNative<String, String, never>(async (_resume: Resume<String>): Future<void> => {
       try { await new Completer<void>().future; } cancel { trace += 'interrupt;'; }
     });
-    let p = onExit(body, (_: Answer): Effect<null, String, null> =>
-      fromNative<null, String, null>(async (_: null, resume: Resume<null>): Future<void> => {
+    let p = onExit(body, (_: Answer): Effect<null, String, never> =>
+      fromNative<null, String, never>(async (resume: Resume<null>): Future<void> => {
         trace += 'release;'; await gate.future; resume((true, null)); trace += 'released;';
       }));
     let owner = new TaskGroup();
-    let result = owner.spawn(() => runFutureExit(p, null, 256, controller.signal));
+    let result = owner.spawn(() => runFutureExit(p, empty(), 256, controller.signal));
     let observer = new TaskGroup();
     var cancelled = false;
     observer.spawn(async (): Future<void> => { try { await result; } cancel { cancelled = true; } });
@@ -249,9 +250,9 @@ export let tests = suite('external stop input', () => {
   test('cancelled independent observer does not stop or own the run', async (): Future<void> => {
     let controller = new StopController();
     let finish = new Completer<void>();
-    let result = runFutureExit(fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+    let result = runFutureExit(fromNative<String, String, never>(async (resume: Resume<String>): Future<void> => {
       await finish.future; resume((true, 'ok'));
-    }), null, 256, controller.signal);
+    }), empty(), 256, controller.signal);
     let observer = new TaskGroup();
     observer.spawn(async (): Future<void> => { await result; });
     observer.cancel(); await observer.join();
@@ -267,16 +268,16 @@ export let tests = suite('external stop input', () => {
     let gate = new Completer<void>();
     var continued = false;
     var accepted = false;
-    let body = fromNative<String, String, null>(async (_: null, resume: Resume<String>): Future<void> => {
+    let body = fromNative<String, String, never>(async (resume: Resume<String>): Future<void> => {
       await gate.future;
       accepted = resume((true, 'offered'));
       controller.stop(); // Same turn, before the driver consumes the ticket.
     });
-    let program = flatMap<String, String, String, null>(body, (value: String): Effect<String, String, null> => {
+    let program = flatMap<String, String, String, never>(body, (value: String): Effect<String, String, never> => {
       continued = true;
-      return sync<String, String, null>((): String => value);
+      return sync<String, String, never>((): String => value);
     });
-    let running = runFutureExit(program, null, 256, controller.signal);
+    let running = runFutureExit(program, empty(), 256, controller.signal);
     gate.complete();
     equal(interrupted(await running), true);
     equal(accepted, true); equal(continued, false);

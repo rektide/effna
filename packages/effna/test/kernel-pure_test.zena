@@ -1,19 +1,21 @@
+import {Context, Service, empty, make} from '../src/context.zena';
 import {suite, test} from 'zena:test';
-import {Effect, NativeDone, SyncExit, die, succeed, fail, failCause, fromCallback, sync, suspend, flatMap, matchEffect, onExit, runSyncAttempt} from '../src/internal/kernel.zena';
+import {Effect, NativeDone, SyncExit, die, succeed, fail, failCause, fromCallback, sync, suspend, flatMap, matchEffect, onExit, runSyncAttempt, serviceAs} from '../src/internal/kernel.zena';
 import {Result} from 'zena:core';
 import {Exit, Failure, Success, Fail, Die, causeOf, combine, failReason, payload} from '../src/internal/outcome.zena';
 
-final class Service {
+final class TestService {
   label: String;
   new(this.label);
 }
+let serviceKey = new Service<TestService, TestService>('kernel-pure');
 
 function check(ok: boolean, message: String): void {
   if (!ok) { throw new Error(message); }
 }
 
 // Only for these known-pure programs; never discard a live handoff.
-async function expectInline<A, E, R>(p: Effect<A, E, R>, env: R): Future<SyncExit<A, E>> {
+async function expectInline<A, E, R>(p: Effect<A, E, R>, env: Context<R>): Future<SyncExit<A, E>> {
   let attempt = runSyncAttempt(p, env);
   if (attempt is SyncExit<A, E>) { return attempt; }
   attempt.fiber.interrupt();
@@ -21,114 +23,114 @@ async function expectInline<A, E, R>(p: Effect<A, E, R>, env: R): Future<SyncExi
   throw new Error('expected inline exit; drained unexpected handoff');
 }
 
-function increment(n: i32): Effect<i32, String, Service> {
-  return succeed<i32, String, Service>(n + 1);
+function increment(n: i32): Effect<i32, String, TestService> {
+  return succeed<i32, String, TestService>(n + 1);
 }
 
 // A callback *builds* the next bind after suspension. This function never
 // evaluates itself recursively; the next call is under a new Suspend node.
-function dynamic(n: i32): Effect<i32, String, Service> {
-  if (n == 0) { return succeed<i32, String, Service>(0); }
-  return suspend<i32, String, Service>((): Effect<i32, String, Service> =>
-    flatMap<i32, i32, String, Service>(dynamic(n - 1), increment));
+function dynamic(n: i32): Effect<i32, String, TestService> {
+  if (n == 0) { return succeed<i32, String, TestService>(0); }
+  return suspend<i32, String, TestService>((): Effect<i32, String, TestService> =>
+    flatMap<i32, i32, String, TestService>(dynamic(n - 1), increment));
 }
 
 async function reuseAndDecode(): Future<void> {
-  let service = new Service('socket');
+  let inputService = new TestService('socket');
   var runs = 0;
-  let head = sync<i32, String, Service>((): i32 => { runs += 1; return 41; });
-  let middle = flatMap<i32, String, String, Service>(head, (n: i32): Effect<String, String, Service> =>
-    fromCallback<String, String, Service>((env: Service, resume: (r: Result<String, String>) => boolean): NativeDone => {
+  let head = sync<i32, String, TestService>((): i32 => { runs += 1; return 41; });
+  let middle = flatMap<i32, String, String, TestService>(head, (n: i32): Effect<String, String, TestService> =>
+    flatMap<TestService, String, String, TestService>(serviceAs<TestService, TestService, String>(serviceKey), (env: TestService) => fromCallback<String, String, TestService>((resume: (r: Result<String, String>) => boolean): NativeDone => {
       check(n == 41, 'first heterogeneous bind got the wrong input');
       resume((true, env.label + ':42')); return new NativeDone();
-    }));
-  let tail = flatMap<String, boolean, String, Service>(middle, (text: String): Effect<boolean, String, Service> =>
-    succeed<boolean, String, Service>(text == 'socket:42'));
+    })));
+  let tail = flatMap<String, boolean, String, TestService>(middle, (text: String): Effect<boolean, String, TestService> =>
+    succeed<boolean, String, TestService>(text == 'socket:42'));
   check(runs == 0, 'construction ran the thunk');
-  let first = (await expectInline(tail, service)).exit;
-  let second = (await expectInline(tail, new Service('pipe'))).exit;
+  let first = (await expectInline(tail, make(serviceKey, inputService))).exit;
+  let second = (await expectInline(tail, make(serviceKey, new TestService('pipe')))).exit;
   check(first is Success<boolean> && first.value && second is Success<boolean> && !second.value && runs == 2,
     'heterogeneous continuation stack or per-run service');
 
   var successes = 0;
   var recoveries = 0;
-  let failed = flatMap<i32, String, String, Service>(fail<i32, String, Service>('missing'),
-    (_: i32): Effect<String, String, Service> => { successes += 1; return succeed<String, String, Service>('wrong'); });
-  let missing = (await expectInline(failed, service)).exit;
+  let failed = flatMap<i32, String, String, TestService>(fail<i32, String, TestService>('missing'),
+    (_: i32): Effect<String, String, TestService> => { successes += 1; return succeed<String, String, TestService>('wrong'); });
+  let missing = (await expectInline(failed, make(serviceKey, inputService))).exit;
   if (!(missing is Failure<String>)) { throw new Error('typed failure became success'); }
   let reason = missing.cause.reason(0);
   check(reason is Fail<String> && reason.error == 'missing' && successes == 0, 'typed short-circuit');
-  let recover = (e: String): Effect<String, String, Service> => {
+  let recover = (e: String): Effect<String, String, TestService> => {
     recoveries += 1;
-    return succeed<String, String, Service>('recovered:' + e);
+    return succeed<String, String, TestService>('recovered:' + e);
   };
-  let pass = (s: String): Effect<String, String, Service> => succeed<String, String, Service>(s);
+  let pass = (s: String): Effect<String, String, TestService> => succeed<String, String, TestService>(s);
   let handlers = {onSuccess: pass, onFailure: recover};
-  let recovered = (await expectInline(matchEffect<String, String, String, String, Service>(failed, handlers), service)).exit;
+  let recovered = (await expectInline(matchEffect<String, String, String, String, TestService>(failed, handlers), make(serviceKey, inputService))).exit;
   check(recovered is Success<String> && recovered.value == 'recovered:missing', 'matcher did not see E');
   let broken = new Error('thunk');
-  let defect = flatMap<i32, String, String, Service>(head, (_: i32): Effect<String, String, Service> => { throw broken; });
-  let died = (await expectInline(matchEffect<String, String, String, String, Service>(defect, handlers), service)).exit;
+  let defect = flatMap<i32, String, String, TestService>(head, (_: i32): Effect<String, String, TestService> => { throw broken; });
+  let died = (await expectInline(matchEffect<String, String, String, String, TestService>(defect, handlers), make(serviceKey, inputService))).exit;
   if (!(died is Failure<String>)) { throw new Error('defect became success'); }
   let diedReason = died.cause.reason(0);
   check(diedReason is Die && diedReason.defect.same(payload<Error>(broken)) && recoveries == 1, 'matcher caught a defect as E');
 }
 
 async function deepBinds(): Future<void> {
-  let service = new Service('socket');
-  var chain = succeed<i32, String, Service>(0);
-  for (var i = 0; i < 100000; i += 1) { chain = flatMap<i32, i32, String, Service>(chain, increment); }
-  let pure = await expectInline(chain, service);
-  let lazy = await expectInline(dynamic(100000), service);
+  let inputService = new TestService('socket');
+  var chain = succeed<i32, String, TestService>(0);
+  for (var i = 0; i < 100000; i += 1) { chain = flatMap<i32, i32, String, TestService>(chain, increment); }
+  let pure = await expectInline(chain, make(serviceKey, inputService));
+  let lazy = await expectInline(dynamic(100000), make(serviceKey, inputService));
   check(pure.exit is Success<i32> && (pure.exit as Success<i32>).value == 100000 && pure.nativeWaits == 0, 'pure depth');
   check(lazy.exit is Success<i32> && (lazy.exit as Success<i32>).value == 100000 && lazy.nativeWaits == 0, 'dynamic depth');
 }
 
 async function cleanupElects(throwsAtConstruction: boolean): Future<void> {
-  let problem = new Service('domain');
+  let problem = new TestService('domain');
   let broken = new Error('close');
   var releases = 0;
   var observed = 0;
-  let prior = causeOf<Service>(failReason<Service>(problem));
-  let inner = onExit(failCause<i32, Service, null>(prior), (exit: Exit<i32, Service>): Effect<null, Service, null> => {
+  let prior = causeOf<TestService>(failReason<TestService>(problem));
+  let inner = onExit(failCause<i32, TestService, never>(prior), (exit: Exit<i32, TestService>): Effect<null, TestService, never> => {
     releases += 1;
-    if (!(exit is Failure<Service>)) { throw new Error('release did not see body failure'); }
+    if (!(exit is Failure<TestService>)) { throw new Error('release did not see body failure'); }
     let first = exit.cause.reason(0);
-    check(first is Fail<Service> && first.error === problem, 'release did not see original typed failure');
+    check(first is Fail<TestService> && first.error === problem, 'release did not see original typed failure');
     if (throwsAtConstruction) { throw broken; }
-    return die<null, Service, null>(broken);
+    return die<null, TestService, never>(broken);
   });
-  let outer = onExit(inner, (exit: Exit<i32, Service>): Effect<null, Service, null> => {
+  let outer = onExit(inner, (exit: Exit<i32, TestService>): Effect<null, TestService, never> => {
     observed += 1;
     check(electedCleanup(exit, problem, broken), 'outer release lost elected cause');
-    return succeed<null, Service, null>(null);
+    return succeed<null, TestService, never>(null);
   });
-  let done = (await expectInline(outer, null)).exit;
+  let done = (await expectInline(outer, empty())).exit;
   check(electedCleanup(done, problem, broken) && releases == 1 && observed == 1, 'wrong terminal cause or release count');
-  check(prior.length == 1 && prior.reason(0) is Fail<Service>, 'cleanup changed input cause');
+  check(prior.length == 1 && prior.reason(0) is Fail<TestService>, 'cleanup changed input cause');
 }
 
-function electedCleanup(exit: Exit<i32, Service>, domain: Service, broken: Error): boolean {
-  if (!(exit is Failure<Service>) || exit.cause.length != 2) { return false; }
+function electedCleanup(exit: Exit<i32, TestService>, domain: TestService, broken: Error): boolean {
+  if (!(exit is Failure<TestService>) || exit.cause.length != 2) { return false; }
   let first = exit.cause.reason(0);
   let second = exit.cause.reason(1);
-  return first is Die && first.defect.same(payload<Service>(domain)) &&
+  return first is Die && first.defect.same(payload<TestService>(domain)) &&
     second is Die && second.defect.same(payload<Error>(broken));
 }
 
 async function typedCleanup(): Future<void> {
-  let body = fail<i32, i32, null>(7);
+  let body = fail<i32, i32, never>(7);
   let released = combine<i32>(causeOf<i32>(failReason<i32>(7)), causeOf<i32>(failReason<i32>(9)));
-  let two = onExit(body, (_: Exit<i32, i32>): Effect<null, i32, null> => failCause<null, i32, null>(released));
-  let result = (await expectInline(two, null)).exit;
+  let two = onExit(body, (_: Exit<i32, i32>): Effect<null, i32, never> => failCause<null, i32, never>(released));
+  let result = (await expectInline(two, empty())).exit;
   if (!(result is Failure<i32>) || result.cause.length != 2) { throw new Error('cleanup did not dedupe typed reasons'); }
   let first = result.cause.reason(0);
   let second = result.cause.reason(1);
   check(first is Fail<i32> && first.error == 7 && second is Fail<i32> && second.error == 9, 'ordered typed reasons were changed');
 
   let defect = new Error('body');
-  let electValue = onExit(die<i32, i32, null>(defect), (_: Exit<i32, i32>): Effect<null, i32, null> => fail<null, i32, null>(19));
-  let other = (await expectInline(electValue, null)).exit;
+  let electValue = onExit(die<i32, i32, never>(defect), (_: Exit<i32, i32>): Effect<null, i32, never> => fail<null, i32, never>(19));
+  let other = (await expectInline(electValue, empty())).exit;
   if (!(other is Failure<i32>) || other.cause.length != 2) { throw new Error('missing promoted value'); }
   let promoted = other.cause.reason(1);
   check(promoted is Die && promoted.defect.same(payload<i32>(19)), 'cleanup lost promoted primitive type');

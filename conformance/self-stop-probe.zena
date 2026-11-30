@@ -1,3 +1,4 @@
+import {empty} from 'rektide:effna/context';
 import {Completer} from 'zena:async';
 import {Result} from 'zena:core';
 import {JsonArray, JsonObject, stringify} from 'zena:json';
@@ -8,7 +9,7 @@ import {Effect, RestoreInterruptibility, StopController, fail, flatMap, fromFutu
   uninterruptibleMask} from 'rektide:effna/effect';
 
 type Answer = Exit<i32, String>;
-type P = Effect<i32, String, null>;
+type P = Effect<i32, String, never>;
 
 function show(x: Answer): String {
   if (x is Success<i32>) { return `ok:${x.value}`; }
@@ -29,42 +30,42 @@ async function check(mode: String): Future<void> {
   let trace = new JsonArray();
   let gate = new Completer<void>();
   let stop = new StopController();
-  let wait = fromFutureResult<i32, String, null>(async (_: null): Future<Result<i32, String>> => {
+  let wait = fromFutureResult<i32, String, never>(async (): Future<Result<i32, String>> => {
     trace.push('park'); await gate.future; return (true, 1);
   });
   let selfStop = (): void => { trace.push('stop'); stop.stop(); };
   let throwAfterStop = (): i32 => { selfStop(); throw new Error('boom'); };
-  let body = flatMap<i32, i32, String, null>(wait, (_: i32): P => {
+  let body = flatMap<i32, i32, String, never>(wait, (_: i32): P => {
     if (mode == 'bind-throw') { throwAfterStop(); }
     if (mode == 'return-fail' || mode == 'return-success') {
-      return suspend<i32, String, null>((): P => {
+      return suspend<i32, String, never>((): P => {
         selfStop();
-        return if (mode == 'return-fail') fail<i32, String, null>('unused') else succeed<i32, String, null>(7);
+        return if (mode == 'return-fail') fail<i32, String, never>('unused') else succeed<i32, String, never>(7);
       });
     }
     if (mode == 'pending-factory-throw') {
-      return uninterruptible<i32, String, null>(suspend<i32, String, null>((): P => {
+      return uninterruptible<i32, String, never>(suspend<i32, String, never>((): P => {
         selfStop();
-        return interruptibleMask<i32, String, null>((_: RestoreInterruptibility): P => {
+        return interruptibleMask<i32, String, never>((_: RestoreInterruptibility): P => {
           trace.push('factory'); throw new Error('boom');
         });
       }));
     }
-    let effect = sync<i32, String, null>(throwAfterStop);
-    if (mode == 'masked-throw') { return uninterruptible<i32, String, null>(effect); }
+    let effect = sync<i32, String, never>(throwAfterStop);
+    if (mode == 'masked-throw') { return uninterruptible<i32, String, never>(effect); }
     if (mode == 'restored-throw') {
-      return uninterruptibleMask<i32, String, null>((restore: RestoreInterruptibility): P => restore.apply(effect));
+      return uninterruptibleMask<i32, String, never>((restore: RestoreInterruptibility): P => restore.apply(effect));
     }
     return effect;
   });
-  let owned = onExit<i32, String, null>(body, (used: Answer): Effect<null, String, null> => {
+  let owned = onExit<i32, String, never>(body, (used: Answer): Effect<null, String, never> => {
     trace.push(`release:${show(used)}`);
     if (mode == 'cleanup-throw') { throw new Error('close'); }
-    return succeed<null, String, null>(null);
+    return succeed<null, String, never>(null);
   });
   // The native gate parks before the runner attaches the signal. Only then
   // resume: the stop comes from inside the running callback, not the caller.
-  let running = runFutureExit(owned, null, 256, stop.signal);
+  let running = runFutureExit(owned, empty(), 256, stop.signal);
   gate.complete();
   let finished = await running;
   let outcome = new JsonObject(); outcome['kind'] = if (finished is Success<i32>) 'success' else 'failure';

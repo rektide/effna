@@ -5,8 +5,9 @@ description: Release outcomes, architectural decisions, adoption criteria and st
 resource: /ROADMAP.md
 status: proposed
 generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-30 }
 sources:
+  - { resource: "opencode://ses_dd5fbadfeffe4wdIC6RZwr3hd6", title: Qualified context restoration, partial service provision and the remaining scoped acquisition dependency }
   - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Prioritized the runtime controls and derived the bracket from public masks against Effect 4.1.4 }
   - { resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44", title: Qualified the one-file caller without changing the batch path }
   - { resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2", title: Anchored the lifetime briefs in pinned Effect and distinguished late scope registration from application admission }
@@ -49,7 +50,7 @@ The test for this milestone is small: an installed caller composes root and `/ef
 | Chunk | What works now | Completion test |
 |---|---|---|
 | 1. Composition, outcomes and interruption | Stack-safe bind, cause capture/replay, finalization, interruptible regions and both restore masks. Seven direct mask cases and fifteen bracket cases match the pin. | Expose upstream-shaped typed and cause matching, including changing the error type; preserve the ordered pending interruptors across recovery, nested masks and release. Check mixed causes against the pin. |
-| 2. Context and provision | `sync` and `suspend` take zero-argument thunks; native factories still receive an explicit `env`. | Introduce service lookup and scoped override; restore the outer service after success, failure or interrupt. Prove concurrent runs cannot see each other's override. |
+| 2. Context and provision | [Typed services](doc/context.md), immutable bindings, lazy references and a per-run restoration frame. | Passed: nested success, outer recovery after a parked override, isolation across runs, and masked releases around an interrupted provision. Child inheritance awaits supervised fork. |
 | 3. Host suspension, scheduling and runners | Inline execution can hand the *same run* to a live fiber; native future drain, external stop and start hooks have tests. | Qualify the public callback adapter (inline, parked, late and cancelled), explicit yield, per-run scheduling/options and fork/observe. No double resume, lost release or restarted work across any runner boundary. |
 | 4. Structured ownership | A root handle can interrupt and observe one fiber. The lexical bracket releases one handle. | Fork a supervised child; distinguish observing it from joining and replaying its exit. Interrupt the parent with child release held: the parent publishes only after child cleanup. Use the same controls for sequential Scope close and late registration. |
 
@@ -99,7 +100,7 @@ disconnect once before the caller observes interruption. Neither translates
 cancellation into a typed error.
 
 1. **Where must a combined failure be observable?** Callable Scope preserves a typed body failure plus a release fault in `ScopeCleanupError`; interruption plus release faults can require a caller-owned sink. `Program` already carries a structured `Exit` in paired core cases. The interpreted lifetime gate is whether both cancellation cuts preserve the complete cause after release, for an outer finalizer and an independent observer, without a sink. Cancelling the host owner may still propagate native cancellation; observing a fiber's terminal outcome is a different operation.
-2. **How should independently authored services compose?** Environments are explicit records; a callable Layer graph can share a recipe by identity. Keep an explicit environment for the first interpreted file consumer, and test that release sees the service supplied at registration. Record the actual wiring in the maintained downstream. Introduce keyed Context/provision if it removes repeated manual wiring across consumers and lets the compiler reject unmet requirements.
+2. **How should independently authored services compose?** The interpreted file consumer now gets its path from a typed service. The compiler rejects unmet requirements. Next, test registration-time context when a Scope release outlives its local provider. A shared Layer build additionally needs a memoized result and scope ownership for each observer; the archived callable Layer is evidence, not an implementation of that runtime.
 
 Beyond the core, choose a family with a consumer and a test of the whole job: **state and observation** (`Ref`, `SubscriptionRef`, then stream changes) for a live status view; **data and platform** (filesystem, decoding, error mapping) for an ingest tool; **telemetry** for a host that can actually collect spans. Each is a plausible direction. The second consumer determines which comes first. A new evaluator, broad Schema port or Channel implementation needs a demonstrated blocker that the simpler design cannot meet.
 

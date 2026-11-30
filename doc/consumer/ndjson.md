@@ -5,8 +5,9 @@ description: A separate package uses Effna to validate NDJSON incrementally and 
 resource: /doc/consumer/ndjson.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-28 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-30 }
 sources:
+  - { resource: "opencode://ses_dd5fbadfeffe4wdIC6RZwr3hd6", title: Migrated the one-file consumer to a typed path service and exercised the staged caller }
   - resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44"
     title: Qualified the public Program bracket on one descriptor with a live caller and a post-close defect
   - resource: "opencode://ses_e048ffa3fffeJVeYyWmS4kW68N"
@@ -19,15 +20,15 @@ sources:
     title: Requalified the isolated checker and the public import boundary after the workspace relocation
   - resource: "opencode://ses_e08c8e396ffeKdME3SnkBPKWuy"
     title: Ran the standalone checker with syscall tracing and compared its fault channels with pinned Effect
-  - resource: /integration/ndjson/check.sh
+  - resource: /fixtures/callable/integration/ndjson/check.sh
     title: Standalone package setup, fixture checks, and open/read/close verification
-  - resource: /integration/ndjson/faults-probe.zena
+  - resource: /fixtures/callable/integration/ndjson/faults-probe.zena
     title: Typed validation failure and native cancellation, each with a fault after real descriptor release
-  - resource: /integration/ndjson/sequence-probe.zena
+  - resource: /fixtures/callable/integration/ndjson/sequence-probe.zena
     title: Final read with the real descriptor in the unwind of a cancelled flatMapUnion operand
-  - resource: /integration/ndjson/bounded-probe.zena
+  - resource: /fixtures/callable/integration/ndjson/bounded-probe.zena
     title: Last reads and real descriptor closes for the two cancelled files in a bounded batch
-  - resource: /conformance/bounded-files-reference.ts
+  - resource: /fixtures/callable/conformance/bounded-files-reference.ts
     title: Gated per-file results using pinned Effect.forEach and Effect.result
   - resource: /conformance/incremental-lines-reference.ts
     title: Pinned Stream.decodeText and splitLines with scripted pulls, EOF and typed validation
@@ -62,7 +63,7 @@ logs in the printed scratch directory. It copies the consumer to
 `integration/ndjson/` and the [core manifest](../../packages/effna/zena-package.json)
 and `src/` to `packages/effna/`, without a root workspace manifest. Its own
 [manifest](../../integration/ndjson/zena-package.json) resolves the path dependency.
-The [import probe](../../integration/ndjson/package-imports.zena) checks that bare
+The [archived import probe](../../fixtures/callable/integration/ndjson/package-imports.zena) checks that bare
 `rektide:effna` and `rektide:effna/effect` share type identity; a deliberately
 private `rektide:effna/internal/kernel` import must fail. To run the checker
 without tracing, enter `integration/ndjson/` in the scratch tree or this checkout:
@@ -144,7 +145,7 @@ including rejections and missing files. Exit codes and report lines are unchange
 A slot covers the whole incremental file check, including descriptor release.
 Up to two file readers can be active; this is not a parallel-CPU mode.
 
-[`traverseBounded`](../../packages/effna/src/collection.zena) from
+[`traverseBounded` in the callable package](https://github.com/rektide/effna/blob/4dfbe7edc2666f915f01c17a0806361f2e0f8f8a/packages/effna/src/collection.zena) from
 `rektide:effna/collection` takes inputs, a positive limit, and a lazy per-item
 effect factory. It returns an ordered array of typed `Result` values, not
 separate pass/fail buckets. An unexpected error or cancellation stops admission
@@ -154,7 +155,7 @@ that future is not covered.
 
 On pinned Effect 4.1.4 at `82904fe2` the reference is
 `Effect.forEach(files, file => Effect.result(check(file)), { concurrency: 2 })`.
-In the [paired probes](../../conformance/bounded-files-contract.ts), file 2
+In the [paired probes](../../fixtures/callable/conformance/bounded-files-contract.ts), file 2
 finishes its read before file 1 and holds its cleanup gate; file 3 still cannot
 start. After 2 closes, 3 starts and finishes while 1 is still held. The result
 is `[ok(2), rejected(line 2), ok(1)]` in both runtimes. In a fresh cancellation
@@ -166,7 +167,7 @@ sibling before reporting the original defect, not a typed file rejection.
 The Linux trace adds two **host checks**, not comparisons of OS behavior with
 Effect. The opt-in CLI's mixed batch matches the sequential stdout and closes
 every opened fixture once before the first report. The
-[bounded cancellation probe](../../integration/ndjson/bounded-probe.zena)
+[bounded cancellation probe](../../fixtures/callable/integration/ndjson/bounded-probe.zena)
 parks two reads with actual descriptors, then lets each read real fixture bytes
 in its cancellation cleanup. Both descriptors close once before native
 interruption is reported, and the tail path is never opened.
@@ -208,7 +209,7 @@ below are separate evidence.
 
 ## Cancellation during a composed read
 
-The [sequencing probe](../../integration/ndjson/sequence-probe.zena) uses the
+The [sequencing probe](../../fixtures/callable/integration/ndjson/sequence-probe.zena) uses the
 checker's `openInput` and `provideScoped` around a `flatMapUnion`. It parks the read
 operand and cancels its owner, then holds native cancellation cleanup at a gate
 before the operand's final use of `Input`. On the original implementation the
@@ -225,7 +226,7 @@ a nonempty read on that descriptor, exactly one close, then the observer's
 native interruption report. Validation never starts. This is a controlled
 cancellation cut, not a test of a production filesystem read timing out.
 
-[Callable tests](../../packages/effna/test/sequence_test.zena) also reproduce
+[Callable tests](../../fixtures/callable/packages/effna/test/sequence_test.zena) also reproduce
 early release in both `flatMap` variants, from either operand position; the
 same direct body passes. The second-operand cut starts after a first operand
 that really suspends and returns successfully. The probe does not cover
@@ -234,7 +235,7 @@ settles.
 
 ## Callable scope: body result and release faults
 
-[The fault probe](../../integration/ndjson/faults-probe.zena) closes the real
+[The fault probe](../../fixtures/callable/integration/ndjson/faults-probe.zena) closes the real
 descriptor and then injects a release defect; it does not simulate a failed
 OS close. The actual line-2 rejection remains in `ScopeCleanupError.bodyResult`
 and the original release error is in `.releases`. When an owned worker is
@@ -294,6 +295,7 @@ and explicitly drains it on release. Moving the descriptor with `disown` and
 
 The scanner needs only a pull function, the line validator only a line and its
 number, and the provider only a path. [Composition](../../integration/ndjson/check.zena)
-widening still needs one `mapError` for acquisition. None of this requires
-keyed lookup or a Layer graph; keep explicit environments unless independently
-written services cause repeated wiring across consumers.
+widening still needs one `mapError` for acquisition. The one-file program now
+reads a [typed path service](../context.md) at open and close. Its caller
+supplies `make(filePath, new FilePath(path))`; the scanner and validator still
+take ordinary arguments. No Layer graph is needed to own this one descriptor.

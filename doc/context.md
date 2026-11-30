@@ -1,0 +1,58 @@
+---
+type: Guide
+title: Context and service requirements
+description: How to bind a service, discharge its requirement, and distinguish fiber-local provision from resource ownership.
+resource: /doc/context.md
+status: exploratory
+generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-30 }
+sources:
+  - { resource: "opencode://ses_dd5fbadfeffe4wdIC6RZwr3hd6", title: Ported Context and compared service aliasing, reference caching and local recovery with the pin }
+  - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Context.ts", title: Key evaluation, lookup, reference defaults and merge }
+  - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/test/Context.test.ts", title: Pinned observable behavior and implementation-specific tests }
+---
+
+# Context and service requirements
+
+`Effect<A,E,R>` needs the services named by `R`. `Context<R>` supplies them. Use a distinct nominal identifier for each service, even when two services return the same type. The identifier is for the compiler; the key string is for lookup. Export the key from the module that owns the service so callers agree on both.
+
+```zena
+import {Service, empty, make} from 'rektide:effna/context';
+import {Effect, provideService, runFutureExit, service} from 'rektide:effna';
+
+final class Reader {}
+let reader = new Service<Reader, String>('app/Reader');
+
+export async function main(): Future<void> {
+  let read: Effect<String, never, Reader> = service(reader);
+  await runFutureExit(read, make(reader, 'disk'));
+  let local: Effect<String, never, never> = provideService(read, reader, 'memory');
+  await runFutureExit(local, empty());
+}
+```
+
+The same `read` description ran twice. `runFutureExit(read, empty())` is a compile error. Unlike a key in TypeScript, a Zena key isn't itself an Effect: `service(key)` builds the lazy read. Use `serviceAs<I,S,E>(key)` when composing with an existing error channel. A missing binding is still a defect, never a typed failure.
+
+## Using Context without a runner
+
+- `empty()` has type `Context<never>`; `make(key, value)` has type `Context<I>`. `add<R,I,S>(ctx, key, value)` and `merge<R,I>(left, right)` return `Context<R | I>`. Pass the input type arguments on preview.1: a named, bounded result type lets the compiler lower unions that simplify, such as `never | Reader`.
+- `get(ctx, key)` requires `I extends R`. `getUnsafe(ctx, key)` does the same lookup without the static membership check. Missing a required service throws `Service not found: <id>`. A separately constructed key with the same string reads the binding. Reusing a string with an incompatible declared shape is a programming error; the Zena implementation checks the boxed shape before returning a value.
+- `keys()` follows insertion order. Replacing a service keeps its position, and the right operand wins a merge. Neither operand changes. Merging with `empty()` returns the original context in the ordinary union-result type.
+- A `Reference<S>` is a `Service<never,S>`. Bind it at that type for generic argument inference: `let label: Service<never, String> = new Reference<String>('label', () => 'default');`. A present value, even `null`, suppresses the default. An absent reference calls its factory on first read and caches the successful result **on the reference**, across contexts and runs. A thrown default can be retried. Another reference with the same string shares explicit bindings but has its own default cache.
+
+## What happens during provision
+
+[Effect 4.1.4](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L2273-L2295) saves the fiber's previous context, installs the updated one, and restores the previous context on exit. Effna's `LocalContext` instruction pushes a `RestoreContext` frame on that run's existing stack. A parked run keeps the frame. A finalizer inside the provision sees the override; a finalizer or recovery outside sees the previous context. `provideContext` merges bindings into the current context; it doesn't discard unrelated ambient services.
+
+The [paired caller](../conformance/context-probe.zena) and [upstream reference](../conformance/context-reference.ts) exercise a parked override: the concurrent reader gets `disk`, the resumed inner reader gets `memory`, and its outer handler recovers `bad` by reading `disk`. [Service tests](../packages/effna/test/service_test.zena) also cover nested success, interruption between releases and two different requirements.
+
+For a `Reader | Count` program, `provideServiceRemaining` can supply `Reader` and return `Effect<A,E,Count>`. Its bound requires the old `R` to fit within `I | Rest`. Zena checks that claim; it does not compute the minimal remainder as TypeScript's `Exclude<R,I>` does. `widenServices` lets two invariant operands declare a common requirement before composition; it cannot remove one. See the [positive two-service program](../packages/effna/test/service_test.zena) and [compiler rejections](../packages/effna/typetest/kernel-negative.ts). Use reference-type identifiers for unions; implementation values may be primitives.
+
+## Deferred upstream tests and dependencies
+
+| Upstream behavior | What is still needed here |
+|---|---|
+| `fiberCached` invalidation; depth/rebase and warm/cold overlay tests | Effna uses a private copy-on-write ordered map. Lookups are hash-based; add copies the table and nonempty merge copies both. There is no fiber service cache or overlay representation to invalidate or rebase. |
+| `mapUnsafe`, pick/omit, equality, JSON and Redactable | Only typed lookup, size and ordered keys are exposed. The other collection operations and the Equal/Redactable protocols aren't part of this port. |
+| Inherited context in a forked child | Independent root runs are tested. Parent-supervised fork and inherited child runtime state aren't implemented. |
+| [Scoped acquisition](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L4242-L4257) | Next: a sequential Scope that registers multiple releases, closes with the owner's `Exit`, and handles late registration. Capture the current context at registration and reinstall it at release. The lexical bracket owns one handle; local provision alone does not register cleanup. |
+| [Shared Layer build](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/Layer.ts#L236-L274) | Needs Scope ownership plus a memo map with a shared, effect-aware deferred result and observer lifetime. A Zena `Completer` can wake waiters; by itself it does not implement those ownership rules. |

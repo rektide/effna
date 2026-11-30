@@ -5,8 +5,9 @@ description: Verified runner and bracket behavior, plus a staged single-file NDJ
 resource: /HANDOFF.md
 status: ready
 generated: { by: "model:openai/gpt-6.2-astra#xhigh", at: 2026-11-28 }
-updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-30 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-30 }
 sources:
+  - { resource: "opencode://ses_dd5fbadfeffe4wdIC6RZwr3hd6", title: Compared Context and fiber-local provision and established the remaining Scope and Layer prerequisites }
   - { resource: "opencode://ses_dd62f7325ffe2qAA1RoXHITxbG", title: Reproduced the core parity review's mismatches and qualified the corrections against the pinned source and staged package }
   - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Generalized interruption regions and reproduced and fixed a stop lost during finalizer recovery }
   - { resource: "opencode://ses_dde7c1c83ffeq8w6OxYQnI8g44", title: Qualified the public bracket with a real NDJSON descriptor from the staged source archive }
@@ -19,6 +20,8 @@ sources:
 ---
 
 # One public Effect
+
+**Current cut: [Context and local provision](doc/context.md).** Runners take `Context<R>`, and native factories take no environment argument. The registry, local restoration and remaining requirement have runtime and compiler tests. The differential suite now has 49 `MATCH` and two line-decoder `ADAPTED` cases. Next: sequential Scope registration and close, including reinstalling registration-time services. The earlier cuts below describe the baselines before Context.
 
 **At `c0973afc` the cut is complete.** Both package entries export the kernel’s `Effect<A,E,R>`. The [installed caller](conformance/base-probe.zena) builds with the root entry and composes with `/effect`: no work during construction, `Success(21)` with one continuation on success, `Fail("bad")` with none on failure. `/program`, `p(null)`, and a private kernel import all fail compilation from the archive. See the [package check](integration/package/README.md).
 

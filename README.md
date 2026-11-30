@@ -9,8 +9,9 @@ generated:
   at: 2026-11-19
 updated:
   by: model:openai/gpt-6.2-astra
-  at: 2026-11-28
+  at: 2026-11-30
 sources:
+  - { resource: "opencode://ses_dd5fbadfeffe4wdIC6RZwr3hd6", title: Replaced raw run environments with typed Contexts and verified local provision }
   - resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9"
     title: Shipped one public Effect and compared the installed base caller with pinned upstream
   - resource: "opencode://ses_df55df372ffe0n4y1lkV3vMbc2"
@@ -51,17 +52,18 @@ Effna is an experimental Zena port of [Effect 4.1.4](https://github.com/Effect-T
 
 ```zena
 import {Effect, flatMap, runFutureExit, succeed, sync} from 'rektide:effna';
+import {empty} from 'rektide:effna/context';
 import {Success} from 'rektide:effna/exit';
 
 export async function main(): Future<void> {
-  let p = flatMap<i32, i32, String, null>(sync<i32, String, null>(() => 20),
-    (n: i32): Effect<i32, String, null> => succeed<i32, String, null>(n + 1));
-  let result = await runFutureExit(p, null);
+  let p = flatMap<i32, i32, String, never>(sync<i32, String, never>(() => 20),
+    (n: i32): Effect<i32, String, never> => succeed<i32, String, never>(n + 1));
+  let result = await runFutureExit(p, empty());
   if (result is Success<i32>) { console.log(result.value); } // 21
 }
 ```
 
-`sync` and `suspend` take zero-argument thunks. Use `fromFutureResult` to start native work with the run's environment. A live caller receives `Success(value)` or `Failure(cause)` after cleanup. [`/exit`](packages/effna/src/exit.zena), [`/cause`](packages/effna/src/cause.zena) and [`/fiber`](packages/effna/src/fiber.zena) expose the outcome and fiber types.
+`R` names the services the program still needs; `never` means none. Read a service with `service(key)`, supply it with `provideService`, and use `fromFutureResult(() => …)` to start native work. See [Context and service requirements](doc/context.md). A live caller receives `Success(value)` or `Failure(cause)` after cleanup. [`/exit`](packages/effna/src/exit.zena), [`/cause`](packages/effna/src/cause.zena) and [`/fiber`](packages/effna/src/fiber.zena) expose the outcome and fiber types.
 
 ## Workspace and package
 

@@ -5,8 +5,9 @@ description: Compose lazy typed programs, own their runs, and observe complete f
 resource: /doc/effect.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-20 }
-updated: { by: "model:openai/gpt-6.2-sol#xhigh", at: 2026-11-30 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-30 }
 sources:
+  - { resource: "opencode://ses_dd5fbadfeffe4wdIC6RZwr3hd6", title: Migrated the runner, bracket and native examples to typed services }
   - { resource: "opencode://ses_dd62f7325ffe2qAA1RoXHITxbG", title: Verified fresh self-stop and changed-channel matchers against pinned Effect and the staged Effna package }
   - { resource: "opencode://ses_ddbb6d889ffeupTiGZIDa0f2E9", title: Compared direct mask and restore operations and used them to derive the resource bracket }
   - resource: "opencode://ses_dde9ce34affeSRMhAPF0x9FgZc"
@@ -23,7 +24,7 @@ sources:
 
 # Using Effect in Effna
 
-Import `Effect<A,E,R>` from `rektide:effna`. It describes a success type `A`, typed error `E`, and explicit environment `R`. Building and composing a description does not start it. Use `sync` for synchronous work, `suspend` for lazy construction, and `fromFutureResult(env => …)` for a native operation. Give `fromFutureResult` a factory that starts the operation when called and returns the actual future through cleanup; it does not supervise detached work.
+Import `Effect<A,E,R>` from `rektide:effna`. It describes a success type `A`, typed error `E`, and required services `R`. A runner takes a [Context](context.md) containing those services. Building and composing a description does not start it. Use `sync` for synchronous work, `suspend` for lazy construction, and `fromFutureResult(() => …)` for a native operation. Give `fromFutureResult` a factory that starts the operation when called and returns the actual future through cleanup; it does not supervise detached work.
 
 Run [the one-retry example](../examples/retry.zena) with `zena run examples/retry.zena`. `catchIf` checks the first `Fail` and, on `busy`, resumes with the original description once. A predicate miss keeps the whole cause intact; a `Die` skips typed recovery and retags any `Fail` reasons as defects. `mapError` instead maps every `Fail`, and `flatMapWiden` takes explicit injections from each branch's error type into one common type.
 
@@ -36,10 +37,10 @@ Use `matchEffect(p, {onSuccess, onFailure})` when both branches return effects. 
 ```zena
 import {Effect, matchEffect, succeed} from 'rektide:effna';
 
-function defaultCount(p: Effect<i32, String, null>): Effect<i32, never, null> {
-  return matchEffect<i32, i32, String, never, null>(p, {
-    onSuccess: (n: i32): Effect<i32, never, null> => succeed<i32, never, null>(n),
-    onFailure: (_: String): Effect<i32, never, null> => succeed<i32, never, null>(0),
+function defaultCount(p: Effect<i32, String, never>): Effect<i32, never, never> {
+  return matchEffect<i32, i32, String, never, never>(p, {
+    onSuccess: (n: i32): Effect<i32, never, never> => succeed<i32, never, never>(n),
+    onFailure: (_: String): Effect<i32, never, never> => succeed<i32, never, never>(0),
   });
 }
 ```
@@ -50,19 +51,19 @@ function defaultCount(p: Effect<i32, String, null>): Effect<i32, never, null> {
 
 For lower-level ownership code, use `uninterruptibleMask(restore => …)` to protect registration and `restore.apply(p)` for work that should inherit the caller’s interruptibility. This is the Zena spelling of upstream `restore(p)`: inside an already protected caller it leaves `p` protected. `interruptible(p)` explicitly enables delivery, `uninterruptible(p)` postpones it, and `interruptibleMask` provides the reverse region with a restore handle. Restoration also runs on failure. A pending stop can survive successful local recovery in cleanup; see the [paired mask traces](../conformance/mask-reference.ts). The bracket below is derived from these controls.
 
-Use `acquireUseRelease` when one effect owns the handle for exactly one use. For example, give a file check lazy open, count and close operations. All three see the same path environment; the caller gets the count only after close finishes.
+Use `acquireUseRelease` when one effect owns the handle for exactly one use. For example, give a file check lazy open, count and close operations. The caller gets the count only after close finishes. The [one-file checker](../integration/ndjson/check.zena) reads a path service at both open and release; a caller that already has the path can capture it directly:
 
 ```zena
 import {Result} from 'zena:core';
 import {Exit} from 'rektide:effna/exit';
 import {Effect, acquireUseRelease, fromFutureResult} from 'rektide:effna/effect';
 
-function checkFile(open: (path: String) => Future<Result<i32, String>>,
+function checkFile(path: String, open: (path: String) => Future<Result<i32, String>>,
     count: (fd: i32) => Future<Result<i32, String>>,
-    close: (fd: i32) => Future<Result<null, String>>): Effect<i32, String, String> {
-  return acquireUseRelease<i32, i32, String, String>(fromFutureResult<i32, String, String>(open),
-    (fd: i32) => fromFutureResult<i32, String, String>((_: String) => count(fd)),
-    (fd: i32, used: Exit<i32, String>) => fromFutureResult<null, String, String>((_: String) => close(fd)));
+    close: (fd: i32) => Future<Result<null, String>>): Effect<i32, String, never> {
+  return acquireUseRelease<i32, i32, String, never>(fromFutureResult<i32, String, never>(() => open(path)),
+    (fd: i32) => fromFutureResult<i32, String, never>(() => count(fd)),
+    (fd: i32, used: Exit<i32, String>) => fromFutureResult<null, String, never>(() => close(fd)));
 }
 ```
 
@@ -78,9 +79,10 @@ Choose one `E` and one `R` for all three Programs; use `mapError` to inject dist
 import {Die, Fail, Interrupt} from 'rektide:effna/cause';
 import {Failure} from 'rektide:effna/exit';
 import {Effect, runFutureExit} from 'rektide:effna/effect';
+import {empty} from 'rektide:effna/context';
 
-async function report(p: Effect<i32, String, null>): Future<void> {
-  let answer = await runFutureExit(p, null);
+async function report(p: Effect<i32, String, never>): Future<void> {
+  let answer = await runFutureExit(p, empty());
   if (answer is Failure<String>) {
     for (var i = 0; i < answer.cause.length; i += 1) {
       let reason = answer.cause.reason(i);
@@ -116,10 +118,11 @@ Keep a `StopController` with the code that decides when work should stop. Pass i
 ```zena
 import {Exit} from 'rektide:effna/exit';
 import {Effect, StopController, runFutureExit} from 'rektide:effna/effect';
+import {empty} from 'rektide:effna/context';
 
-function stopAfterStart(p: Effect<i32, String, null>): Future<Exit<i32, String>> {
+function stopAfterStart(p: Effect<i32, String, never>): Future<Exit<i32, String>> {
   let controller = new StopController();
-  let running = runFutureExit(p, null, 256, controller.signal);
+  let running = runFutureExit(p, empty(), 256, controller.signal);
   controller.stop();
   return running; // Preserve the runner's drain boundary for the caller.
 }
@@ -141,12 +144,13 @@ Pass a synchronous `onFiberStart` as the optional fifth argument when the host n
 import {Exit} from 'rektide:effna/exit';
 import {Fiber} from 'rektide:effna/fiber';
 import {Effect, StopSignal, runFutureExit} from 'rektide:effna/effect';
+import {empty} from 'rektide:effna/context';
 
 final class CheckButton {
   var handle: Fiber<i32, String>? = null;
 
-  start(p: Effect<i32, String, null>, signal: StopSignal?): Future<Exit<i32, String>> {
-    return runFutureExit(p, null, 256, signal, (fiber: Fiber<i32, String>): void => {
+  start(p: Effect<i32, String, never>, signal: StopSignal?): Future<Exit<i32, String>> {
+    return runFutureExit(p, empty(), 256, signal, (fiber: Fiber<i32, String>): void => {
       this.handle = fiber;
     });
   }

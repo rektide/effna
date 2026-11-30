@@ -5,7 +5,9 @@ description: How a private Park ticket separates a result offer from draining na
 resource: /doc/architecture/native-park.md
 status: exploratory
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-24 }
+updated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-30 }
 sources:
+  - { resource: "opencode://ses_dd5fbadfeffe4wdIC6RZwr3hd6", title: Replaced raw native environments with service lookup before entering the native leaf }
   - resource: "opencode://ses_df514a376ffeMSF0qz91c9fps0"
     title: Traced the current Program native path against the kernel, Zena runtime, and gated test witnesses
   - resource: /packages/effna/src/internal/kernel.zena
@@ -24,7 +26,7 @@ sources:
 
 ## Offer, settlement, and drain
 
-Public [`fromFutureResult`](../../packages/effna/src/internal/future-result.zena#L4-L16) adapts a lazy `env => Future<Result<A,E>>` factory. Private `fromNative` lowers it through `fromCallback` to a `Native` instruction. The detached driver creates a fresh `Park` for **each evaluation of the leaf**, installs it in the `Run`, then spawns one member in the ticket's child `TaskGroup`. Registration, including the call to `op(env)`, starts **inside that member's scope**, not in the host caller or under a shield. Only the waits on already-started work are shielded: the operation can receive cancellation, but neither the forwarding waiter nor the member mistakes cancellation of its own await for completion of the work. See the [kernel](../../packages/effna/src/internal/kernel.zena#L220-L319) and pinned [Zena `TaskGroup.spawn` and `join`](https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/stdlib/zena/async.zena#L344-L409).
+Public [`fromFutureResult`](../../packages/effna/src/internal/future-result.zena) adapts a lazy `() => Future<Result<A,E>>` factory. A caller needing a [service](../context.md) reads it first and captures the value in the factory. Private `fromNative` lowers the factory through `fromCallback` to a `Native` instruction. The detached driver creates a fresh `Park` for **each evaluation of the leaf**, installs it in the `Run`, then spawns one member in the ticket's child `TaskGroup`. Registration, including the call to `op()`, starts **inside that member's scope**, not in the host caller or under a shield. Only the waits on already-started work are shielded: the operation can receive cancellation, but neither the forwarding waiter nor the member mistakes cancellation of its own await for completion of the work. See the [kernel](../../packages/effna/src/internal/kernel.zena) and pinned [Zena `TaskGroup.spawn` and `join`](https://github.com/elematic/zena/blob/7e040feb3c2d78aa2479640be43fb4dfecd51946/packages/stdlib/zena/async.zena#L344-L409).
 
 ```mermaid
 flowchart TD

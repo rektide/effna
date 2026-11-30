@@ -1,0 +1,105 @@
+import {OrderedHashMap} from 'zena:collections';
+
+symbol create;
+symbol absent;
+export symbol bindings;
+
+final class Slot<S> { value: S; new(this.value); }
+
+/** I identifies a requirement; S is the shape of its implementation. */
+export class Service<I, S> {
+  key: String;
+  new(this.key);
+  [absent](): S {
+    throw new Error(if (this.key == '') 'Service not found' else `Service not found: ${this.key}`);
+  }
+}
+
+/** Defaults belong to the reference, not to a context or a string id. */
+export final class Reference<S> extends Service<never, S> {
+  defaultValue: () => S;
+  var #cached: Slot<S>? = null;
+  new(key: String, this.defaultValue) : super(key);
+  [absent](): S {
+    let cached = this.#cached;
+    if (cached != null) { return cached.value; }
+    let value = this.defaultValue();
+    this.#cached = new Slot<S>(value);
+    return value;
+  }
+}
+
+// The interpreter needs just the bindings; the public facade keeps their
+// type witness. The ordered map never escapes or mutates after publication.
+type Table = OrderedHashMap<String, anyref>;
+export final class Bindings {
+  #table: Table;
+  new [create](table: Table) : #table = table;
+  size: i32 { get { return this.#table.size; } }
+  keys(): Iterator<String> { return this.#table.keys(); }
+  read<I, S>(key: Service<I, S>): S {
+    if (let (true, slot) = this.#table.get(key.key)) {
+      if (slot is Slot<S>) { return slot.value; }
+      throw new Error(`Incompatible service shape: ${key.key}`);
+    }
+    return key.[absent]();
+  }
+  #copyInto(table: Table): void {
+    for (let entry in this.#table) { table[entry.key] = entry.value; }
+  }
+  add<I, S>(key: Service<I, S>, value: S): Bindings {
+    let table = new OrderedHashMap<String, anyref>();
+    this.#copyInto(table);
+    table[key.key] = new Slot<S>(value);
+    return new Bindings.[create](table);
+  }
+  merge(other: Bindings): Bindings {
+    if (this.size == 0) { return other; }
+    if (other.size == 0) { return this; }
+    let table = new OrderedHashMap<String, anyref>();
+    this.#copyInto(table);
+    other.#copyInto(table);
+    return new Bindings.[create](table);
+  }
+}
+
+export final class Context<R> {
+  #bindings: Bindings;
+  new [create](store: Bindings) : #bindings = store;
+  [bindings](): Bindings { return this.#bindings; }
+  size: i32 { get { return this.#bindings.size; } }
+  keys(): Iterator<String> { return this.#bindings.keys(); }
+}
+
+let vacant = new Bindings.[create](new OrderedHashMap<String, anyref>());
+let emptyContext = new Context<never>.[create](vacant);
+export function empty(): Context<never> { return emptyContext; }
+
+export function make<I, S>(key: Service<I, S>, value: S): Context<I> {
+  return new Context<I>.[create](vacant.add<I, S>(key, value));
+}
+
+// Naming the bounded output avoids a preview.1 lowering failure when the
+// union simplifies (e.g. never | Reader). Call with explicit input types.
+export function add<R extends anyref, I extends anyref, S, Out extends R | I = R | I>(self: Context<R>, key: Service<I, S>, value: S): Context<Out> {
+  return new Context<Out>.[create](self.[bindings]().add<I, S>(key, value));
+}
+
+export function get<R, I extends R, S>(self: Context<R>, key: Service<I, S>): S {
+  return self.[bindings]().read<I, S>(key);
+}
+
+export function getUnsafe<R, I, S>(self: Context<R>, key: Service<I, S>): S {
+  return self.[bindings]().read<I, S>(key);
+}
+
+function retype<R>(candidate: anyref, store: Bindings): Context<R> {
+  if (candidate is Context<R>) { return candidate; }
+  return new Context<R>.[create](store);
+}
+
+export function merge<R extends anyref, I extends anyref, Out extends R | I = R | I>(self: Context<R>, other: Context<I>): Context<Out> {
+  if (self.size == 0) { return retype<Out>(other, other.[bindings]()); }
+  if (other.size == 0) { return retype<Out>(self, self.[bindings]()); }
+  return new Context<Out>.[create](self.[bindings]().merge(other.[bindings]()));
+}

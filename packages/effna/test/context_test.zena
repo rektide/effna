@@ -1,0 +1,55 @@
+import {equal} from 'zena:assert';
+import {suite, test} from 'zena:test';
+import {Context, Service, Reference, empty, make, add, merge, get, getUnsafe} from 'rektide:effna/context';
+
+final class Reader {}
+final class Count {}
+
+export let tests = suite('Context', () => {
+  let reader = new Service<Reader, String>('Reader');
+  let alias = new Service<Reader, String>('Reader');
+  let count = new Service<Count, i32>('Count');
+
+  test('string ids alias; add and right-biased merge leave their sources intact', () => {
+    let disk = make(reader, 'disk');
+    let base = add<Reader, Count, i32>(disk, count, 42);
+    let overrides = make(alias, 'memory');
+    let merged = merge<Reader | Count, Reader>(base, overrides);
+    equal(get(merged, reader), 'memory');
+    equal(get(merged, count), 42);
+    equal(get(base, alias), 'disk');
+    equal(disk.size, 1);
+    equal(overrides.size, 1);
+    var order = '';
+    for (let key in merged.keys()) { order += key; }
+    equal(order, 'ReaderCount');
+  });
+
+  test('empty is an identity on both sides', () => {
+    let source = make(reader, 'disk');
+    equal(merge<never, Reader>(empty(), source) === source, true);
+    equal(merge<Reader, never>(source, empty()) === source, true);
+    equal(get(add<never, Reader, String>(empty(), reader, 'first'), reader), 'first');
+  });
+
+  test('a reference caches its first successful default on the key', () => {
+    var calls = 0;
+    let ref: Service<never, Reader> = new Reference<Reader>('ref', (): Reader => { calls += 1; return new Reader(); });
+    let supplied = new Reader();
+    equal(get(make(ref, supplied), ref) === supplied, true);
+    equal(calls, 0);
+    let first = get(empty(), ref);
+    equal(get(make(count, 0), ref) === first, true);
+    equal(calls, 1);
+    let alias: Service<never, Reader> = new Reference<Reader>('ref', () => supplied);
+    equal(get(empty(), alias) === supplied, true);
+    equal(get(make(ref, first), alias) === first, true);
+  });
+
+  test('bound null suppresses a default; a missing required key names its id', () => {
+    let ref: Service<never, String?> = new Reference<String?>('label', (): String? => 'fallback');
+    equal(get(make<never, String?>(ref, null), ref) == null, true);
+    let error = try { getUnsafe(empty(), reader) } catch (e) { e.message };
+    equal(error, 'Service not found: Reader');
+  });
+});

@@ -3,13 +3,24 @@
   "version": "0.1.0",
   "description": "Composable, lazy Zena programs with typed failures and explicit services, effect inspired",
   "main": "effect",
-  "exports": {"effect": {}, "exit": {}, "cause": {}, "fiber": {}, "context": {}},
-  "files": ["src"],
+  "exports": {
+    "effect": {},
+    "exit": {},
+    "cause": {},
+    "fiber": {},
+    "context": {}
+  },
+  "files": [
+    "src"
+  ],
   "scripts": {
     "test": {
       "type": "zena:test",
       "tests": "test/*_test.zena",
-      "files": ["src/**/*.zena", "test/**/*.zena"]
+      "files": [
+        "src/**/*.zena",
+        "test/**/*.zena"
+      ]
     }
   }
 }

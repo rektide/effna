@@ -12,9 +12,11 @@ sources:
 
 # Zena wants
 
+The open typing question is how to infer which services remain after provision. On Zena `0.0.2-preview.1`, prototypes already infer two distinct service requirements and preserve different failure values. The compiler reports below cover the cases that still fail.
+
 ## The TypeScript we want callers to be able to write
 
-Here is one example covering all three requests, checked against Effect 4.1.4. `Effect<A, E, R>` describes a success value, possible typed errors, and required services. `Reader` and `Logger` are distinct service identifiers; `reader` and `logger` are their keys.
+This example is checked against Effect 4.1.4. `Effect<A, E, R>` describes a success value, possible typed errors, and required services. `Reader` and `Logger` are distinct service identifiers; `reader` and `logger` are their keys.
 
 ```ts
 import * as E from "effect/Effect"
@@ -61,28 +63,20 @@ For example, a file checker needs a reader and a logger. A test supplies an in-m
 
 Scope is another use for the same rule: `scoped` owns cleanup at runtime; its return type should remove `Scope` and preserve everything else the program needs. The [Context guide](context.md#what-partial-provision-means-for-a-caller) documents which Zena signatures we tried. We have a working explicit remainder and no verified generic inferred subtraction; those tests do not rule out another encoding.
 
-## Infer what two steps need when they are put together
-
-Reading a file needs a reader; logging its length needs a logger. Writing `flatMap(readFile, logLength)` should give me a program that needs **both**, without changing the declared type of either step. This is the other half of the first request: composition adds requirements; provision removes them. The [current two-service test](../packages/effna/test/service_test.zena) has to widen each step to `Reader | Count` before combining them. [Upstream `flatMap`](https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L1876-L1885) takes separate requirement types and returns their union.
-
-**Acceptance:** infer both requirements, collapse duplicate requirements, and allow a step needing no services to compose without annotation. Running the result with only one of two distinct required services must still be rejected. This is a goal for the library signature and compiler together; the current single-`R` signature alone does not establish a missing Zena language feature.
-
-**What Zena already does:** In an isolated copy of the kernel, a `bind` with two input requirement types and return type `Effect<B,E,I | J>` inferred `Reader | Logger`, ran with both bindings, and correctly rejected a reader-only context. The *same* implementation hit a compiler lowering error when called with `Reader | Reader` or `Reader | never`. The narrower ask is for those valid specializations to compile as reliably as the distinct-key case. Reproduce all four with `sh design/execution/witness/wants/requirements.sh` ([probe](../design/execution/witness/wants/requirements.sh)).
-
-## Keep different failure types when composing steps
-
-**The behavioral request is achievable in Zena today.** A [tested library helper](../design/execution/witness/wants/tagged-errors.zena) accepts `bindEither(read, parse)` with no type arguments or caller-written conversions. It uses the existing `flatMapWiden` and returns `First<i32> | Second<String>`. Both failures keep their values: the test recovers `42` from the first branch and `"syntax"` from the second. Run `zena run --no-cache design/execution/witness/wants/tagged-errors.zena`.
-
-**The remaining difference is the type the handler receives.** In the TypeScript example `err` is the original `number | string`; the handler narrows it directly with `typeof`. The tagged Zena handler tests `First` or `Second` and reads `.value`. The specific declaration `type Mixed = i32 | String;` is rejected on preview.1: `Union types cannot mix primitive types with reference types`. A raw mixed union would match the TypeScript interface more closely; keeping both errors without caller conversions does **not** require it.
-
 ## Preview.1 compiler reports
 
-These have smaller reproductions than the language requests above. I'd report the cast trap first because the compiler accepts the program.
+The cast trap is the first one to report: the compiler accepts the program and emits code that fails at runtime.
 
 | Caller | Observed on preview.1 | Expected |
 |---|---|---|
 | [Read a `Box<Reader>` through `Box<Reader \| Rest>` with `Rest = never`](../design/execution/witness/context-remainder/collapsed-union.zena) | Compiles, then traps on a Wasm cast. This example uses no Effna code. | Print `disk`: removing `never` should preserve the box's type at runtime. |
+| [Compose two steps with `Reader \| Reader` or `Reader \| never`](../design/execution/witness/wants/requirements.sh) | The same `bind` that infers two distinct services hits a compiler error when the result simplifies to one. | Infer `Reader` in both cases and run with a reader alone. |
 | [Add the first service to `empty()`, or merge `empty()` with a one-service context](../design/execution/witness/context-review/compiler.ts) | Omitting the type arguments produces an internal compiler error; the explicit calls run. | Infer the one-service result, or issue an ordinary diagnostic if inference is insufficient. |
 | [Pass a `Reference<String>` directly to `service`](../design/execution/witness/context-review/compiler.ts) | Inference fails; assigning the same reference to `Service<never, String>` first works. | Infer the value type and empty requirement from the declared parent type. |
 
-A related [matcher example](effect.md#handle-or-replace-typed-failures) needs explicit type arguments for an inline record of callbacks even though separately binding the annotated handlers can work. That's a smaller inference request. The [service-key identity pitfall](context.md) belongs with the registry design: both Zena and pinned Effect can accept a related identifier type whose runtime key string is missing.
+A related [matcher example](effect.md#handle-or-replace-typed-failures) needs explicit type arguments for an inline record of callbacks even though separately binding the annotated handlers can work. That's a smaller inference request.
+
+## Already demonstrated in Zena
+
+- **Combining distinct service requirements:** A [prototype `bind`](../design/execution/witness/wants/requirements.sh) inferred `Reader | Logger` from independently typed steps and rejected a reader-only context. Effna's shipped `flatMap` still takes one common requirement; the compiler report above identifies the cases that failed with the proposed signature.
+- **Preserving both errors:** A [prototype `bindEither`](../design/execution/witness/wants/tagged-errors.zena) preserved both `42` and `"syntax"` without caller-written conversions. Zena handlers inspect `First<i32>` or `Second<String>` to recover the value. TypeScript handlers can inspect a raw `number | string` directly; Zena rejects `i32 | String`, but Effna can preserve the errors with tags today.

@@ -5,8 +5,10 @@ description: A source tour of the Effect 4.1.4 fiber loop, from flatMap construc
 resource: /doc/architecture/upstream-effect-interpreter.md
 status: draft
 generated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-11-30 }
+updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-12-07 }
 sources:
   - { resource: "opencode://ses_dd2028667ffeQbw3l3KpSwvEOK", title: Traced flatMap and the sync runner against the pinned upstream git objects }
+  - { resource: "opencode://ses_dad6b766fffeDAr1s5Wx7PdFVo", title: Added the runnable Forma guest dispatch experiment and native-read model }
   - { resource: /design/execution/reviews/implemented-effect-parity0.gpt62s.md, title: "Prior comparison: Runtime, resources and the native boundary" }
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L675-L736", title: Fiber interpreter loop at the source pin }
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/core.ts#L580-L634", title: Success and failure instruction evaluators at the source pin }
@@ -35,6 +37,10 @@ Effect.runSync(program) // 21
 Replace the left side with `Effect.fail("nope")` and use `Effect.runSyncExit` to see the result as data. [`fail`][constructors] builds a [`Failure` carrying a typed cause][typed-fail]. Its [evaluator][failure] asks for `getCont(contE)` instead. The `flatMap` frame only has a success continuation, so it is popped and skipped; `f` never runs. With no handler, the failure exits through the same `Yield`/`Exit` path. `runSyncExit` returns that failure; `runSync` would throw the squashed cause.
 
 `Yield` does not always mean *finished*. When the scheduler asks the loop to yield, [`yieldNow`][yield-now] schedules another `evaluate` on the same fiber with the current instruction; the pending stack stays in place. Nor does each continuation require a trip through the loop: [`mapCont`][map-cont] uses [`succeedWith`][succeed-with] to call the next success continuation inline, with a budget check that periodically returns a `Success` instruction to the loop instead.
+
+## Runnable companion
+
+The [Forma guest fiber experiment](../../design/execution/witness/forma-fiber/README.md) makes the continuation stack explicit in a small `Return`/`Abort`/`Bind` interpreter. It also replays a model of Effna's [native-read stop and drain boundary](native-park.md#offer-settlement-and-drain), with separate witnesses for the actual Effna behavior.
 
 [version]: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/package.json#L1-L5
 [loop]: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L675-L736

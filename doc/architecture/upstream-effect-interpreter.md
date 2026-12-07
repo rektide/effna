@@ -9,6 +9,7 @@ updated: { by: "model:openai/gpt-6.2-sol#high", at: 2026-12-07 }
 sources:
   - { resource: "opencode://ses_dd2028667ffeQbw3l3KpSwvEOK", title: Traced flatMap and the sync runner against the pinned upstream git objects }
   - { resource: "opencode://ses_dad6b766fffeDAr1s5Wx7PdFVo", title: Added the runnable Forma guest dispatch experiment and native-read model }
+  - { resource: "opencode://ses_dad5f21c0ffe5K9g2QlLV6okpc", title: Moved the runnable companion to the standalone forma-fiber project }
   - { resource: /design/execution/reviews/implemented-effect-parity0.gpt62s.md, title: "Prior comparison: Runtime, resources and the native boundary" }
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L675-L736", title: Fiber interpreter loop at the source pin }
   - { resource: "https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/core.ts#L580-L634", title: Success and failure instruction evaluators at the source pin }
@@ -40,7 +41,7 @@ Replace the left side with `Effect.fail("nope")` and use `Effect.runSyncExit` to
 
 ## Runnable companion
 
-The [Forma guest fiber experiment](../../design/execution/witness/forma-fiber/README.md) makes the continuation stack explicit in a small `Return`/`Abort`/`Bind` interpreter. It also replays a model of Effna's [native-read stop and drain boundary](native-park.md#offer-settlement-and-drain), with separate witnesses for the actual Effna behavior.
+The [Forma guest fiber experiment](file:///home/rektide/src/forma-fiber/README.md) lives in the standalone local project `~/src/forma-fiber`. Run `bash run.sh` there to replay the guest `Return`/`Abort`/`Bind` interpreter and a model of Effna's [native-read stop and drain boundary](native-park.md#offer-settlement-and-drain). Effna's original copy is preserved at `7f1e9e390d8e05b3dda98fb411851a9447c34384`.
 
 [version]: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/package.json#L1-L5
 [loop]: https://github.com/Effect-TS/effect/blob/82904fe2d693f175e1cad7e0d755d6538ae8490a/packages/effect/src/internal/effect.ts#L675-L736
